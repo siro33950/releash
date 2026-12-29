@@ -383,7 +383,7 @@ mod memory_tests {
     }
 
     fn workflow_launch() -> crate::domain::workflow::NodeSessionLaunch {
-        crate::domain::workflow::entities::workflow_execution::test_helpers::node_session_launch(
+        crate::domain::workflow::entities::workflow_execution::test_helpers::node_session_launch_with_system(
             &crate::domain::workflow::SessionSpec {
                 provider: ProviderKind::Claude,
                 ..Default::default()
@@ -392,6 +392,7 @@ mod memory_tests {
             "/repo/worktree",
             "00000000-0000-4000-8000-000000000001",
             "node",
+            Some("system only".into()),
             "test",
         )
     }
@@ -414,6 +415,16 @@ mod memory_tests {
             .unwrap()
             .unwrap();
         let session = saved.session();
+        let launch = session.initial_launch(
+            crate::domain::agent_session::InitialSessionLaunch::new_with_initial_instruction(
+                String::from("test"),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            launch.options().system_prompt.as_deref(),
+            Some("system only")
+        );
         let location = session.tree_location();
         assert_eq!(prepared.session_id(), session.id());
         assert_eq!(prepared.execution_tree_id().as_str(), location.tree_id());

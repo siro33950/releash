@@ -1,9 +1,4 @@
-# 統一 Node モデルの実例: 開発フロー全体を単一の WorkflowDefinition で書いたもの。
-# collect_inputs で spec_dir を確定し、authoring（仕様策定）→ implementation（実装）→
-# review（レビューと修正）を子 sequence として束ねる。定義を跨ぐ参照は持たず、部品は
-# input パラメータを持つ sequence として親の children に置く。構文の正本は docs/glossary/WORKFLOW.md。
 description: 入力収集で spec_dir を確定し、authoring（仕様策定）→ implementation（実装）→ review（full-review・fix-policy・review-fix）を Human checkpoint 付きで一気通貫に実行する。
-
 schemas:
   document-reference: string
   request-text: string
@@ -11,7 +6,6 @@ schemas:
   requirement-id: string
   thread-id: string
   implement-task-id: string
-
   collected-inputs:
     type: object
     properties:
@@ -26,9 +20,6 @@ schemas:
     - documents
     - requests
     - spec_dir
-
-  # ---- authoring ----
-
   behavior-authoring-result:
     type: object
     properties:
@@ -36,7 +27,6 @@ schemas:
         type: boolean
     required:
     - behavior_complete
-
   design-authoring-result:
     type: object
     properties:
@@ -44,16 +34,12 @@ schemas:
         type: boolean
     required:
     - design_complete
-
-  # ---- implementation ----
-
   implement-task-verification:
     type: object
     properties:
       condition: string
     required:
     - condition
-
   implement-task:
     type: object
     properties:
@@ -83,7 +69,6 @@ schemas:
     - files
     - outputs
     - verify
-
   implement-tasks:
     type: object
     properties:
@@ -92,7 +77,6 @@ schemas:
         items: implement-task
     required:
     - tasks
-
   implement-task-result:
     type: object
     properties:
@@ -101,7 +85,6 @@ schemas:
     required:
     - task_id
     - summary
-
   implement-task-check-result:
     type: object
     properties:
@@ -113,7 +96,6 @@ schemas:
     - task_id
     - complete
     - reason
-
   integration-check:
     type: object
     properties:
@@ -125,16 +107,12 @@ schemas:
     required:
     - complete
     - issues
-
-  # ---- review ----
-
   thread-reference:
     type: object
     properties:
       thread_id: string
     required:
     - thread_id
-
   thread-scan:
     type: object
     properties:
@@ -146,7 +124,6 @@ schemas:
     required:
     - threads
     - has_open_threads
-
   policy-correction-task:
     type: object
     properties:
@@ -163,7 +140,6 @@ schemas:
     - thread_ids
     - problem
     - required_changes
-
   policy-consistency-result:
     type: object
     properties:
@@ -180,7 +156,6 @@ schemas:
     - verdict
     - tasks
     - summary
-
   fix-plan-task:
     type: object
     properties:
@@ -207,7 +182,6 @@ schemas:
     - acceptance_criteria
     - non_goals
     - source_policy
-
   fix-plan:
     type: object
     properties:
@@ -218,7 +192,6 @@ schemas:
     required:
     - tasks
     - summary
-
   fix-verification:
     type: object
     properties:
@@ -230,8 +203,8 @@ schemas:
     - task_id
     - fixed
     - reason
-
 nodes:
+
   # spec_dir を collect_inputs で確定し、以降の3部品へ input パラメータ spec として配る。
   main:
     sequence:
@@ -239,15 +212,19 @@ nodes:
       - collect_inputs:
           inputs:
             goal: request
+          next: authoring
       - authoring:
           inputs:
             spec: collect_inputs.spec_dir
+          next: implementation
       - implementation:
           inputs:
             spec: collect_inputs.spec_dir
+          next: review
       - review:
           inputs:
             spec: collect_inputs.spec_dir
+          next: exit
 
   # 導入 node: spec_dir をここで確定し、収集した documents / requests の
   # 実体は spec_dir 配下のファイルとして worktree に書く
@@ -256,14 +233,14 @@ nodes:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/planning.md
-        instruction: facets/instructions/collect_inputs.md
+      prompts:
+        system:
+        - facets/policies/planning.md
+        user:
+        - facets/instructions/collect_inputs.md
     input:
     - goal
     artifact: collected-inputs
-
-  # ==== authoring: spec_dir 配下に要求・振る舞い・設計の Spec 文書を作る ====
 
   # 要求 → 振る舞い → 設計 → 承認 → Thread 整理。各 authoring ステージは
   # 「書く → 不備なら前段を直して書き直す」のループを自分のスコープに閉じる。
@@ -273,25 +250,22 @@ nodes:
       - write_requirements:
           inputs:
             spec: spec
-          rules:
-          - next: authoring_behavior
+          next: authoring_behavior
       - authoring_behavior:
           inputs:
             spec: spec
-          rules:
-          - next: authoring_design
+          next: authoring_design
       - authoring_design:
           inputs:
             spec: spec
             behavior: authoring_behavior.write_behavior
-          rules:
-          - next: spec_confirmation
+          next: spec_confirmation
       - spec_confirmation:
           inputs:
             spec: spec
-          rules:
-          - next: resolve_open_threads
-      - resolve_open_threads
+          next: resolve_open_threads
+      - resolve_open_threads:
+          next: exit
     input:
     - spec
 
@@ -303,31 +277,26 @@ nodes:
       - write_behavior:
           inputs:
             spec: spec
-          rules:
-          - when:
-              on: behavior_complete
-              then: behavior_report
-            next: refine_requirements
+          next:
+            check: write_behavior.behavior_complete
+            pass: behavior_report
+            fail: refine_requirements
       - refine_requirements:
           inputs:
             spec: spec
-          rules:
-          - loop_guard:
-              max_iterations: 2
-              on_exhausted: behavior_report
-          - next: delete_behavior
+          next: delete_behavior
+          loop_guard:
+            max_iterations: 2
+            on_exhausted: behavior_report
       - delete_behavior:
-          command: "rm -f -- '{{ spec }}/behavior.md'"
-          input:
-          - spec
           inputs:
             spec: spec
-          rules:
-          - next: write_behavior
+          next: write_behavior
       - behavior_report:
           inputs:
             spec: spec
             result: write_behavior
+          next: exit
     input:
     - spec
 
@@ -339,225 +308,207 @@ nodes:
           inputs:
             spec: spec
             behavior: behavior
-          rules:
-          - when:
-              on: design_complete
-              then: design_report
-            next: refine_behavior
+          next:
+            check: write_design.design_complete
+            pass: design_report
+            fail: refine_behavior
       - refine_behavior:
           inputs:
             spec: spec
             behavior: behavior
-          rules:
-          - loop_guard:
-              max_iterations: 2
-              on_exhausted: design_report
-          - next: delete_design
+          next: delete_design
+          loop_guard:
+            max_iterations: 2
+            on_exhausted: design_report
       - delete_design:
-          command: "rm -f -- '{{ spec }}/design.md'"
-          input:
-          - spec
           inputs:
             spec: spec
-          rules:
-          - next: write_design
+          next: write_design
       - design_report:
           inputs:
             spec: spec
             result: write_design
+          next: exit
     input:
     - spec
     - behavior
-
-  # ---- authoring の葉 ----
-
   write_requirements:
     session:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/planning.md
-        knowledge: facets/knowledge/spec-requirements.md
-        instruction: facets/instructions/write_requirements.md
+      prompts:
+        system:
+        - facets/policies/planning.md
+        user:
+        - facets/knowledge/spec-requirements.md
+        - facets/instructions/write_requirements.md
     input:
     - spec
-
   write_behavior:
     session:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/planning.md
-        knowledge:
+      prompts:
+        system:
+        - facets/policies/planning.md
+        user:
         - facets/knowledge/spec-requirements.md
         - facets/knowledge/spec-behavior.md
         - facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/write_behavior.md
+        - facets/instructions/write_behavior.md
     input:
     - spec
     artifact: behavior-authoring-result
-
   refine_requirements:
     session:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/planning.md
-        knowledge:
+      prompts:
+        system:
+        - facets/policies/planning.md
+        user:
         - facets/knowledge/spec-requirements.md
         - facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/refine_requirements.md
+        - facets/instructions/refine_requirements.md
     input:
     - spec
-
   behavior_report:
     session:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/planning.md
-        instruction: facets/instructions/behavior_report.md
+      prompts:
+        system:
+        - facets/policies/planning.md
+        user:
+        - facets/instructions/behavior_report.md
     input:
     - spec
     - result
-
   write_design:
     session:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/planning.md
-        knowledge:
+      prompts:
+        system:
+        - facets/policies/planning.md
+        user:
         - facets/knowledge/spec-requirements.md
         - facets/knowledge/spec-behavior.md
         - facets/knowledge/spec-design.md
         - facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/write_design.md
+        - facets/instructions/write_design.md
     input:
     - spec
     - behavior
     artifact: design-authoring-result
-
   refine_behavior:
     session:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/planning.md
-        knowledge:
+      prompts:
+        system:
+        - facets/policies/planning.md
+        user:
         - facets/knowledge/spec-requirements.md
         - facets/knowledge/spec-behavior.md
         - facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/refine_behavior.md
+        - facets/instructions/refine_behavior.md
     input:
     - spec
     - behavior
-
   design_report:
     session:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/planning.md
-        instruction: facets/instructions/design_report.md
+      prompts:
+        system:
+        - facets/policies/planning.md
+        user:
+        - facets/instructions/design_report.md
     input:
     - spec
     - result
-
   spec_confirmation:
     session:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/planning.md
-        knowledge:
+      prompts:
+        system:
+        - facets/policies/planning.md
+        user:
         - facets/knowledge/spec-requirements.md
         - facets/knowledge/spec-behavior.md
         - facets/knowledge/spec-design.md
         - facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/spec_confirmation.md
+        - facets/instructions/spec_confirmation.md
     input:
     - spec
-    completion:
-      require: approval
-
+    approval: true
   resolve_open_threads:
-    command: >-
-      set -o pipefail;
-      releash review list --session-id "$RELEASH_SESSION_ID" --state open --json |
-      jq -r '.[].id' |
-      while IFS= read -r thread_id; do
-      releash review resolve "$thread_id" --session-id "$RELEASH_SESSION_ID"
-      --outcome resolved --summary "実装開始前のThread整理" --json >/dev/null || exit $?;
-      done
-
-  # ==== implementation: 詳細設計 → タスクごとの隔離実装 → 統合 → 整合確認 ====
-
+    command:
+      run: set -o pipefail; releash review list --session-id "$RELEASH_SESSION_ID" --state open --json | jq -r '.[].id' | while IFS= read -r thread_id; do releash review resolve "$thread_id" --session-id "$RELEASH_SESSION_ID" --outcome resolved --summary "実装開始前のThread整理" --json >/dev/null || exit $?; done
   implementation:
     sequence:
       children:
       - create_detailed_design:
           inputs:
             spec: spec
-          rules:
-          - next: implement_all
+          next: implement_all
       - implement_all:
           inputs:
             spec: spec
-          rules:
-          - next: merge_implementations
+            tasks: create_detailed_design.tasks
+          next: merge_implementations
       - merge_implementations:
           inputs:
             spec: spec
             results: implement_all
-          rules:
-          - next: check_integration
+          next: check_integration
       - check_integration:
           inputs:
             spec: spec
             results: implement_all
-          rules:
-          - when:
-              on: complete
-              then: implementation_report
-            next: fix_integration
+          next:
+            check: check_integration.complete
+            pass: implementation_report
+            fail: fix_integration
       - fix_integration:
           inputs:
             spec: spec
             check: check_integration
-          rules:
-          - loop_guard:
-              max_iterations: 2
-              on_exhausted: implementation_report
-          - next: check_integration
+          next: check_integration
+          loop_guard:
+            max_iterations: 2
+            on_exhausted: implementation_report
       - implementation_report:
           inputs:
             spec: spec
             check: check_integration
+          next: exit
     input:
     - spec
-
   create_detailed_design:
     session:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/planning.md
-        knowledge:
+      prompts:
+        system:
+        - facets/policies/planning.md
+        user:
         - facets/knowledge/spec-requirements.md
         - facets/knowledge/spec-behavior.md
         - facets/knowledge/spec-design.md
         - facets/knowledge/implement-task.md
-        instruction: facets/instructions/create_detailed_design.md
+        - facets/instructions/create_detailed_design.md
     input:
     - spec
     artifact: implement-tasks
@@ -569,14 +520,13 @@ nodes:
       children:
       - implement_and_verify:
           inputs:
-            task: items
+            task: item
             spec: spec
-      items: create_detailed_design.tasks
+          each: tasks
     input:
     - spec
-
+    - tasks
   implement_and_verify:
-    worktree: isolated
     sequence:
       children:
       - implement_task:
@@ -584,26 +534,24 @@ nodes:
             task: task
             spec: spec
             check: verify_task
-          rules:
-          - loop_guard:
-              max_iterations: 3
-              on_exhausted: task_done
-          - next: verify_task
+          next: verify_task
+          loop_guard:
+            max_iterations: 3
+            on_exhausted: task_done
       - verify_task:
           inputs:
             task: task
             spec: spec
-          rules:
-          - when:
-              on: complete
-              then: task_done
-            next: implement_task
+          next:
+            check: verify_task.complete
+            pass: task_done
+            fail: implement_task
       - task_done:
-          command: "true"
+          next: exit
     input:
     - task: implement-task
     - spec
-
+    isolated: true
   implement_task:
     artifact: implement-task-result
     session:
@@ -611,24 +559,27 @@ nodes:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/coding.md
-        knowledge: facets/knowledge/implement-task.md
-        instruction: facets/instructions/implement.md
+      prompts:
+        system:
+        - facets/policies/coding.md
+        user:
+        - facets/knowledge/implement-task.md
+        - facets/instructions/implement.md
     input:
     - task: implement-task
     - spec
     - check: implement-task-check-result
-
   verify_task:
     session:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/coding.md
-        knowledge: facets/knowledge/implement-task.md
-        instruction: facets/instructions/check_implementation_task.md
+      prompts:
+        system:
+        - facets/policies/coding.md
+        user:
+        - facets/knowledge/implement-task.md
+        - facets/instructions/check_implementation_task.md
     input:
     - task
     - spec
@@ -641,55 +592,57 @@ nodes:
       provider: claude
       model: claude-opus-5
       permission: bypass
-      facets:
-        policy: facets/policies/coding.md
-        instruction: facets/instructions/merge_implementations.md
+      prompts:
+        system:
+        - facets/policies/coding.md
+        user:
+        - facets/instructions/merge_implementations.md
     input:
     - spec
     - results
-
   check_integration:
     session:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/coding.md
-        knowledge:
+      prompts:
+        system:
+        - facets/policies/coding.md
+        user:
         - facets/knowledge/spec-requirements.md
         - facets/knowledge/spec-behavior.md
         - facets/knowledge/spec-design.md
-        instruction: facets/instructions/check_integration.md
+        - facets/instructions/check_integration.md
     input:
     - spec
     - results
     artifact: integration-check
-
   fix_integration:
     session:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/coding.md
-        instruction: facets/instructions/fix_integration.md
+      prompts:
+        system:
+        - facets/policies/coding.md
+        user:
+        - facets/instructions/fix_integration.md
     input:
     - spec
     - check
-
   implementation_report:
     session:
       provider: codex
       model: gpt-5.6-sol
       permission: manual
-      facets:
-        policy: facets/policies/coding.md
-        instruction: facets/instructions/implementation_report.md
+      prompts:
+        system:
+        - facets/policies/coding.md
+        user:
+        - facets/instructions/implementation_report.md
     input:
     - spec
     - check
-
-  # ==== review: full-review → review-fix-policy → review-fix のレビューサイクル ====
 
   # レビューラウンド: review_scan（レビュー実施 + open 判定）と fix_round（修正）を、
   # クリーンになるかラウンド上限まで繰り返す。整合ループは fix_round 内に閉じ、
@@ -700,22 +653,21 @@ nodes:
       - review_scan:
           inputs:
             spec: spec
-          rules:
-          - when:
-              on: check_full_review_threads.has_open_threads
-              then: fix_round
-            next: implementation_confirmation
+          next:
+            check: review_scan.check_full_review_threads.has_open_threads
+            pass: fix_round
+            fail: implementation_confirmation
       - fix_round:
           inputs:
             spec: spec
-          rules:
-          - loop_guard:
-              max_iterations: 2
-              on_exhausted: implementation_confirmation
-          - next: review_scan
+          next: review_scan
+          loop_guard:
+            max_iterations: 2
+            on_exhausted: implementation_confirmation
       - implementation_confirmation:
           inputs:
             spec: spec
+          next: exit
     input:
     - spec
 
@@ -726,10 +678,13 @@ nodes:
       - full_review_fanout:
           inputs:
             spec: spec
+          next: verify_full_review_fanout
       - verify_full_review_fanout:
           inputs:
             spec: spec
-      - check_full_review_threads
+          next: check_full_review_threads
+      - check_full_review_threads:
+          next: exit
     input:
     - spec
 
@@ -739,54 +694,46 @@ nodes:
     sequence:
       children:
       - scan_open_threads:
-          command: >-
-            releash review list --session-id "$RELEASH_SESSION_ID" --state open --json |
-            jq '{threads: map({thread_id: .id}), has_open_threads: (length > 0)}'
-          artifact: thread-scan
-          rules:
-          - next: fix_policy_fanout
+          next: fix_policy_fanout
       - fix_policy_fanout:
           inputs:
             spec: spec
-          rules:
-          - next: check_fix_policy_consistency
+            threads: scan_open_threads.threads
+          next: check_fix_policy_consistency
       - check_fix_policy_consistency:
           inputs:
             spec: spec
-          rules:
-          - loop_guard:
-              max_iterations: 2
-              on_exhausted: create_fix_plan
-          - switch:
-              on: verdict
-              cases:
-                NEEDS_CORRECTION: fix_policy_conflict_fanout
-                CONSISTENT: create_fix_plan
+          next:
+            match: check_fix_policy_consistency.verdict
+            cases:
+              NEEDS_CORRECTION: fix_policy_conflict_fanout
+              CONSISTENT: create_fix_plan
+            default: exit
+          loop_guard:
+            max_iterations: 2
+            on_exhausted: create_fix_plan
       - fix_policy_conflict_fanout:
           inputs:
             spec: spec
-          rules:
-          - next: check_fix_policy_consistency
+            tasks: check_fix_policy_consistency.tasks
+          next: check_fix_policy_consistency
       - create_fix_plan:
           inputs:
             spec: spec
             consistency: check_fix_policy_consistency
-          rules:
-          - next: fix_all
+          next: fix_all
       - fix_all:
           inputs:
             spec: spec
-          rules:
-          - next: merge_fixes
+            tasks: create_fix_plan.tasks
+          next: merge_fixes
       - merge_fixes:
           inputs:
             spec: spec
             results: fix_all
+          next: exit
     input:
     - spec
-
-  # ---- full-review（12 観点 = 6 分野 × 2 モデル）----
-
   full_review_fanout:
     fanout:
       children:
@@ -828,16 +775,17 @@ nodes:
             spec: spec
     input:
     - spec
-
   full_review_acceptance_opus:
     session:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/review-acceptance.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/review-acceptance.md
     input:
     - spec
   full_review_acceptance_codex:
@@ -845,10 +793,12 @@ nodes:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/review-acceptance.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/review-acceptance.md
     input:
     - spec
   full_review_structure_opus:
@@ -856,10 +806,12 @@ nodes:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/review-structure.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/review-structure.md
     input:
     - spec
   full_review_structure_codex:
@@ -867,10 +819,12 @@ nodes:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/review-structure.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/review-structure.md
     input:
     - spec
   full_review_quality_opus:
@@ -878,10 +832,12 @@ nodes:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/review-quality.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/review-quality.md
     input:
     - spec
   full_review_quality_codex:
@@ -889,10 +845,12 @@ nodes:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/review-quality.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/review-quality.md
     input:
     - spec
   full_review_test_opus:
@@ -900,10 +858,12 @@ nodes:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/review-test.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/review-test.md
     input:
     - spec
   full_review_test_codex:
@@ -911,10 +871,12 @@ nodes:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/review-test.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/review-test.md
     input:
     - spec
   full_review_security_opus:
@@ -922,10 +884,12 @@ nodes:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/review-security.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/review-security.md
     input:
     - spec
   full_review_security_codex:
@@ -933,10 +897,12 @@ nodes:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/review-security.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/review-security.md
     input:
     - spec
   full_review_architecture_opus:
@@ -944,10 +910,12 @@ nodes:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/review-architecture.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/review-architecture.md
     input:
     - spec
   full_review_architecture_codex:
@@ -955,15 +923,14 @@ nodes:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/review-architecture.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/review-architecture.md
     input:
     - spec
-
-  # ---- verify（レビュー結果の検証・分類）----
-
   verify_full_review_fanout:
     fanout:
       children:
@@ -975,16 +942,17 @@ nodes:
             spec: spec
     input:
     - spec
-
   verify_full_review_opus:
     session:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/full-review-verify-and-classify.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/full-review-verify-and-classify.md
     input:
     - spec
   verify_full_review_codex:
@@ -992,193 +960,213 @@ nodes:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/full-review-verify-and-classify.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/full-review-verify-and-classify.md
     input:
     - spec
-
   check_full_review_threads:
-    command: >-
-      releash review list --session-id "$RELEASH_SESSION_ID" --state open --json |
-      jq '{threads: map({thread_id: .id}), has_open_threads: (length > 0)}'
+    command:
+      run: 'releash review list --session-id "$RELEASH_SESSION_ID" --state open --json | jq ''{threads: map({thread_id: .id}), has_open_threads: (length > 0)}'''
     artifact: thread-scan
-
-  # ---- review-fix-policy ----
-
   fix_policy_fanout:
     fanout:
       children:
       - decide_fix_policy:
           inputs:
-            thread: items
+            thread: item
             spec: spec
-      items: scan_open_threads.threads
+          each: threads
     input:
     - spec
-
+    - threads
   decide_fix_policy:
     session:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/triage.md
-        knowledge:
+      prompts:
+        system:
+        - facets/policies/triage.md
+        user:
         - facets/knowledge/spec-requirements.md
         - facets/knowledge/spec-behavior.md
         - facets/knowledge/spec-design.md
         - facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/decide_fix_policy.md
+        - facets/instructions/decide_fix_policy.md
     input:
     - thread: thread-reference
     - spec
-
   check_fix_policy_consistency:
     session:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge:
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
         - facets/knowledge/spec-requirements.md
         - facets/knowledge/spec-behavior.md
         - facets/knowledge/spec-design.md
         - facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/check_fix_policy_consistency.md
+        - facets/instructions/check_fix_policy_consistency.md
     input:
     - spec
     artifact: policy-consistency-result
-
   fix_policy_conflict_fanout:
     fanout:
       children:
       - correct_fix_policy:
           inputs:
-            task: items
+            task: item
             spec: spec
-      items: check_fix_policy_consistency.tasks
+          each: tasks
     input:
     - spec
-
+    - tasks
   correct_fix_policy:
     session:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/triage.md
-        knowledge:
+      prompts:
+        system:
+        - facets/policies/triage.md
+        user:
         - facets/knowledge/spec-requirements.md
         - facets/knowledge/spec-behavior.md
         - facets/knowledge/spec-design.md
         - facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/correct_fix_policy.md
+        - facets/instructions/correct_fix_policy.md
     input:
     - task: policy-correction-task
     - spec
-
-  # ---- review-fix（タスクごとに隔離 worktree で修正 + 検証 → 統合）----
-
   create_fix_plan:
     session:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge:
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
         - facets/knowledge/spec-requirements.md
         - facets/knowledge/spec-behavior.md
         - facets/knowledge/spec-design.md
         - facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/create_fix_plan.md
+        - facets/instructions/create_fix_plan.md
     input:
     - spec
     - consistency
     artifact: fix-plan
-
   fix_all:
     fanout:
       children:
       - fix_and_verify:
           inputs:
-            task: items
+            task: item
             spec: spec
-      items: create_fix_plan.tasks
+          each: tasks
     input:
     - spec
+    - tasks
 
   # 部品 sequence: 1 修正タスクの実装と検証。検証結果を子名キーの統合 map に含める。
   fix_and_verify:
-    worktree: isolated
     sequence:
       children:
       - fix_task:
           inputs:
             task: task
             spec: spec
-          rules:
-          - next: verify_fix
+          next: verify_fix
       - verify_fix:
           inputs:
             task: task
             spec: spec
+          next: exit
     input:
     - task: fix-plan-task
     - spec
-
+    isolated: true
   fix_task:
     session:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/coding.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/implement_fix_task.md
+      prompts:
+        system:
+        - facets/policies/coding.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/implement_fix_task.md
     input:
     - task
     - spec
-
   verify_fix:
     session:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: facets/policies/reviewing.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/verify_fix.md
+      prompts:
+        system:
+        - facets/policies/reviewing.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/verify_fix.md
     input:
     - task
     - spec
     artifact: fix-verification
-
   merge_fixes:
     session:
       provider: claude
       model: claude-opus-5
       permission: bypass
-      facets:
-        policy: facets/policies/coding.md
-        instruction: facets/instructions/merge_fixes.md
+      prompts:
+        system:
+        - facets/policies/coding.md
+        user:
+        - facets/instructions/merge_fixes.md
     input:
     - spec
     - results
-
   implementation_confirmation:
     session:
       provider: codex
       model: gpt-5.6-sol
       permission: auto
-      facets:
-        policy: facets/policies/reporting.md
-        knowledge: facets/knowledge/releash-thread-cli.md
-        instruction: facets/instructions/implementation_confirmation.md
+      prompts:
+        system:
+        - facets/policies/reporting.md
+        user:
+        - facets/knowledge/releash-thread-cli.md
+        - facets/instructions/implementation_confirmation.md
     input:
     - spec
-    completion:
-      require: approval
+    approval: true
+  delete_behavior:
+    command:
+      run: rm -f -- "$SPEC/behavior.md"
+      env:
+        SPEC: spec
+    input:
+    - spec
+  delete_design:
+    command:
+      run: rm -f -- "$SPEC/design.md"
+      env:
+        SPEC: spec
+    input:
+    - spec
+  task_done:
+    command:
+      run: 'true'
+  scan_open_threads:
+    command:
+      run: 'releash review list --session-id "$RELEASH_SESSION_ID" --state open --json | jq ''{threads: map({thread_id: .id}), has_open_threads: (length > 0)}'''
+    artifact: thread-scan

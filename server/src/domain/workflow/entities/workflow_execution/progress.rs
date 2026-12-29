@@ -47,7 +47,7 @@ pub enum LeafLaunch {
     Command {
         /// Command を動かす worktree の path。
         worktree_path: String,
-        /// 入力パラメータの参照を埋めた Command。
+        /// 定義の `run` に書いた文字列。書いたとおりで、値の埋め込みは無い。
         command: String,
         /// 定義の `env` を解決した環境変数。名前から値を引く。
         definition_env: BTreeMap<EnvironmentVariableName, String>,
@@ -61,7 +61,7 @@ pub enum LeafLaunch {
     /// ほかの葉の起動は続ける。
     FailNode(WorkflowError),
     /// 新しい Session を起動する候補である。起動する内容は、開始時の本文を読んでから、
-    /// `StartedFacets::session_leaf_launch` が作る。
+    /// `StartedPrompts::session_leaf_launch` が作る。
     Session(SessionLeafCandidate),
     /// 引き継ぐ相手がある Session である。起動する内容は、相手のプロセスが居るかを観測してから、
     /// [`ExecutionTree::inherited_session_start`] が決める。
@@ -240,7 +240,7 @@ pub enum LeafLaunchRejection {
     NotCommand { node_name: String },
     /// Session として起動する Node `node_name` が Session の定義でない。
     NotSessionNode { node_name: String },
-    /// Session に最初に渡す指示を作れない。値はその失敗の文言。
+    /// Session の `prompts` のファイルの本文を引けず、起動する内容を作れない。値はその失敗の文言。
     InitialInstruction(String),
     /// 実行木の ID が、実行木の ID の形でない。Session の宛先にできない。
     InvalidExecutionTreeId,
@@ -713,8 +713,8 @@ impl ExecutionTree {
     /// 葉 `leaf` を今起動してよいかを決め、Command として起動する内容か、Session として起動する候補を返す。
     ///
     /// Node の定義は、実行木が持つ workflow 定義から、NodeExecution が持つ定義の ID で引く。
-    /// Facet の中身は使わない。Facet が要るのは、新しい Session に最初に渡す指示を作るとき
-    /// （`StartedFacets::session_leaf_launch`）だけである。
+    /// PromptFile の中身は使わない。PromptFile が要るのは、新しい Session に最初に渡す指示を作るとき
+    /// （`StartedPrompts::session_leaf_launch`）だけである。
     /// `Err` は、まとめて起動する葉すべての起動を中断する失敗である。
     /// [`LeafLaunch::FailNode`] は、この葉だけを Node の失敗として記録し、ほかの葉の起動は続ける結果である。
     ///
@@ -764,10 +764,7 @@ impl ExecutionTree {
                 match reference::resolve_command_environment(&command.env, &leaf.bindings) {
                     Ok(definition_env) => LeafLaunch::Command {
                         worktree_path,
-                        command: prompt_composition::render_parameter_references(
-                            &command.command,
-                            &leaf.bindings,
-                        ),
+                        command: command.run.clone(),
                         definition_env,
                         attempt: execution.attempt,
                         contract: node.artifact.clone(),
@@ -816,7 +813,7 @@ impl ExecutionTree {
     /// [`InheritedSessionStart::Absent`] を返す。起動する内容は、会話と作業場所を観測してから、
     /// [`Self::absent_inherited_session_launch`] が決める。会話と作業場所は、このときにだけ観測する。
     /// 続けて使う Session に渡す指示は [`prompt_composition::session_continuation_instruction`] が作る。
-    /// Facet の中身は使わない。定義に無い Node は [`LeafLaunchRejection::Undefined`] で失敗する。
+    /// PromptFile の中身は使わない。定義に無い Node は [`LeafLaunchRejection::Undefined`] で失敗する。
     pub fn inherited_session_start(
         &self,
         candidate: InheritedSessionCandidate,
@@ -852,7 +849,7 @@ impl ExecutionTree {
     /// 後を継いだ NodeExecution は、会話を続けるときも、新しい Session を起動するときも、
     /// 相手の作業場所で動く（`ConversationInheritance::Successor`）。
     /// 続けて使う Session に渡す指示は [`prompt_composition::session_continuation_instruction`] が作る。
-    /// Facet の中身は使わない。定義に無い Node は [`LeafLaunchRejection::Undefined`] で失敗する。
+    /// PromptFile の中身は使わない。定義に無い Node は [`LeafLaunchRejection::Undefined`] で失敗する。
     pub fn absent_inherited_session_launch(
         &self,
         candidate: AbsentInheritedSession,

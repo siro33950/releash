@@ -686,9 +686,9 @@ async fn test_会話タブ_workflow完了とarchiveで閉じる() {
         let mut host = Host::new().await;
         let archive = action.ends_with("archive");
         let nodes = if archive {
-            "  main: {fanout: {children: [first, second]}}\n  first:\n    session: {provider: claude, facets: {instruction: facets/instructions/tabs.md}}\n    artifact: result\n  second:\n    session: {provider: claude, facets: {instruction: facets/instructions/tabs.md}}\n    artifact: result\n"
+            "  main: {fanout: {children: [first, second]}}\n  first:\n    session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}\n    artifact: result\n  second:\n    session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}\n    artifact: result\n"
         } else {
-            "  main:\n    session: {provider: claude, facets: {instruction: facets/instructions/tabs.md}}\n    artifact: result\n"
+            "  main:\n    session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}\n    artifact: result\n"
         };
         let execution = host.workflow(nodes).await;
         let (node, session) = host
@@ -755,19 +755,17 @@ async fn test_会話タブ_sequenceの辺で再起動したsingletonのsession�
     sequence:
       children:
         - work:
-            rules:
-              - loop_guard: {max_iterations: 2, on_exhausted: done}
-              - next: check
+            loop_guard: {max_iterations: 2, on_exhausted: done}
+            next: check
         - check:
-            rules:
-              - when: {on: passed, then: done}
-                next: work
-        - done: {command: "true"}
+            next: {check: check.passed, pass: done, fail: work}
+        - done: {next: exit}
+  done: {command: {run: "true"}}
   work:
-    session: {provider: claude, lifetime: singleton, facets: {instruction: facets/instructions/tabs.md}}
+    session: {provider: claude, lifetime: singleton, prompts: {user: [facets/instructions/tabs.md]}}
     artifact: result
   check:
-    session: {provider: claude, facets: {instruction: facets/instructions/tabs.md}}
+    session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}
     artifact: result
 "#,
         )
@@ -839,7 +837,7 @@ async fn test_会話タブ_pane指定の起動で指定したpaneに開く() {
     host.finish().await;
 }
 
-const SEQUENCE: &str = "  main: {sequence: {children: [first, second]}}\n  first:\n    session: {provider: claude, facets: {instruction: facets/instructions/tabs.md}}\n    artifact: result\n  second:\n    session: {provider: claude, facets: {instruction: facets/instructions/tabs.md}}\n    artifact: result\n";
+const SEQUENCE: &str = "  main: {sequence: {children: [{first: {next: second}}, {second: {next: exit}}]}}\n  first:\n    session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}\n    artifact: result\n  second:\n    session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}\n    artifact: result\n";
 
 async fn expect_rows(host: &Host, ids: &[&str], visible: bool) {
     let mut stream = subscribe_workspaces(&host.socket).await;
@@ -912,7 +910,7 @@ async fn test_実行木の復元_途中の実行木はarchive中に進まず復�
     }
     // Then
     let finished = host
-        .named_workflow("finished", "  main: {command: 'printf done'}\n")
+        .named_workflow("finished", "  main: {command: {run: 'printf done'}}\n")
         .await;
     let mut completed_tree =
         subscribe_state(&host.socket, "workflow-execution", vec![finished.clone()]).await;
@@ -1038,7 +1036,7 @@ async fn test_実行木の復元_完了した実行木は履歴から一覧に�
     // Given
     let host = Host::new().await;
     let execution = host
-        .workflow("  main: {sequence: {children: [step]}}\n  step: {command: 'printf done'}\n")
+        .workflow("  main: {sequence: {children: [{step: {next: exit}}]}}\n  step: {command: {run: 'printf done'}}\n")
         .await;
     let mut current =
         subscribe_state(&host.socket, "workflow-execution", vec![execution.clone()]).await;
@@ -1214,7 +1212,7 @@ async fn test_作業ツリーの削除_再作成後に実行木は戻らず一�
 async fn test_実行木の購読_進行中の各nodeの状態を返す() {
     // Given
     let host = Host::new().await;
-    let execution = host.workflow("  main: {sequence: {children: [build, review]}}\n  build: {command: 'printf built'}\n  review:\n    command: printf reviewed\n    completion: {require: approval}\n").await;
+    let execution = host.workflow("  main: {sequence: {children: [{build: {next: review}}, {review: {next: exit}}]}}\n  build: {command: {run: 'printf built'}}\n  review:\n    command: {run: printf reviewed}\n    approval: true\n").await;
     let mut stream =
         subscribe_state(&host.socket, "workflow-execution", vec![execution.clone()]).await;
     let state = expect_state(&mut stream, "review waiting for approval", |v| {

@@ -572,7 +572,7 @@ fn test_旧開始事実_固定の印がなくても単独sessionとcommandの定
             detail["root"]["definition"]
                 .as_object_mut()
                 .unwrap()
-                .remove("facets_fixed"),
+                .remove("prompts_fixed"),
             Some(true.into())
         );
         // When
@@ -581,7 +581,7 @@ fn test_旧開始事実_固定の印がなくても単独sessionとcommandの定
         };
         // Then
         let definition = restored.root.unwrap().definition.unwrap();
-        assert!(!definition.facets_fixed());
+        assert!(!definition.prompts_fixed());
         assert!(definition.entry_node().is_some());
     }
 }

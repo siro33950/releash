@@ -15,6 +15,7 @@ fn test_session起動要求_workspaceと隔離cwdをそれぞれの項目に写�
         "/repo-worktrees/.releash-isolated/node-a1",
         crate::domain::workflow::ExecutionTreeId::new(tree).unwrap(),
         &crate::domain::workflow::NodeExecutionId::new("node".to_owned()).unwrap(),
+        None,
         "implement".to_owned(),
     );
     // Then

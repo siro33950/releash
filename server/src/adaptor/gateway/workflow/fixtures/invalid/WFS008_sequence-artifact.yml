@@ -7,8 +7,8 @@ schemas:
 nodes:
   main:
     sequence:
-      children: [check]
+      children: [{check: {next: exit}}]
     artifact: result
   check:
-    command: check
+    command: {run: check}
     artifact: result

@@ -43,7 +43,7 @@ fn test_目録_重複した利用者定義で同梱定義を隠し指定時は�
             .iter()
             .find(|error| error.file.as_ref() == Some(&file))
             .unwrap();
-        assert_eq!(error.code, "WFS006");
+        assert_eq!(error.code(), "WFN003");
         assert_eq!(error.message, "workflow name 'b' is duplicated");
     }
 }
@@ -68,7 +68,7 @@ fn test_目録_先頭の記号を拒否し数字を許す() {
     );
     // Then
     for name in ["-dash", "_underscore"] {
-        assert_eq!(catalog.get(name).unwrap().diagnostics()[0].code, "WFS006");
+        assert_eq!(catalog.get(name).unwrap().diagnostics()[0].code(), "WFN001");
     }
     for name in ["a-valid-name", "1-digit"] {
         assert!(catalog.get(name).unwrap().diagnostics().is_empty());

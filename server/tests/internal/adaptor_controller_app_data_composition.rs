@@ -240,7 +240,6 @@ pub(crate) mod tests {
         releashd::test_support::integration::workflow::NodeFact,
     )> {
         use releashd::test_support::integration::workflow::ExecutionTreeLaunch;
-        use releashd::test_support::integration::workflow::NodeCompletion;
         use releashd::test_support::integration::workflow::NodeDefinition;
         use releashd::test_support::integration::workflow::NodeFact;
         use releashd::test_support::integration::workflow::NodeFactMeta;
@@ -259,8 +258,8 @@ pub(crate) mod tests {
                 kind: NodeKind::Session(SessionSpec::default()),
                 artifact: None,
                 input: Vec::new(),
-                completion: NodeCompletion::default(),
-                worktree: None,
+                approval: false,
+                isolated: false,
             }],
             entry: "main".to_string(),
         }

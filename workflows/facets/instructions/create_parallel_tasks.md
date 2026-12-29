@@ -8,9 +8,7 @@
 
 `resolve_request` Artifactの`spec_dir`を使い、次を全文読む。
 
-- `{{ spec }}/requirements.md`
-- `{{ spec }}/behavior.md`
-- `{{ spec }}/design.md`
+- input の `spec` が指すディレクトリの `requirements.md`、`behavior.md`、`design.md`
 
 `resolve_request` Artifactの`reference_documents`を実際に読み、`directives`を原文どおり遵守する。関連する既存実装、プロジェクト規約、設計ドキュメントも必ず実際に読む。
 

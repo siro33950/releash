@@ -35,7 +35,7 @@
 | [`server stop`](#releash-server-startstoprestart) | 動いているサーバを停止する | 必須 |
 | [`server restart`](#releash-server-startstoprestart) | サーバを同梱の版で起動し直す | 不要 |
 | `completion <shell>` | shell の補完スクリプトを出力する | 不要 |
-| [`workflow diagnostics`](#releash-workflow-diagnostics) | workflow 定義と Facet を診断する | 必須 |
+| [`workflow diagnostics`](#releash-workflow-diagnostics) | workflow 定義と `prompts` のファイルを診断する | 必須 |
 | [`workflow status`](#releash-workflow-status) | WorkflowExecution の現在状態を表示する | 必須 |
 | [`workflow output submit`](#releash-workflow-output-submit) | NodeExecution の Artifact または完了を提出する | 必須 |
 | [`workflow output get`](#releash-workflow-output-get) | 提出済み Artifact を取得する | 必須 |
@@ -90,29 +90,29 @@ releash workflow diagnostics [--worktree <PATH> | --dir <PATH>] [--json]
 
 | 引数 | 説明 |
 |---|---|
-| `--worktree <PATH>` | 診断の対象にする worktree。相対 path は CLI を実行した directory 基準で解決する。その worktree で使われる定義と Facet を診断する。結果は、Settings の「Workflows」で同じ worktree を選んだときの診断と同じである。`--dir` と併用できない |
-| `--dir <PATH>` | 診断対象の workflow source directory。相対 path は CLI を実行した directory 基準で解決する。`<PATH>` の直下の定義と、そこから参照する Facet を診断する。Lua の `require` と Facet の path は `<PATH>`、builtin の順に探す。`--worktree` と併用できない |
+| `--worktree <PATH>` | 診断の対象にする worktree。相対 path は CLI を実行した directory 基準で解決する。その worktree で使われる定義と `prompts` のファイルを診断する。結果は、Settings の「Workflows」で同じ worktree を選んだときの診断と同じである。`--dir` と併用できない |
+| `--dir <PATH>` | 診断対象の workflow source directory。相対 path は CLI を実行した directory 基準で解決する。`<PATH>` の直下の定義と、そこから参照する `prompts` のファイルを診断する。Lua の `require` と `prompts` の path は `<PATH>`、builtin の順に探す。`--worktree` と併用できない |
 | `--json` | 診断結果 JSON をそのまま出力する |
 
-定義と Facet は、次の 3 つの層から探します。出力の `<origin>` は、file がある層を示します。
+定義と `prompts` のファイルは、次の 3 つの層から探します。出力の `<origin>` は、file がある層を示します。
 
 | `<origin>` | 層 |
 |---|---|
 | `repository` | リポジトリの層。`--worktree` に指定した worktree の直下の `.releash/` |
 | `user` | 利用者の層。`~/.releash`。`RELEASH_WORKFLOWS_DIR` を指定してサーバを起動した場合は、指定した directory。`--dir` を付けた場合は `<PATH>` |
-| `builtin` | Releash に同梱された定義と Facet |
+| `builtin` | Releash に同梱された定義と `prompts` のファイル |
 
 - `--worktree` を付けた場合は、リポジトリの層、利用者の層、builtin の順に探します。リポジトリの層を読むのは、利用者が信用したリポジトリの worktree だけです。信用していないリポジトリの worktree に `.releash/` がある場合は、`.releash/` を読んでいないことを `WFI001` の info で出し、利用者の層、builtin の順に探します。
 - `--worktree` も `--dir` も付けない場合は、利用者の層、builtin の順に探します。結果は、Settings の「Workflows」で worktree を選んでいないときの診断と同じです。
 - `--dir` を付けた場合は、`<PATH>`、builtin の順に探します。
 
-既定の出力は、診断の対象にした定義と Facet を 1 行ずつ出し、続けて 1 診断 1 行を出し、空行のあとに件数を出します。file と path は、層の directory からの相対 path です。隠れた定義と Facet は、`hidden by` の後に優先された file を出します。同じ名前の定義が 3 つの層の全部にある場合は、利用者の層の定義と builtin の定義の両方を、隠れたものとして出します。位置と対象は、値がある場合だけ出ます。
+既定の出力は、診断の対象にした定義と `prompts` のファイルを 1 行ずつ出し、続けて 1 診断 1 行を出し、空行のあとに件数を出します。file と path は、層の directory からの相対 path です。隠れた定義と `prompts` のファイルは、`hidden by` の後に優先された file を出します。同じ名前の定義が 3 つの層の全部にある場合は、利用者の層の定義と builtin の定義の両方を、隠れたものとして出します。位置と対象は、値がある場合だけ出ます。
 
 ```text
 workflow <name> <origin>:<file> [hidden by <origin>:<file>]
-facet <kind> <origin>:<path>
+prompt <kind> <origin>:<path>
 <origin>:<path> hidden by <origin>:<path>
-<severity> <code> <source>:<line>:<col> [workflow=<name>, node=<name>, field=<field>, facet=<kind>/<path>, <origin>:<file>]: <message>
+<severity> <code> <source>:<line>:<col> [workflow=<name>, node=<name>, field=<field>, prompt=<kind>/<path>, <origin>:<file>]: <message>
 
 <n> error, <m> info
 ```
@@ -121,10 +121,10 @@ facet <kind> <origin>:<path>
 
 | キー | 内容 |
 |---|---|
-| `items` | 診断の配列。要素は `code`、`severity`（`error` / `info`）、`stage`（`parse_shape` / `resolve` / `typecheck` / `control_flow`）、`message` と、値がある場合だけ `span`（`source`、`start_line`、`start_col`、`end_line`、`end_col`）、`workflow_name`、`node_name`、`facet_path`、`facet_kind`、`field`、`file`（`origin`、`path`） |
+| `items` | 診断の配列。要素は `code`、`severity`（`error` / `info`）、`stage`（`parse_shape` / `resolve` / `name`）、`message` と、値がある場合だけ `span`（`source`、`start_line`、`start_col`、`end_line`、`end_col`）、`workflow_name`、`node_name`、`prompt_path`、`prompt_kind`、`field`、`file`（`origin`、`path`） |
 | `total` | 全体の件数 `{ "error_count", "info_count" }` |
 | `workflows` | 対象にした定義と、隠れた定義の配列。要素は `name`、`origin`、`files`（`origin`、`path` の配列）、`hiddenBy`（優先された定義の file の配列）、`summary`（`error_count`、`info_count`） |
-| `facets` | 対象にした定義が参照する Facet の配列。要素は `path`、`kind`、`origin`、`summary`、`hiddenFiles`（この Facet に隠れた、同じ path の file の配列。要素は `origin`、`path`） |
+| `prompts` | 対象にした定義が `prompts` で参照するファイルの配列。要素は `path`、`kind`（`system` / `user`）、`origin`、`summary`、`hiddenFiles`（このファイルに隠れた、同じ path の file の配列。要素は `origin`、`path`） |
 
 終了コードは、severity `error` の診断が 1 件以上あれば 3、0 件なら 0 です。`--dir` が存在しない場合はサーバの `not_found` で終了コード 1 です。`--worktree` の `<PATH>` が、登録した Repository の worktree でない場合は、診断せずに終了コード 1 です。
 

@@ -346,7 +346,63 @@ pub enum FactLogReadBackend {
     ReadOnly(Arc<LocalEventReadStore>),
 }
 
+pub(super) fn started_prompt_contents(
+    connection: &rusqlite::Connection,
+    tree: &str,
+    paths: Option<&str>,
+) -> Result<std::collections::BTreeMap<crate::domain::workflow::PromptPath, String>, FactReadError>
+{
+    use crate::adaptor::gateway::local_event_store::reader::storage_unavailable;
+    let mut query = connection
+        .prepare(
+            "SELECT path, body FROM started_facets
+             WHERE tree_id = ?1 AND (?2 IS NULL OR path IN (SELECT value FROM json_each(?2)))",
+        )
+        .map_err(|e| storage_unavailable(&e))?;
+    let rows = query
+        .query_map(rusqlite::params![tree, paths], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| storage_unavailable(&e))?;
+    rows.map(|row| {
+        let (path, body) = row.map_err(|e| storage_unavailable(&e))?;
+        let path = crate::domain::workflow::PromptPath::new(path).map_err(
+            |error: crate::domain::workflow::InvalidPromptPath| {
+                FactReadError::Corrupt(error.to_string())
+            },
+        )?;
+        Ok((path, body))
+    })
+    .collect()
+}
+
 impl FactLogReadBackend {
+    pub(crate) async fn started_system_prompt(
+        &self,
+        root: &super::stored_definition::TreeRootContext,
+        tree: &str,
+        id: &str,
+    ) -> Result<Option<String>, FactReadError> {
+        let prompts = root.system_prompts(id)?;
+        if prompts.system.is_empty() {
+            return Ok(None);
+        }
+        let paths = serde_json::json!(prompts.system).to_string();
+        let tree_id = tree.to_owned();
+        let contents = self
+            .run_indexed(move |connection| {
+                Ok(started_prompt_contents(connection, &tree_id, Some(&paths)))
+            })
+            .await??;
+        Ok(
+            crate::domain::workflow::PromptContents::resolve(&prompts, &contents)
+                .ok_or_else(|| {
+                    FactReadError::Corrupt(format!("stored system prompt is missing for {id}"))
+                })?
+                .system_prompt(),
+        )
+    }
+
     pub async fn run_indexed<T, F>(&self, run: F) -> Result<T, LocalEventQueryError>
     where
         T: Send + 'static,

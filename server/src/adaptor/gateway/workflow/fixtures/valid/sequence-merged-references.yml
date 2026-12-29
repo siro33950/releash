@@ -1,57 +1,97 @@
+---
 description: Sequence maps support wiring, when, switch and fanout items
 schemas:
   text: string
   scan-result:
     type: object
     properties:
-      has_open_threads: {type: boolean}
-      status: {type: string, enum: [READY, HOLD]}
-      tasks: {type: array, items: text}
-    required: [has_open_threads, status, tasks]
+      has_open_threads:
+        type: boolean
+      status:
+        type: string
+        enum:
+        - READY
+        - HOLD
+      tasks:
+        type: array
+        items: text
+    required:
+    - has_open_threads
+    - status
+    - tasks
 nodes:
   main:
     sequence:
       children:
-        - review_scan:
-            rules:
-              - when:
-                  on: check_full_review_threads.has_open_threads
-                  then: consume
-                next: finished
-        - consume:
-            inputs:
-              all: review_scan
-              scan: review_scan.check_full_review_threads
-              flag: review_scan.check_full_review_threads.has_open_threads
-        - classifier:
-            rules:
-              - switch:
-                  on: classify.status
-                  cases: {READY: spread, HOLD: finished}
-        - spread
-        - finished
+      - review_scan:
+          next:
+            check: review_scan.check_full_review_threads.has_open_threads
+            pass: consume
+            fail: finished
+      - consume:
+          inputs:
+            all: review_scan
+            scan: review_scan.check_full_review_threads
+            flag: review_scan.check_full_review_threads.has_open_threads
+          next: classifier
+      - classifier:
+          next:
+            match: classifier.classify.status
+            cases:
+              READY: spread
+              HOLD: finished
+            default: exit
+      - spread:
+          next: finished
+          inputs:
+            tasks: review_scan.check_full_review_threads.tasks
+      - finished:
+          next: exit
   review_scan:
     sequence:
-      children: [check_full_review_threads]
+      children:
+      - check_full_review_threads:
+          next: exit
   check_full_review_threads:
-    command: scan
+    command:
+      run: scan
     artifact: scan-result
   consume:
-    command: consume
-    input: [all, scan, flag]
+    command:
+      run: consume
+      env:
+        ALL: all
+        SCAN: scan
+        FLAG: flag
+    input:
+    - all
+    - scan
+    - flag
   classifier:
     sequence:
-      children: [classify]
+      children:
+      - classify:
+          next: exit
   classify:
-    command: classify
+    command:
+      run: classify
     artifact: scan-result
   spread:
     fanout:
-      items: review_scan.check_full_review_threads.tasks
-      children: [worker]
-  worker:
-    command: work
+      children:
+      - worker:
+          each: tasks
+          inputs:
+            task: item
     input:
-      - item: text
+    - tasks
+  worker:
+    command:
+      run: work
+      env:
+        TASK: task
+    input:
+    - task
   finished:
-    command: finished
+    command:
+      run: finished

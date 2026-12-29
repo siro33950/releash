@@ -762,7 +762,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     std::fs::create_dir(&layer).unwrap();
     std::fs::write(
         layer.join("repo-only.yml"),
-        "description: repo\nnodes:\n  main:\n    command: echo ok\n",
+        "description: repo\nnodes:\n  main:\n    command: {run: echo ok}\n",
     )
     .unwrap();
     let before = repository_files(&repo_path);
@@ -885,7 +885,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     let workflows = root.join(".releash");
     std::fs::write(
         workflows.join("push-smoke.yml"),
-        format!("\ndescription: push smoke\nnodes:\n  main:\n    command: while [ ! -f '{}' ]; do sleep 0.01; done; printf done\n    completion:\n      require: approval\n", root.join("output-ready").to_str().unwrap().replace('\'', "'\\''")),
+        format!("\ndescription: push smoke\nnodes:\n  main:\n    command:\n      run: while [ ! -f '{}' ]; do sleep 0.01; done; printf done\n    approval: true\n", root.join("output-ready").to_str().unwrap().replace('\'', "'\\''")),
     )
     .unwrap();
     let diagnosed = request(
@@ -902,7 +902,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     };
     let report = diagnosed.report.unwrap();
     assert!(report.workflows.iter().any(|w| w.name == "push-smoke"));
-    assert!(report.facets.is_empty());
+    assert!(report.prompts.is_empty());
     for (dir, expected) in [
         ("relative".into(), connectrpc::ErrorCode::InvalidArgument),
         (
@@ -1434,7 +1434,7 @@ async fn test_connect提出_worktreeなしで待機中nodeにartifactを記録�
         "Submit the result artifact.",
     )
     .unwrap();
-    std::fs::write(workflows.join("submit-smoke.yml"), "\ndescription: Connect artifact submission\nschemas:\n  result: {type: object, properties: {result: {type: string}}, required: [result]}\nnodes:\n  main:\n    session: {provider: claude, facets: {instruction: instructions/submit-smoke.md}}\n    artifact: result\n").unwrap();
+    std::fs::write(workflows.join("submit-smoke.yml"), "\ndescription: Connect artifact submission\nschemas:\n  result: {type: object, properties: {result: {type: string}}, required: [result]}\nnodes:\n  main:\n    session: {provider: claude, prompts: {user: [instructions/submit-smoke.md]}}\n    artifact: result\n").unwrap();
     let started = request(
         &mut socket,
         "workflow",
@@ -1703,7 +1703,7 @@ async fn test_履歴_B007_B020_ArchiveのSessionとWorkflowを時刻順に購読
         sessions.push((created.agent_session_id.unwrap(), node));
     }
     let workflows = root.join(".releash");
-    std::fs::write(workflows.join("development-v4.yml"), "\ndescription: history acceptance\nnodes:\n  main:\n    command: printf done\n    completion:\n      require: approval\n").unwrap();
+    std::fs::write(workflows.join("development-v4.yml"), "\ndescription: history acceptance\nnodes:\n  main:\n    command:\n      run: printf done\n    approval: true\n").unwrap();
     // Session B の Archive、workflow の更新、Session A の Archive を別々の秒にする。
     let archive = |execution: &str| {
         C::ArchiveWorkspaceWorkflowExecution(wire::ArchiveWorkspaceWorkflowExecutionRequest {
@@ -1937,7 +1937,7 @@ async fn test_定義の起動_リポジトリを信用した後にだけ起動�
         "description: local
 nodes:
   main:
-    command: echo ok
+    command: {run: echo ok}
 ",
     )
     .unwrap();
@@ -1976,7 +1976,7 @@ async fn test_定義名の購読_信用した作業ツリーに層を作ると�
     std::fs::create_dir(&layer).unwrap();
     std::fs::write(
         layer.join("added.yml"),
-        "description: added\nnodes:\n  main: {command: echo ok}\n",
+        "description: added\nnodes:\n  main: {command: {run: echo ok}}\n",
     )
     .unwrap();
     // Then
@@ -2008,13 +2008,14 @@ async fn test_command起動_サーバの隣のcliをproviderと同じwrapperか�
             r#"description: CLI
 nodes:
   main:
-    command: |
-      command -v releash > primary-path
-      releash --help > primary-output
-      command -v {alias} > alias-path
-      {alias} --version > alias-output
-      printf '%s' "$RELEASH_DATA_DIR" > data-dir
-      : > done
+    command:
+      run: |
+        command -v releash > primary-path
+        releash --help > primary-output
+        command -v {alias} > alias-path
+        {alias} --version > alias-output
+        printf '%s' "$RELEASH_DATA_DIR" > data-dir
+        : > done
 "#
         ),
     )
@@ -2078,7 +2079,7 @@ exec cat
         r#"description: Provider CLI
 nodes:
   main:
-    session: {provider: claude, facets: {instruction: instructions/provider.md}}
+    session: {provider: claude, prompts: {user: [instructions/provider.md]}}
 "#,
     )
     .unwrap();

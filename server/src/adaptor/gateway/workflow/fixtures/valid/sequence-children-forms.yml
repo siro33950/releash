@@ -1,4 +1,6 @@
-description: sequence children covering all four entry forms - catalog reference, reference with treatment, inline declaration, and unnamed entry
+---
+description: sequence children covering all four entry forms - catalog reference,
+  reference with treatment, inline declaration, and unnamed entry
 schemas:
   collected:
     type: object
@@ -11,22 +13,31 @@ nodes:
   main:
     sequence:
       children:
-      - collect
+      - collect:
+          next: review
       - review:
           inputs:
             spec: collect
-          rules:
-          - next: build
+          next: build
       - build:
-          command: "printf build"
-      - session:
-          provider: claude
-          facets:
-            instruction: wrap-up
+          next: step3
+      - step3:
+          next: exit
   collect:
-    command: "printf collect"
+    command:
+      run: printf collect
     artifact: collected
   review:
-    command: "printf '%s' '{{ spec.note }}'"
+    command:
+      run: printf '%s' '{{ spec.note }}'
     input:
     - spec: collected
+  step3:
+    session:
+      provider: claude
+      prompts:
+        user:
+        - wrap-up
+  build:
+    command:
+      run: printf build

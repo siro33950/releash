@@ -1,22 +1,17 @@
 use super::*;
 use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
-use crate::domain::workflow::WorktreeMode;
 
 #[test]
 fn test_worktree継承_省略とsharedは親を継承しisolatedは自身のattemptを使う() {
     // Given
     let root = "/repo";
-    let parent_rule = WorktreeInheritance::new(Some(WorktreeMode::Isolated));
+    let parent_rule = WorktreeInheritance::new(true);
     let parent = parent_rule
         .for_attempt(Some(root), &test_execution_id("parent"), 1)
         .unwrap();
     let parent_path = "/repo-worktrees/.releash-isolated/parent-a1";
     let child_path = "/repo-worktrees/.releash-isolated/child-a2";
-    for (mode, isolated, expected_path) in [
-        (None, false, parent_path),
-        (Some(WorktreeMode::Shared), false, parent_path),
-        (Some(WorktreeMode::Isolated), true, child_path),
-    ] {
+    for (mode, isolated, expected_path) in [(false, false, parent_path), (true, true, child_path)] {
         let rule = WorktreeInheritance::new(mode);
         // When
         let own = rule

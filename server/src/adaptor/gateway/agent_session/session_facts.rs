@@ -43,6 +43,21 @@ pub async fn read_session_context(
     backend: &FactLogReadBackend,
     location: &SessionLocation,
 ) -> Result<SessionExecutionContext, SessionContextReadError> {
+    read_context(backend, location, false).await
+}
+
+pub(super) async fn read_launch_context(
+    backend: &FactLogReadBackend,
+    location: &SessionLocation,
+) -> Result<SessionExecutionContext, SessionContextReadError> {
+    read_context(backend, location, true).await
+}
+
+async fn read_context(
+    backend: &FactLogReadBackend,
+    location: &SessionLocation,
+    launch: bool,
+) -> Result<SessionExecutionContext, SessionContextReadError> {
     let tree_id = location.tree_id.clone();
     let row = backend
         .run_indexed(move |connection| {
@@ -56,43 +71,46 @@ pub async fn read_session_context(
         .await
         .map_err(SessionContextReadError::Read)?
         .ok_or_else(|| SessionContextReadError::Corrupt("session tree root is missing".into()))?;
-    session_context_from_stored_row(backend, &row, location).await
-}
-
-async fn session_context_from_stored_row(
-    backend: &FactLogReadBackend,
-    row: &crate::adaptor::gateway::local_event_store::node_events::NodeEventRow,
-    location: &SessionLocation,
-) -> Result<SessionExecutionContext, SessionContextReadError> {
-    if location.parent_id.is_none() {
-        return session_context_from_row(row, location);
+    if location.parent_id.is_none() && !launch {
+        return session_context_from_row(&row, location);
     }
-    let root = session_root_context(row)?;
-    let meta = location.meta();
-    let (definition_id, source_id) = backend
-        .run_indexed(move |connection| {
-            crate::adaptor::gateway::workflow::stored_definition::session_definition_ids(
-                connection,
-                &meta.tree_id,
-                meta.node_execution_id.as_str(),
-            )
-            .map_err(|error| {
-                crate::adaptor::gateway::local_event_store::reader::storage_unavailable(&error)
+    let root = session_root_context(&row)?;
+    let (definition_id, source_id) = if location.parent_id.is_none() {
+        let id = root_entry(&root)?;
+        (id.to_owned(), id.to_owned())
+    } else {
+        let meta = location.meta();
+        backend
+            .run_indexed(move |connection| {
+                crate::adaptor::gateway::workflow::stored_definition::session_definition_ids(
+                    connection,
+                    &meta.tree_id,
+                    meta.node_execution_id.as_str(),
+                )
+                .map_err(|error| {
+                    crate::adaptor::gateway::local_event_store::reader::storage_unavailable(&error)
+                })
             })
-        })
-        .await
-        .map_err(SessionContextReadError::Read)?
-        .ok_or_else(|| SessionContextReadError::Corrupt("session definition is missing".into()))?;
-    let (provider, launch_options) = session_launch_definition(&root, &source_id)?;
-    Ok(SessionExecutionContext::new(
-        location.tree_id.clone(),
-        session_definition_id(&definition_id)?,
-        root.header.workspace_identity,
-        root.header.worktree_path,
-        root.header.launched_as,
-        provider,
-        launch_options,
-    ))
+            .await
+            .map_err(SessionContextReadError::Read)?
+            .ok_or_else(|| {
+                SessionContextReadError::Corrupt("session definition is missing".into())
+            })?
+    };
+    let system = if launch {
+        backend
+            .started_system_prompt(&root, &location.tree_id, &source_id)
+            .await
+            .map_err(|error| match error {
+                fact_log::FactReadError::Corrupt(message) => {
+                    SessionContextReadError::Corrupt(message)
+                }
+                fact_log::FactReadError::Query(error) => SessionContextReadError::Read(error),
+            })?
+    } else {
+        None
+    };
+    session_context(&root, location, &definition_id, &source_id, system)
 }
 
 fn session_root_context(
@@ -113,14 +131,26 @@ pub(crate) fn session_context_from_row(
     location: &SessionLocation,
 ) -> Result<SessionExecutionContext, SessionContextReadError> {
     let root = session_root_context(row)?;
-    let definition_id = root
-        .definition
-        .get("entry")
-        .and_then(|id| id.as_str())
-        .ok_or_else(|| {
-            SessionContextReadError::Corrupt("session root definition is missing".into())
-        })?;
-    let (provider, launch_options) = session_launch_definition(&root, definition_id)?;
+    let id = root_entry(&root)?;
+    session_context(&root, location, id, id, None)
+}
+
+fn root_entry(
+    root: &crate::adaptor::gateway::workflow::stored_definition::TreeRootContext,
+) -> Result<&str, SessionContextReadError> {
+    root.definition["entry"].as_str().ok_or_else(|| {
+        SessionContextReadError::Corrupt("session root definition is missing".into())
+    })
+}
+
+fn session_context(
+    root: &crate::adaptor::gateway::workflow::stored_definition::TreeRootContext,
+    location: &SessionLocation,
+    definition_id: &str,
+    source_id: &str,
+    system: Option<String>,
+) -> Result<SessionExecutionContext, SessionContextReadError> {
+    let (provider, launch_options) = session_launch_definition(root, source_id, system)?;
     Ok(SessionExecutionContext::new(
         location.tree_id.clone(),
         session_definition_id(definition_id)?,
@@ -142,6 +172,7 @@ fn session_definition_id(
 fn session_launch_definition(
     root: &crate::adaptor::gateway::workflow::stored_definition::TreeRootContext,
     definition_id: &str,
+    system: Option<String>,
 ) -> Result<
     (
         crate::domain::provider_lifecycle::ProviderKind,
@@ -177,6 +208,7 @@ fn session_launch_definition(
                 .map_err(|error| SessionContextReadError::Corrupt(error.to_string()))?,
             serde_json::from_value(session["permission"].clone())
                 .map_err(|error| SessionContextReadError::Corrupt(error.to_string()))?,
+            system,
         ),
     ))
 }

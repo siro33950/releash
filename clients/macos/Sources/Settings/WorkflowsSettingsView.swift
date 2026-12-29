@@ -16,7 +16,7 @@ private func layerFiles(_ files: [Releash_Client_V1_OriginFile]) -> String {
 
 private enum WorkflowSettingsRoute: Hashable {
   case workflow(String)
-  case facet(String, String)
+  case prompt(String, String)
 }
 
 struct WorkflowsSettingsView: View {
@@ -25,7 +25,7 @@ struct WorkflowsSettingsView: View {
   @State private var path: [WorkflowSettingsRoute] = []
   @State private var selected: String?
   @State private var mode = "定義"
-  @State private var kind = "policy"
+  @State private var kind = "system"
 
   var body: some View {
     NavigationStack(path: $path) {
@@ -42,16 +42,16 @@ struct WorkflowsSettingsView: View {
         }
         Picker("表示", selection: $mode) {
           Text("定義").tag("定義")
-          Text("Facet").tag("Facet")
+          Text("Prompts").tag("Prompts")
         }
         .pickerStyle(.segmented)
         .accessibilityIdentifier("settings-workflows-mode")
-        if mode == "Facet" {
+        if mode == "Prompts" {
           Picker("種類", selection: $kind) {
-            ForEach(["policy", "knowledge", "instruction"], id: \.self) { Text($0).tag($0) }
+            ForEach(["system", "user"], id: \.self) { Text($0).tag($0) }
           }
           .pickerStyle(.segmented)
-          .accessibilityIdentifier("settings-facet-kind")
+          .accessibilityIdentifier("settings-prompt-kind")
         }
         List {
           if mode == "定義" {
@@ -76,22 +76,24 @@ struct WorkflowsSettingsView: View {
               .accessibilityIdentifier("settings-workflow-\(workflow.name)")
             }
           } else {
-            ForEach(state.facets.items, id: \.path) { facet in
-              NavigationLink(value: WorkflowSettingsRoute.facet(facet.kind, facet.path)) {
+            ForEach(state.prompts.items, id: \.path) { prompt in
+              NavigationLink(value: WorkflowSettingsRoute.prompt(prompt.kind, prompt.path)) {
                 VStack(alignment: .leading) {
-                  Text(facet.path).font(.headline)
+                  Text(prompt.path).font(.headline)
                   HStack {
-                    Text(facet.kind)
-                    Text(String(describing: facet.origin))
-                    if !facet.hiddenFiles.isEmpty { Text("\(layerFiles(facet.hiddenFiles)) より優先") }
+                    Text(prompt.kind)
+                    Text(String(describing: prompt.origin))
+                    if !prompt.hiddenFiles.isEmpty {
+                      Text("\(layerFiles(prompt.hiddenFiles)) より優先")
+                    }
                     DiagnosticCounts(
-                      summary: state.diagnostics.facets.first {
-                        $0.kind == facet.kind && $0.path == facet.path
+                      summary: state.diagnostics.prompts.first {
+                        $0.kind == prompt.kind && $0.path == prompt.path
                       }?.summary)
                   }.foregroundStyle(.secondary)
                 }
               }
-              .accessibilityIdentifier("settings-facet-\(facet.kind)-\(facet.path)")
+              .accessibilityIdentifier("settings-prompt-\(prompt.kind)-\(prompt.path)")
             }
           }
         }
@@ -109,8 +111,8 @@ struct WorkflowsSettingsView: View {
         case .workflow(let name):
           WorkflowSettingsDetail(
             model: model, worktree: selected, name: name, back: { path.removeAll() })
-        case .facet(let kind, let key):
-          FacetSettingsDetail(
+        case .prompt(let kind, let key):
+          PromptSettingsDetail(
             model: model, worktree: selected, kind: kind, key: key, back: { path.removeAll() })
         }
       }
@@ -129,10 +131,10 @@ struct WorkflowsSettingsView: View {
       state = WorkflowsSettingsState()
       state.worktree = value
       state.subscribe(model)
-      state.selectFacetKind(mode == "Facet" ? kind : nil, model)
+      state.selectPromptKind(mode == "Prompts" ? kind : nil, model)
     }
-    .onChange(of: mode == "Facet" ? kind : nil, initial: true) { _, value in
-      state.selectFacetKind(value, model)
+    .onChange(of: mode == "Prompts" ? kind : nil, initial: true) { _, value in
+      state.selectPromptKind(value, model)
     }
   }
 }
@@ -180,7 +182,7 @@ private struct WorkflowSettingsDetail: View {
   }
 }
 
-private struct FacetSettingsDetail: View {
+private struct PromptSettingsDetail: View {
   var model: AppModel
   let worktree: String?
   let kind: String
@@ -191,36 +193,37 @@ private struct FacetSettingsDetail: View {
   var body: some View {
     VStack(spacing: 0) {
       SettingsDetailHeader(title: "\(kind) / \(key)", back: back) {
-        if state.facet?.canOpenInEditor == true {
-          Button("外部エディタで開く") { Task { await state.openFacet(key, model) } }
-            .disabled(!model.connected || state.saving.contains(.facet))
-            .accessibilityIdentifier("settings-open-facet-in-editor")
+        if state.prompt?.canOpenInEditor == true {
+          Button("外部エディタで開く") { Task { await state.openPrompt(key, model) } }
+            .disabled(!model.connected || state.saving.contains(.prompt))
+            .accessibilityIdentifier("settings-open-prompt-in-editor")
         }
       }
       Form {
         Section {
           LabeledContent("パス", value: key)
           LabeledContent("種類", value: kind)
-          if let facet = state.facet {
-            Text(String(describing: facet.origin))
-            Text(facet.content).textSelection(.enabled)
+          if let prompt = state.prompt {
+            Text(String(describing: prompt.origin))
+            Text(prompt.content).textSelection(.enabled)
           }
         }
         WorkflowDiagnostics(
           items: state.diagnostics.items.items.filter {
-            $0.facetKind == kind && $0.facetPath == key
+            $0.promptKind == kind && $0.promptPath == key
           }
         )
         Section("参照元") {
           ForEach(
             Array(
-              (state.facet?.usage ?? []).enumerated()),
+              (state.prompt?.usage ?? []).enumerated()),
             id: \.offset
           ) { _, usage in
             NavigationLink(value: WorkflowSettingsRoute.workflow(usage.workflowName)) {
               Text("\(usage.workflowName) / \(usage.nodeName)")
             }
-            .accessibilityIdentifier("settings-facet-usage-\(usage.workflowName)-\(usage.nodeName)")
+            .accessibilityIdentifier(
+              "settings-prompt-usage-\(usage.workflowName)-\(usage.nodeName)")
           }
         }
       }
@@ -230,7 +233,7 @@ private struct FacetSettingsDetail: View {
     .onAppear {
       state.worktree = worktree
       state.subscribe(model)
-      state.selectFacet(kind, key, model)
+      state.selectPrompt(kind, key, model)
     }
     .onDisappear { state.unsubscribe(model) }
   }
@@ -242,27 +245,20 @@ private struct WorkflowNodeRow: View {
 
   var body: some View {
     DisclosureGroup(isExpanded: $expanded) {
-      if node.hasCommand { LabeledContent("command", value: node.command) }
+      if node.hasCommand { LabeledContent("run", value: node.command.run) }
       if node.hasSession {
         LabeledContent("provider", value: String(describing: node.session.provider.value))
         if node.session.hasModel { LabeledContent("model", value: node.session.model) }
         if node.session.hasPermission {
           LabeledContent("permission", value: node.session.permission)
         }
-        if node.session.facets.hasPolicy { facetLink("policy", node.session.facets.policy) }
-        ForEach(node.session.facets.knowledge.items, id: \.self) { facetLink("knowledge", $0) }
-        if node.session.facets.hasInstruction {
-          facetLink("instruction", node.session.facets.instruction)
-        }
+        ForEach(node.session.prompts.system.items, id: \.self) { promptLink("system", $0) }
+        ForEach(node.session.prompts.user.items, id: \.self) { promptLink("user", $0) }
       }
       if node.hasFanout {
         ForEach(node.fanout.children.items, id: \.name) { LabeledContent("子Node", value: $0.name) }
-        if node.fanout.hasItems {
-          LabeledContent("items", value: node.fanout.items.textFormatString())
-        }
       }
       if node.hasSequence {
-        if node.sequence.hasEntry { LabeledContent("entry", value: node.sequence.entry) }
         ForEach(node.sequence.children.items, id: \.name) {
           LabeledContent("子Node", value: $0.name)
         }
@@ -272,14 +268,8 @@ private struct WorkflowNodeRow: View {
         LabeledContent("input", value: input.name)
         if input.hasContract { LabeledContent("contract", value: input.contract) }
       }
-      if node.hasCompletion {
-        if node.completion.hasRequire {
-          LabeledContent("require", value: String(describing: node.completion.require.value))
-        }
-      }
-      if node.hasWorktree {
-        LabeledContent("worktree", value: String(describing: node.worktree.value))
-      }
+      if node.approval { LabeledContent("approval", value: "true") }
+      if node.isolated { LabeledContent("isolated", value: "true") }
     } label: {
       Text("\(node.name) / \(String(describing: node.kind.value))")
         .accessibilityIdentifier("settings-workflow-node-\(node.name)")
@@ -288,8 +278,8 @@ private struct WorkflowNodeRow: View {
     }
   }
 
-  private func facetLink(_ kind: String, _ key: String) -> some View {
-    NavigationLink(value: WorkflowSettingsRoute.facet(kind, key)) { Text("\(kind): \(key)") }
+  private func promptLink(_ kind: String, _ key: String) -> some View {
+    NavigationLink(value: WorkflowSettingsRoute.prompt(kind, key)) { Text("\(kind): \(key)") }
   }
 }
 
@@ -322,7 +312,7 @@ private struct WorkflowDiagnostics: View {
             )
           }
           if item.hasFile { Text("\(String(describing: item.file.origin)) / \(item.file.path)") }
-          if item.hasFacetPath { Text(item.facetPath) }
+          if item.hasPromptPath { Text(item.promptPath) }
           Text(item.message)
         }
         .accessibilityIdentifier("settings-diagnostic-\(item.code)")
@@ -335,26 +325,25 @@ private struct WorkflowDiagnostics: View {
     case .unspecified: String(value.rawValue)
     case .parseShape: "parse_shape"
     case .resolve: "resolve"
-    case .typecheck: "typecheck"
-    case .controlFlow: "control_flow"
+    case .name: "name"
     case .UNRECOGNIZED(let rawValue): String(rawValue)
     }
   }
 }
 
 @Observable @MainActor final class WorkflowsSettingsState: SettingsSaving {
-  enum Field { case workflow, facet, directory }
+  enum Field { case workflow, prompt, directory }
   var worktree: String?
   private var target: [String] { worktree.map { [$0] } ?? [] }
   var workflows = Releash_Client_V1_ListWorkflowSummaryDto()
   var workflow: Releash_Client_V1_NullableWorkflowDto?
-  var facet: Releash_Client_V1_FacetDto?
-  var facets = Releash_Client_V1_ListFacetSummaryDto()
+  var prompt: Releash_Client_V1_PromptDto?
+  var prompts = Releash_Client_V1_ListPromptSummaryDto()
   var diagnostics = Releash_Client_V1_DiagnosticReport()
   var saving: Set<Field> = []
   @ObservationIgnored private var subscriptions: [UUID] = []
   @ObservationIgnored private var workflowSubscription: UUID?
-  @ObservationIgnored private var facetSubscription: UUID?
+  @ObservationIgnored private var promptSubscription: UUID?
 
   func subscribe(_ model: AppModel) {
     guard subscriptions.isEmpty else { return }
@@ -376,31 +365,33 @@ private struct WorkflowDiagnostics: View {
     }
   }
 
-  func selectFacet(_ kind: String, _ path: String, _ model: AppModel) {
-    if let id = facetSubscription { model.unsubscribe(id) }
-    facet = nil
-    facetSubscription = model.subscribe("facet", [kind, path] + target) { [weak self] payload in
-      if case .facet(let value) = payload.value { self?.facet = value.hasValue ? value.value : nil }
+  func selectPrompt(_ kind: String, _ path: String, _ model: AppModel) {
+    if let id = promptSubscription { model.unsubscribe(id) }
+    prompt = nil
+    promptSubscription = model.subscribe("prompt", [kind, path] + target) { [weak self] payload in
+      if case .prompt(let value) = payload.value {
+        self?.prompt = value.hasValue ? value.value : nil
+      }
     }
   }
 
-  func selectFacetKind(_ kind: String?, _ model: AppModel) {
-    if let id = facetSubscription { model.unsubscribe(id) }
-    facets = .init()
-    facetSubscription = nil
+  func selectPromptKind(_ kind: String?, _ model: AppModel) {
+    if let id = promptSubscription { model.unsubscribe(id) }
+    prompts = .init()
+    promptSubscription = nil
     guard let kind else { return }
-    facetSubscription = model.subscribe("facets", [kind] + target) { [weak self] payload in
-      if case .facets(let value) = payload.value { self?.facets = value }
+    promptSubscription = model.subscribe("prompts", [kind] + target) { [weak self] payload in
+      if case .prompts(let value) = payload.value { self?.prompts = value }
     }
   }
 
   func unsubscribe(_ model: AppModel) {
     for id in subscriptions { model.unsubscribe(id) }
     if let id = workflowSubscription { model.unsubscribe(id) }
-    if let id = facetSubscription { model.unsubscribe(id) }
+    if let id = promptSubscription { model.unsubscribe(id) }
     subscriptions = []
     workflowSubscription = nil
-    facetSubscription = nil
+    promptSubscription = nil
   }
 
   func openWorkflow(_ name: String, _ model: AppModel) async {
@@ -412,12 +403,12 @@ private struct WorkflowDiagnostics: View {
     }
   }
 
-  func openFacet(_ key: String, _ model: AppModel) async {
-    await saveSetting(.facet, model) { client, headers in
-      var request = Releash_Client_V1_OpenFacetInEditorRequest()
+  func openPrompt(_ key: String, _ model: AppModel) async {
+    await saveSetting(.prompt, model) { client, headers in
+      var request = Releash_Client_V1_OpenPromptInEditorRequest()
       if let worktree { request.worktreePath = worktree }
       request.path = key
-      _ = try await client.openFacetInEditor(request: request, headers: headers).result.get()
+      _ = try await client.openPromptInEditor(request: request, headers: headers).result.get()
     }
   }
 

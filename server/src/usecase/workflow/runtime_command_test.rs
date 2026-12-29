@@ -146,32 +146,49 @@ pub(crate) mod tests {
     };
     #[derive(Default)]
     pub(crate) struct TestTrees {
-        started_facets:
-            Mutex<std::collections::BTreeMap<crate::domain::workflow::FacetPath, String>>,
+        started_prompts:
+            Mutex<std::collections::BTreeMap<crate::domain::workflow::PromptPath, String>>,
         calls: Mutex<Vec<&'static str>>,
         failure: Option<WorkflowError>,
         execution: Option<ExecutionTree>,
+        started: Mutex<Option<ExecutionTree>>,
     }
     #[async_trait::async_trait]
     impl ExecutionTreeRepository for TestTrees {
         fn next_id(&self) -> ExecutionTreeId {
             ExecutionTreeId::new(TREE).unwrap()
         }
-        async fn find_started_facets<'a>(
+        async fn find_started_prompts<'a>(
             &self,
-            _: &'a crate::domain::workflow::entities::workflow_execution::ExecutionTree,
-        ) -> Result<crate::domain::workflow::StartedFacets<'a>, WorkflowError> {
-            unreachable!()
+            tree: &'a ExecutionTree,
+        ) -> Result<crate::domain::workflow::StartedPrompts<'a>, WorkflowError> {
+            tree.started_prompts(self.started_prompts.lock().unwrap().clone())
         }
         async fn append_start(
             &self,
             start: &crate::domain::workflow::ExecutionTreeStart<'_>,
         ) -> Result<(), WorkflowError> {
-            *self.started_facets.lock().unwrap() = start.facets().contents().clone();
+            *self.started_prompts.lock().unwrap() = start.prompts().contents().clone();
             let facts = start.facts();
             assert!(facts
                 .iter()
                 .any(|f| matches!(f.fact, crate::domain::workflow::NodeFact::Started(_))));
+            let records = facts
+                .iter()
+                .enumerate()
+                .map(|(i, f)| crate::domain::workflow::NodeFactRecord {
+                    seq: i as i64 + 1,
+                    timestamp_ms: (f.timestamp * 1000.0) as i64,
+                    meta: f.meta.clone(),
+                    fact: f.fact.clone(),
+                })
+                .collect::<Vec<_>>();
+            *self.started.lock().unwrap() = Some(
+                crate::domain::workflow::services::fact_replay::fold_execution_tree(TREE, &records)
+                    .unwrap()
+                    .unwrap()
+                    .aggregate,
+            );
             self.calls.lock().unwrap().push("start");
             Ok(())
         }
@@ -186,6 +203,7 @@ pub(crate) mod tests {
             Ok(self
                 .execution
                 .clone()
+                .or_else(|| self.started.lock().unwrap().clone())
                 .map(|tree| (tree, ExecutionTreeRevision::new(1))))
         }
         async fn find_tree_id_of_node(
@@ -201,9 +219,11 @@ pub(crate) mod tests {
             revision: ExecutionTreeRevision,
             facts: &[PendingNodeFact],
         ) -> Result<ExecutionTreeRevision, WorkflowError> {
-            assert!(facts
-                .iter()
-                .any(|f| matches!(f.fact, crate::domain::workflow::NodeFact::StopReceived(_))));
+            assert!(facts.iter().any(|f| matches!(
+                f.fact,
+                crate::domain::workflow::NodeFact::StopReceived(_)
+                    | crate::domain::workflow::NodeFact::SessionAttached(_)
+            )));
             self.calls.lock().unwrap().push("commit");
             Ok(ExecutionTreeRevision::new(
                 revision.get() + facts.len() as i64,
@@ -212,8 +232,8 @@ pub(crate) mod tests {
     }
 
     use crate::usecase::workflow::test_helpers::{
-        definition, test_progress, FakeDefinitionRepository, FakeFacetRepository,
-        NoopArchiveRepository,
+        definition, test_progress_with_sessions, FakeDefinitionRepository,
+        FakePromptFileRepository, NoopArchiveRepository,
     };
 
     pub(crate) fn runtime(
@@ -221,33 +241,9 @@ pub(crate) mod tests {
         subscriptions: crate::usecase::state_subscription::StateSubscriptionUsecase,
     ) -> WorkflowRuntimeUsecase {
         let definitions = Arc::new(FakeDefinitionRepository::default());
-        use crate::domain::workflow::{
-            ChildEntry, CommandSpec, FanoutSpec, ItemsSource, NodeDefinition, NodeKind,
-            WorkflowDefinitionContent,
-        };
-        let workflow = WorkflowDefinitionContent {
-            name: "wf".into(),
-            description: "test".into(),
-            nodes: vec![
-                NodeDefinition {
-                    name: "main".into(),
-                    kind: NodeKind::Fanout(FanoutSpec {
-                        children: vec![ChildEntry::reference("leaf")],
-                        items: Some(ItemsSource::Literal(vec![])),
-                    }),
-                    ..Default::default()
-                },
-                NodeDefinition {
-                    name: "leaf".into(),
-                    kind: NodeKind::Command(CommandSpec {
-                        command: "true".into(),
-                        env: Default::default(),
-                    }),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        };
+        use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
+        use crate::domain::workflow::WorkflowDefinitionContent;
+        let workflow = fixture::workflow("wf", vec![fixture::codex_session("main")]);
         definitions.insert(
             "bad name!",
             definition(WorkflowDefinitionContent {
@@ -260,7 +256,7 @@ pub(crate) mod tests {
             trees,
             subscriptions,
             definitions,
-            Arc::new(FakeFacetRepository::default()),
+            Arc::new(FakePromptFileRepository::default()),
         )
     }
 
@@ -268,11 +264,15 @@ pub(crate) mod tests {
         trees: Arc<TestTrees>,
         subscriptions: crate::usecase::state_subscription::StateSubscriptionUsecase,
         definitions: Arc<FakeDefinitionRepository>,
-        facets: Arc<FakeFacetRepository>,
+        prompts: Arc<FakePromptFileRepository>,
     ) -> WorkflowRuntimeUsecase {
         WorkflowRuntimeUsecase::new_with_worktree_operations(
             crate::test_support::retry::test_retrying(),
-            test_progress(
+            test_progress_with_sessions(
+                Arc::new(
+                    crate::usecase::workflow::test_helpers::RecordingWorkflowAgentSessions::default(
+                    ),
+                ),
                 trees,
                 subscriptions,
                 Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
@@ -287,7 +287,7 @@ pub(crate) mod tests {
                     checks: Default::default(),
                 },
             ),
-            facets,
+            prompts,
             crate::usecase::workflow::test_helpers::test_origins(),
             definitions,
             Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
@@ -486,7 +486,16 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(id, TREE);
-        assert_eq!(*gateway.calls.lock().unwrap(), ["start"]);
+        assert_eq!(
+            *gateway.calls.lock().unwrap(),
+            [
+                "start",
+                "load_active",
+                "load_active",
+                "load_active",
+                "commit"
+            ]
+        );
     }
 
     #[tokio::test]
@@ -510,27 +519,33 @@ pub(crate) mod tests {
 
         // Then
         assert!(
-            matches!(err, WorkflowError::Diagnostics(items) if items.len()==1 && items[0].code=="WFS006" && items[0].file.as_ref().unwrap().relative_path()=="bad name!.yml")
+            matches!(err, WorkflowError::Diagnostics(items) if items.len()==1 && items[0].code()=="WFN001" && items[0].file.as_ref().unwrap().relative_path()=="bad name!.yml")
         );
         assert!(gateway.calls.lock().unwrap().is_empty());
     }
 
     fn workflow_with_review() -> crate::domain::workflow::WorkflowDefinitionContent {
         use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
-        use crate::domain::workflow::{ChildEntry, InputParam, ItemsSource, NodeKind};
+        use crate::domain::workflow::{InputParam, NodeKind};
         let mut agent = fixture::codex_session("agent");
         let NodeKind::Session(spec) = &mut agent.kind else {
             unreachable!()
         };
-        spec.facets.instruction = Some("review".into());
+        spec.prompts.user = vec!["review".into()];
         agent.input.push(InputParam {
-            name: "item".into(),
+            name: "task".into(),
             contract: None,
         });
         let main = fixture::fanout(
             "main",
-            vec![ChildEntry::reference("agent")],
-            Some(ItemsSource::Literal(vec![])),
+            vec![crate::domain::workflow::FanoutChild {
+                name: "agent".into(),
+                inputs: vec![(
+                    "task".into(),
+                    crate::domain::workflow::ValueRef::new("request"),
+                )],
+                each: None,
+            }],
         );
         fixture::workflow("wf", vec![main, agent])
     }
@@ -538,7 +553,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn test_起動_信用した場合だけ同名の定義とファセットをリポジトリから使う() {
         use crate::domain::workflow::{
-            DefinitionOrigin, FacetPath, ManagedWorktree, RepositoryTrust,
+            DefinitionOrigin, ManagedWorktree, PromptPath, RepositoryTrust,
         };
         use crate::usecase::workflow::test_helpers::{definition_in, test_origins};
         // Given
@@ -552,14 +567,14 @@ pub(crate) mod tests {
             let definitions = Arc::new(FakeDefinitionRepository::default());
             definitions.insert("wf", definition(workflow_with_review()));
             definitions.insert("repo/wf", definition_in(&origins, workflow_with_review()));
-            let facets = Arc::new(FakeFacetRepository::default());
-            facets
-                .facets
+            let prompts = Arc::new(FakePromptFileRepository::default());
+            prompts
+                .prompts
                 .lock()
                 .unwrap()
                 .insert("review".into(), "user".into());
-            facets
-                .repository_facets
+            prompts
+                .repository_prompts
                 .lock()
                 .unwrap()
                 .insert("review".into(), "repository".into());
@@ -568,7 +583,7 @@ pub(crate) mod tests {
                 trees.clone(),
                 crate::test_support::state_subscription::test_subscriptions(),
                 definitions.clone(),
-                facets,
+                prompts,
             );
             // When
             runtime
@@ -588,21 +603,21 @@ pub(crate) mod tests {
             }
             assert_eq!(definitions.reads.lock().unwrap()[0].origin(), origin);
             assert_eq!(
-                *trees.started_facets.lock().unwrap(),
-                [(FacetPath::new("review").unwrap(), body.into())].into()
+                *trees.started_prompts.lock().unwrap(),
+                [(PromptPath::new("review").unwrap(), body.into())].into()
             );
         }
     }
 
     #[tokio::test]
     async fn test_起動_検査に使った本文を読み直さず開始の事実とともに記録する() {
-        use crate::domain::workflow::FacetPath;
+        use crate::domain::workflow::PromptPath;
         // Given
         let definitions = Arc::new(FakeDefinitionRepository::default());
         definitions.insert("wf", definition(workflow_with_review()));
-        let facets = Arc::new(FakeFacetRepository::default());
-        facets
-            .facets
+        let prompts = Arc::new(FakePromptFileRepository::default());
+        prompts
+            .prompts
             .lock()
             .unwrap()
             .insert("review".into(), "review this".into());
@@ -611,7 +626,7 @@ pub(crate) mod tests {
             trees.clone(),
             crate::test_support::state_subscription::test_subscriptions(),
             definitions,
-            facets.clone(),
+            prompts.clone(),
         );
         // When
         runtime
@@ -623,23 +638,23 @@ pub(crate) mod tests {
             .await
             .unwrap();
         // Then
-        assert_eq!(facets.read.lock().unwrap().len(), 1);
+        assert_eq!(prompts.read.lock().unwrap().len(), 1);
         assert_eq!(
-            *trees.started_facets.lock().unwrap(),
-            [(FacetPath::new("review").unwrap(), "review this".into())].into()
+            *trees.started_prompts.lock().unwrap(),
+            [(PromptPath::new("review").unwrap(), "review this".into())].into()
         );
     }
 
     #[tokio::test]
-    async fn test_起動_facetの未定義参照と欠損を診断し実行木を記録しない() {
+    async fn test_起動_promptの未定義参照と欠損を診断し実行木を記録しない() {
         // Given
         use crate::domain::workflow::{
-            FacetRefs, NodeDefinition, NodeKind, SessionSpec, WorkflowDefinitionContent,
+            NodeDefinition, NodeKind, SessionPrompts, SessionSpec, WorkflowDefinitionContent,
         };
         let definitions = Arc::new(FakeDefinitionRepository::default());
-        let facets = Arc::new(FakeFacetRepository::default());
-        facets
-            .facets
+        let prompts = Arc::new(FakePromptFileRepository::default());
+        prompts
+            .prompts
             .lock()
             .unwrap()
             .insert("invalid".into(), "{{ unknown }}".into());
@@ -651,8 +666,12 @@ pub(crate) mod tests {
                     nodes: vec![NodeDefinition {
                         name: "main".into(),
                         kind: NodeKind::Session(SessionSpec {
-                            facets: FacetRefs {
-                                instruction: Some(name.into()),
+                            prompts: SessionPrompts {
+                                user: vec![if name == "invalid" {
+                                    "../invalid".into()
+                                } else {
+                                    name.into()
+                                }],
                                 ..Default::default()
                             },
                             ..Default::default()
@@ -668,9 +687,9 @@ pub(crate) mod tests {
             trees.clone(),
             crate::test_support::state_subscription::test_subscriptions(),
             definitions,
-            facets,
+            prompts,
         );
-        for (name, code) in [("invalid", "WFR003"), ("missing", "FAC002")] {
+        for (name, code) in [("invalid", "WFS004"), ("missing", "WFR001")] {
             // When
             let result = usecase
                 .start_execution(StartExecutionCommand {
@@ -684,7 +703,7 @@ pub(crate) mod tests {
                 panic!("expected diagnostics")
             };
             assert_eq!(items.len(), 1);
-            assert_eq!(items[0].code, code);
+            assert_eq!(items[0].code(), code);
             assert!(trees.calls.lock().unwrap().is_empty());
         }
     }
@@ -736,7 +755,7 @@ pub(crate) mod tests {
         command.workflow_name = "bad name!".into();
         assert!(matches!(
             runtime.start_execution(command).await,
-            Err(WorkflowError::Diagnostics(items)) if items.len()==1 && items[0].code=="WFS006"
+            Err(WorkflowError::Diagnostics(items)) if items.len()==1 && items[0].code()=="WFN001"
         ));
         let submit = SubmitOutputCommand {
             node_execution_id: "node-execution-1".into(),

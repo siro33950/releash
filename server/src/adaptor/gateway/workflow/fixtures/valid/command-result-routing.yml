@@ -1,20 +1,24 @@
+---
 description: command reserved ok field drives a typed boolean route
 nodes:
   main:
     sequence:
       children:
       - check:
-          rules:
-          - when:
-              on: ok
-              then: passed
-            next: failed
+          next:
+            check: check.ok
+            pass: passed
+            fail: failed
       - passed:
-          rules: []
-      - failed
+          next: exit
+      - failed:
+          next: exit
   check:
-    command: test -f Cargo.toml
+    command:
+      run: test -f Cargo.toml
   passed:
-    command: printf passed
+    command:
+      run: printf passed
   failed:
-    command: printf failed
+    command:
+      run: printf failed

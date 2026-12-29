@@ -1,3 +1,4 @@
+---
 description: valid fanout matrix with literal items
 schemas:
   target:
@@ -7,27 +8,53 @@ schemas:
         type: string
     required:
     - path
+  batch:
+    type: object
+    properties:
+      values:
+        type: array
+        items: target
+    required:
+    - values
 nodes:
   main:
     sequence:
       children:
-      - dispatch
-      - done
+      - seed:
+          next: dispatch
+      - dispatch:
+          next: done
+          inputs:
+            values: seed.values
+      - done:
+          next: exit
   dispatch:
     fanout:
       children:
-      - lint
-      - test
-      items:
-      - path: src/lib.rs
-      - path: src/main.rs
+      - lint:
+          each: values
+          inputs:
+            task: item
+      - test:
+          each: values
+          inputs:
+            task: item
+    input:
+    - values
   lint:
     input:
-    - item: target
-    command: echo {{ item.path }}
+    - task: target
+    command:
+      run: echo {{ item.path }}
   test:
     input:
-    - item: target
-    command: echo {{ item.path }}
+    - task: target
+    command:
+      run: echo {{ item.path }}
   done:
-    command: echo done
+    command:
+      run: echo done
+  seed:
+    command:
+      run: printf '%s' '{"values":[{"path":"src/lib.rs"},{"path":"src/main.rs"}]}'
+    artifact: batch

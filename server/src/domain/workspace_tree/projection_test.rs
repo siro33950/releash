@@ -970,7 +970,7 @@ fn test_model配信_指定のないsessionとcommandは空欄になる() {
     for node_kind in [
         session_kind(None),
         crate::domain::workflow::NodeKind::Command(crate::domain::workflow::CommandSpec {
-            command: "true".into(),
+            run: "true".into(),
             env: Default::default(),
         }),
     ] {

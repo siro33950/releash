@@ -650,12 +650,12 @@ fn test_状態の購読_一覧と詳細と設定を対応する転送型に変�
         (
             StateValue::Diagnostics(crate::domain::workflow::value_objects::diagnostic::DiagnosticReport {
                 items: vec![],
-                workflows:vec![],facets:vec![],
+                workflows:vec![],prompts:vec![],
             }),
             W::Diagnostics(wire::DiagnosticReport {
                 total: Some(wire::DiagnosticSummary { error_count: Some(0), info_count: Some(0) }),
                 items: Some(Default::default()),
-                workflows:vec![],facets:vec![],
+                workflows:vec![],prompts:vec![],
             }),
         ),
     ];
@@ -1594,36 +1594,36 @@ fn test_会話タブ_判定中と未開始は待機を返し失敗には理由�
 }
 
 #[test]
-fn test_facet詳細購読_出所と種類とパスと本文を転送する() {
+fn test_prompt詳細購読_出所と種類とパスと本文を転送する() {
     use crate::domain::workflow::{
-        services::facet_loading::ReferencedFacet, Facet, FacetKind, FacetPath,
+        services::prompt_loading::ReferencedPrompt, PromptFile, PromptKind, PromptPath,
     };
     // Given
-    let path = FacetPath::new("rules/coding.md").unwrap();
+    let path = PromptPath::new("rules/coding.md").unwrap();
     let directories = crate::usecase::workflow::test_helpers::test_origins().directories();
     for (directory, origin, can_open) in [
         (&directories[0], wire::DefinitionOrigin::User, true),
         (&directories[1], wire::DefinitionOrigin::Builtin, false),
     ] {
-        let file = directory.facet(&path);
-        let value = StateValue::Facet(Some(ReferencedFacet {
-            kind: FacetKind::Policy,
-            facet: Facet::restore(file, "本文".into()),
+        let file = directory.prompt(&path);
+        let value = StateValue::PromptFile(Some(ReferencedPrompt {
+            kind: PromptKind::System,
+            prompt: PromptFile::restore(file, "本文".into()),
             hidden: vec![],
             usage: vec![],
         }));
         // When
         let message = payload(&value).unwrap();
         // Then
-        let Some(wire::state_payload::Value::Facet(detail)) = message.value else {
-            panic!("facet payload")
+        let Some(wire::state_payload::Value::Prompt(detail)) = message.value else {
+            panic!("prompt payload")
         };
-        let facet = detail.value.unwrap();
-        assert_eq!(facet.origin(), origin);
-        assert_eq!(facet.kind, "policy");
-        assert_eq!(facet.path, "rules/coding.md");
-        assert_eq!(facet.can_open_in_editor, can_open);
-        assert_eq!(facet.content, "本文");
+        let prompt = detail.value.unwrap();
+        assert_eq!(prompt.origin(), origin);
+        assert_eq!(prompt.kind, "system");
+        assert_eq!(prompt.path, "rules/coding.md");
+        assert_eq!(prompt.can_open_in_editor, can_open);
+        assert_eq!(prompt.content, "本文");
     }
 }
 

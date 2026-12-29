@@ -1,4 +1,4 @@
-use super::super::span_map::{ancestors, child_path, index_path, YamlSpanMap};
+use super::super::span_map::{ancestors, child_path, YamlSpanMap};
 use super::*;
 use crate::domain::workflow::value_objects::diagnostic::DiagnosticItem;
 use std::hash::BuildHasher;
@@ -43,7 +43,6 @@ pub(super) struct WorkflowGraphBuilder {
     schemas: Vec<(String, SchemaDef)>,
     schema_positions: HashMap<usize, usize>,
     anonymous: HashMap<u64, Vec<usize>>,
-    inline: HashMap<usize, (usize, usize)>,
     reserved: HashSet<String>,
     expanded: usize,
     source_bytes: std::cell::Cell<usize>,
@@ -59,7 +58,6 @@ impl WorkflowGraphBuilder {
             schemas: Vec::new(),
             schema_positions: HashMap::new(),
             anonymous: HashMap::new(),
-            inline: HashMap::new(),
             reserved,
             expanded: 0,
             source_bytes: source_bytes.into(),
@@ -67,49 +65,24 @@ impl WorkflowGraphBuilder {
     }
 
     pub(super) fn build(mut self, index: usize) -> Result<LuaDocument, LuaWorkflowError> {
-        let workflow = self
-            .host
-            .workflows
-            .get(index)
-            .cloned()
-            .ok_or_else(|| build_error("WFS010", "invalid workflow handle", None))?;
+        let workflow = self.host.workflows.get(index).cloned().ok_or_else(|| {
+            build_error(
+                DiagnosticKind::LuaEvaluation.code(),
+                "invalid workflow handle",
+                None,
+            )
+        })?;
         self.collect_nodes(workflow.main)?;
         let mut locations = BTreeMap::new();
         let mut nodes = Entries(Vec::new());
-        let mut bodies = HashMap::new();
-        let mut paths = HashMap::new();
-        for &id in &self.order {
+        let mut node_paths = BTreeMap::new();
+        for id in std::mem::take(&mut self.order) {
             let name = self.names[&id].clone();
             locations.insert(name.clone(), self.host.nodes[id].location.clone());
-            let path = match self.inline.get(&id) {
-                Some(&(owner, pos)) => {
-                    let kind =
-                        if matches!(self.host.nodes[owner].kind, NodeDraftKind::Sequence { .. }) {
-                            "sequence"
-                        } else {
-                            "fanout"
-                        };
-                    index_path(&format!("{}.{kind}.children", paths[&owner]), pos)
-                }
-                None => child_path("nodes", &name),
-            };
-            paths.insert(id, path);
-        }
-        for id in std::mem::take(&mut self.order).into_iter().rev() {
-            let body = self.node(id, self.host.nodes[id].clone(), &mut bodies)?;
-            if let Some(key) = self.inline.get(&id) {
-                bodies.insert(*key, body);
-            } else {
-                nodes.0.push((self.names[&id].clone(), body));
-            }
-        }
-        nodes.0.reverse();
-        let mut node_paths = BTreeMap::new();
-        for (id, path) in paths {
-            node_paths
-                .entry(path)
-                .and_modify(|name| *name = None)
-                .or_insert_with(|| Some(self.names[&id].clone()));
+            node_paths.insert(child_path("nodes", &name), Some(name.clone()));
+            nodes
+                .0
+                .push((name, self.node(self.host.nodes[id].clone())?));
         }
         self.schemas.sort_by(|a, b| a.0.cmp(&b.0));
         #[derive(serde::Serialize)]
@@ -124,7 +97,7 @@ impl WorkflowGraphBuilder {
             schemas: Entries(self.schemas),
             nodes,
         })
-        .map_err(|e| build_error("WFS010", e.to_string(), None))?;
+        .map_err(|e| build_error(DiagnosticKind::LuaEvaluation.code(), e.to_string(), None))?;
         Ok(LuaDocument {
             yaml,
             node_locations: locations,
@@ -133,144 +106,71 @@ impl WorkflowGraphBuilder {
     }
 
     fn collect_nodes(&mut self, main: usize) -> Result<(), LuaWorkflowError> {
-        let mut seen = HashSet::from([main]);
+        let mut namespace = crate::domain::workflow::value_objects::NodeNamespace::default();
+        self.names.insert(main, namespace.register_distinct("main"));
         self.order.push(main);
-        let mut targets: Vec<usize> = Vec::new();
-        let mut sources = HashSet::new();
-        let mut child_entries = 0;
+        let mut depths = vec![0usize];
         let mut cursor = 0;
-        loop {
-            if cursor == self.order.len() {
-                let Some(target) = targets.pop() else {
-                    break;
-                };
-                if !seen.insert(target) {
-                    continue;
-                }
-                self.order.push(target);
-            }
+        let mut count = 0;
+        while cursor < self.order.len() {
             let id = self.order[cursor];
+            let depth = depths[cursor];
             cursor += 1;
             let children = match &self.host.nodes[id].kind {
-                NodeDraftKind::Sequence { children, .. }
-                | NodeDraftKind::Fanout { children, .. } => children.clone(),
+                NodeDraftKind::Fanout { children } | NodeDraftKind::Sequence { children } => {
+                    children
+                }
                 _ => continue,
             };
-            for (pos, child) in children.iter().enumerate() {
-                let node = self.host.children[*child].node;
-                if !seen.insert(node) {
-                    continue;
+            for index in children {
+                let child = &self.host.children[*index];
+                let choices = child
+                    .next
+                    .as_ref()
+                    .and_then(|v| match v {
+                        LuaData::Table(t) => optional_table(t, "cases"),
+                        _ => None,
+                    })
+                    .map_or(0, |t| t.entries.len());
+                count += 1 + child.inputs.len() + choices;
+                if count > MAX_HOST_ARENA_ENTRIES {
+                    return Err(build_error(
+                        DiagnosticKind::LuaEvaluation.code(),
+                        "child expansion limit exceeded",
+                        Some(child.location.clone()),
+                    ));
                 }
-                if self.host.nodes[node].name.is_none() {
-                    self.inline.insert(node, (id, pos));
-                }
-                self.order.push(node);
-            }
-            if let NodeDraftKind::Fanout {
-                items: Some(FanoutItemsDraft::Source(source)),
-                ..
-            } = self.host.nodes[id].kind
-            {
-                if let SourceDraft::Node { node, .. } = self.host.sources[source] {
-                    sources.insert(node);
-                    targets.push(node);
-                }
-            }
-
-            if let NodeDraftKind::Sequence {
-                entry: Some(entry), ..
-            } = self.host.nodes[id].kind
-            {
-                targets.push(entry)
-            }
-            for child in children {
-                let child = &self.host.children[child];
-                let mut count = |entries: usize| {
-                    child_entries += entries;
-                    if child_entries > MAX_HOST_ARENA_ENTRIES {
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    self.names.entry(child.node)
+                {
+                    entry.insert(
+                        namespace.register_distinct(
+                            self.host.nodes[child.node]
+                                .name
+                                .as_deref()
+                                .unwrap_or("node"),
+                        ),
+                    );
+                    if depth >= crate::infrastructure::lua::evaluator::MAX_TABLE_DEPTH {
                         return Err(build_error(
-                            "WFS010",
-                            "child expansion limit exceeded",
+                            DiagnosticKind::LuaEvaluation.code(),
+                            "node nesting limit exceeded",
                             Some(child.location.clone()),
                         ));
                     }
-                    Ok(())
-                };
-                count(1 + child.inputs.len())?;
-                for (_, source) in &child.inputs {
-                    if let SourceDraft::Node { node, .. } = self.host.sources[*source] {
-                        sources.insert(node);
-                        targets.push(node);
-                    }
-                }
-                for rule in child.rules.iter().flatten() {
-                    count(1)?;
-                    match &self.host.rules[*rule] {
-                        RuleDraft::Next(n) => targets.push(*n),
-                        RuleDraft::When {
-                            predicate_size,
-                            on_true,
-                            next,
-                            ..
-                        } => {
-                            count(*predicate_size)?;
-                            targets.extend([on_true, next]);
-                        }
-                        RuleDraft::Switch { cases, next, .. } => {
-                            count(cases.len())?;
-                            targets.extend(cases.values());
-                            targets.extend(next)
-                        }
-                        RuleDraft::LoopGuard { on_exhausted, .. } => targets.push(*on_exhausted),
-                    }
+                    depths.push(depth + 1);
+                    self.order.push(child.node);
                 }
             }
-        }
-        let mut namespace = NodeNamespace::default();
-        let mut depths = HashMap::new();
-        self.names.insert(main, namespace.register_distinct("main"));
-        for &id in self.order.iter().skip(1) {
-            let draft = &self.host.nodes[id];
-            if sources.contains(&id) {
-                self.inline.remove(&id);
-            }
-            let name = if let Some(&(owner, pos)) = self.inline.get(&id) {
-                let depth = depths.get(&owner).copied().unwrap_or(0) + 1;
-                if depth > crate::infrastructure::lua::evaluator::MAX_TABLE_DEPTH {
-                    return Err(build_error(
-                        "WFS010",
-                        "node nesting limit exceeded",
-                        Some(draft.location.clone()),
-                    ));
-                }
-                depths.insert(id, depth);
-                namespace
-                    .register_synthesized(&self.names[&owner], pos)
-                    .unwrap_or_else(|error| {
-                        use crate::domain::workflow::value_objects::NodeNamespaceError;
-                        let (NodeNamespaceError::Duplicate(name)
-                        | NodeNamespaceError::Reserved(name)) = error;
-                        namespace.register_distinct(name)
-                    })
-            } else {
-                namespace.register_distinct(draft.name.as_deref().unwrap_or("node"))
-            };
-            self.names.insert(id, name);
         }
         Ok(())
     }
-
-    fn node(
-        &mut self,
-        owner: usize,
-        draft: NodeDraft,
-        bodies: &mut HashMap<(usize, usize), Value>,
-    ) -> Result<Value, LuaWorkflowError> {
+    fn node(&mut self, draft: NodeDraft) -> Result<Value, LuaWorkflowError> {
         let mut result = match draft.kind {
             NodeDraftKind::Command { command, env } => {
-                let mut v = json!({"command":command});
+                let mut v = json!({"command":{"run":command}});
                 for (key, source) in env {
-                    v["env"][key] = self.source(source)?.into();
+                    v["command"]["env"][key] = self.source(source)?.into();
                 }
                 v
             }
@@ -279,7 +179,7 @@ impl WorkflowGraphBuilder {
                 model,
                 permission,
                 lifetime,
-                facets,
+                prompts,
             } => {
                 let mut session = json!({"provider":provider});
                 if let Some(model) = model {
@@ -291,29 +191,16 @@ impl WorkflowGraphBuilder {
                 if lifetime != Default::default() {
                     session["lifetime"] = json!(lifetime.as_str());
                 }
-                if !facets.is_empty() {
-                    session["facets"] = json!(facets);
+                if !prompts.is_empty() {
+                    session["prompts"] = json!(prompts);
                 }
                 json!({"session":session})
             }
-            NodeDraftKind::Fanout { children, items } => {
-                let mut spec = json!({});
-                spec["children"] = self.children(owner, children, bodies)?;
-                if let Some(items) = items {
-                    spec["items"] = match items {
-                        FanoutItemsDraft::Literal(v) => Value::Array(v),
-                        FanoutItemsDraft::Source(id) => self.source(id)?.into(),
-                    };
-                }
-                Value::Object([("fanout".to_owned(), spec)].into_iter().collect())
+            NodeDraftKind::Fanout { children } => {
+                json!({"fanout":{"children":self.children(children, "fanout")?}})
             }
-            NodeDraftKind::Sequence { children, entry } => {
-                let mut spec = json!({});
-                spec["children"] = self.children(owner, children, bodies)?;
-                if let Some(id) = entry {
-                    spec["entry"] = json!(self.names[&id]);
-                }
-                Value::Object([("sequence".to_owned(), spec)].into_iter().collect())
+            NodeDraftKind::Sequence { children } => {
+                json!({"sequence":{"children":self.children(children, "sequence")?}})
             }
         };
         if let Some(id) = draft.artifact {
@@ -330,11 +217,11 @@ impl WorkflowGraphBuilder {
             }
             result["input"] = Value::Array(params);
         }
-        if !draft.completion.is_empty() {
-            result["completion"] = json!(draft.completion);
+        if draft.approval {
+            result["approval"] = true.into();
         }
-        if let Some(mode) = draft.worktree {
-            result["worktree"] = json!(mode);
+        if draft.isolated {
+            result["isolated"] = true.into();
         }
         Ok(result)
     }
@@ -342,11 +229,42 @@ impl WorkflowGraphBuilder {
     fn source(&self, index: usize) -> Result<String, LuaWorkflowError> {
         let (mut name, path) = match &self.host.sources[index] {
             SourceDraft::Request => ("request".to_owned(), None),
-            SourceDraft::Items => ("items".to_owned(), None),
-            SourceDraft::Node { node, path, .. } => (self.names[node].clone(), Some(*path)),
-            SourceDraft::Input { input, path, .. } => {
-                (self.host.inputs[*input].name.clone(), Some(*path))
-            }
+            SourceDraft::Items => ("item".to_owned(), None),
+            SourceDraft::ItemField(path) => ("item".to_owned(), Some(*path)),
+            SourceDraft::Node {
+                node,
+                path,
+                location,
+            } => (
+                self.names.get(node).cloned().ok_or_else(|| {
+                    build_error(
+                        DiagnosticKind::Definition(DefinitionErrorKind::UnresolvedReference).code(),
+                        "unresolved node reference",
+                        Some(location.clone()),
+                    )
+                })?,
+                Some(*path),
+            ),
+            SourceDraft::Input {
+                input,
+                path,
+                location,
+            } => (
+                self.host
+                    .inputs
+                    .get(*input)
+                    .ok_or_else(|| {
+                        build_error(
+                            DiagnosticKind::Definition(DefinitionErrorKind::UnresolvedReference)
+                                .code(),
+                            "unresolved input reference",
+                            Some(location.clone()),
+                        )
+                    })?
+                    .name
+                    .clone(),
+                Some(*path),
+            ),
         };
         for field in path
             .map(|path| self.host.source_paths.fields(path))
@@ -361,83 +279,188 @@ impl WorkflowGraphBuilder {
     }
 
     fn charge_source_bytes(&self, len: usize) -> Result<(), LuaWorkflowError> {
-        let remaining = self
-            .source_bytes
-            .get()
-            .checked_sub(len)
-            .ok_or_else(|| build_error("WFS010", "source expansion limit exceeded", None))?;
+        let remaining = self.source_bytes.get().checked_sub(len).ok_or_else(|| {
+            build_error(
+                DiagnosticKind::LuaEvaluation.code(),
+                "source expansion limit exceeded",
+                None,
+            )
+        })?;
         self.source_bytes.set(remaining);
         Ok(())
     }
 
-    fn children(
-        &self,
-        owner: usize,
-        ids: Vec<usize>,
-        bodies: &mut HashMap<(usize, usize), Value>,
-    ) -> Result<Value, LuaWorkflowError> {
+    fn children(&self, ids: Vec<usize>, kind: &str) -> Result<Vec<Value>, LuaWorkflowError> {
         ids.into_iter()
             .enumerate()
-            .map(|(pos, id)| {
+            .map(|(index, id)| {
                 let child = &self.host.children[id];
+                super::super::schema::check_child_fields(
+                    kind,
+                    [
+                        ("each", child.each.is_some()),
+                        ("next", child.next.is_some()),
+                        ("loop_guard", child.guard.is_some()),
+                    ]
+                    .into_iter()
+                    .filter_map(|(key, present)| present.then_some(key)),
+                )
+                .map_err(|(error, message)| {
+                    build_error(error.code(), message, Some(child.location.clone()))
+                })?;
                 let name = &self.names[&child.node];
-                let inline = bodies.remove(&(owner, pos));
-                let is_inline = inline.is_some();
-                let mut body = inline.unwrap_or_else(|| json!({}));
+                let mut body = json!({});
                 for (key, source) in &child.inputs {
                     body["inputs"][key] = self.source(*source)?.into();
                 }
-                if let Some(rules) = &child.rules {
-                    body["rules"] = Value::Array(
-                        rules
-                            .iter()
-                            .map(|rule| self.rule(&self.host.rules[*rule], child))
-                            .collect::<Result<_, _>>()?,
-                    );
+                if let Some(each) = child.each {
+                    let source = self.source(each)?;
+                    if !matches!(self.host.sources[each], SourceDraft::Input { .. }) {
+                        return Err(build_error(
+                            DiagnosticKind::Definition(DefinitionErrorKind::UnresolvedReference)
+                                .code(),
+                            format!("unresolved reference '{source}'"),
+                            Some(child.location.clone()),
+                        ));
+                    }
+                    body["each"] = source.into();
                 }
-                Ok(if is_inline {
-                    body
-                } else if body == json!({}) {
-                    json!(name)
-                } else {
-                    json!({(name):body})
-                })
+                if let Some(next) = &child.next {
+                    body["next"] = self.next(next, &child.location)?;
+                }
+                if let Some(guard) = &child.guard {
+                    body["loop_guard"] =
+                        self.loop_guard(guard, &child.location)
+                            .map_err(|mut error| {
+                                error.field = Some(format!("{kind}.children[{index}]"));
+                                error
+                            })?;
+                }
+                Ok(json!({(name):body}))
             })
-            .collect::<Result<_, _>>()
-            .map(Value::Array)
+            .collect()
+    }
+    fn check_fields(
+        table: &LuaTableData,
+        kind: &str,
+        location: &LuaSourceLocation,
+    ) -> Result<(), LuaWorkflowError> {
+        let keys = table
+            .entries
+            .keys()
+            .map(lua_key_as_case)
+            .collect::<Vec<_>>();
+        if let Some((error, message)) =
+            super::super::schema::block_field_error(kind, keys.iter().map(String::as_str))
+        {
+            return Err(build_error(
+                DiagnosticKind::Definition(error).code(),
+                message,
+                Some(location.clone()),
+            ));
+        }
+        Ok(())
     }
 
-    fn rule(&self, rule: &RuleDraft, child: &ChildDraft) -> Result<Value, LuaWorkflowError> {
-        let names = &self.names;
-        Ok(match rule {
-            RuleDraft::Next(n) => json!({"next":names[n]}),
-            RuleDraft::When {
-                on, on_true, next, ..
-            } => {
-                let predicate = self.build_rule_predicate(on, child.node, &child.location)?;
-                json!({"when": {"on":predicate,"then":names[on_true]}, "next": names[next]})
+    fn next(
+        &self,
+        value: &LuaData,
+        location: &LuaSourceLocation,
+    ) -> Result<Value, LuaWorkflowError> {
+        let LuaData::Table(table) = value else {
+            return self.edge(value, "next", location);
+        };
+        Self::check_fields(table, "next", location)?;
+        let mut result = json!({});
+        for (key, value) in &table.entries {
+            let field = lua_key_as_case(key);
+            result[&field] = self.edge(value, &field, location)?;
+        }
+        Ok(result)
+    }
+
+    fn loop_guard(
+        &self,
+        value: &LuaData,
+        location: &LuaSourceLocation,
+    ) -> Result<Value, LuaWorkflowError> {
+        let invalid = |field: &str| {
+            build_error(
+                DiagnosticKind::Definition(DefinitionErrorKind::InvalidValue).code(),
+                format!("invalid value for '{field}'"),
+                Some(location.clone()),
+            )
+        };
+        let LuaData::Table(table) = value else {
+            return Err(invalid("loop_guard"));
+        };
+        Self::check_fields(table, "loop_guard", location)?;
+        let Some(LuaData::Integer(n)) = table.get_string("max_iterations") else {
+            return Err(invalid("max_iterations"));
+        };
+        let limit = super::super::schema::max_iterations(&json!(n))
+            .ok_or_else(|| invalid("max_iterations"))?;
+        let target = table
+            .get_string("on_exhausted")
+            .expect("check_fields verified the required on_exhausted field");
+        Ok(
+            json!({"max_iterations":limit, "on_exhausted":self.edge(target,"on_exhausted",location)?}),
+        )
+    }
+
+    fn edge(
+        &self,
+        v: &LuaData,
+        field: &str,
+        location: &LuaSourceLocation,
+    ) -> Result<Value, LuaWorkflowError> {
+        let invalid = || {
+            build_error(
+                DiagnosticKind::Definition(DefinitionErrorKind::InvalidValue).code(),
+                format!("invalid value for '{field}'"),
+                Some(location.clone()),
+            )
+        };
+        if matches!(field, "check" | "match") {
+            if let LuaData::Handle(h) = v {
+                let source = match h.kind.as_str() {
+                    HANDLE_INPUT => return Ok(self.host.inputs[h.index].name.clone().into()),
+                    HANDLE_SOURCE
+                        if matches!(self.host.sources[h.index], SourceDraft::Node { .. }) =>
+                    {
+                        return Ok(self.source(h.index)?.into())
+                    }
+                    HANDLE_SOURCE => self.source(h.index)?,
+                    _ => return Err(invalid()),
+                };
+                return Err(build_error(
+                    DiagnosticKind::Definition(DefinitionErrorKind::UnresolvedReference).code(),
+                    format!("unresolved reference '{source}'"),
+                    Some(location.clone()),
+                ));
             }
-            RuleDraft::Switch { on, cases, next } => {
-                let field = self.rule_field(*on, child.node, &child.location)?;
-                let cases = cases
-                    .iter()
-                    .map(|(key, id)| (key, &names[id]))
-                    .collect::<BTreeMap<_, _>>();
-                let mut v = json!({"switch":{"on":field,"cases":cases}});
-                if let Some(n) = next {
-                    v["next"] = json!(names[n]);
+        }
+        match v {
+            LuaData::Handle(h) if h.kind == "exit" => Ok(json!("exit")),
+            LuaData::Handle(h) if h.kind == HANDLE_NODE => {
+                self.names.get(&h.index).map(|n| json!(n)).ok_or_else(|| {
+                    build_error(
+                        DiagnosticKind::Definition(DefinitionErrorKind::UnresolvedReference).code(),
+                        "unresolved node reference",
+                        Some(location.clone()),
+                    )
+                })
+            }
+            LuaData::Table(table) if field == "cases" => {
+                let mut result = json!({});
+                for (key, value) in &table.entries {
+                    result[lua_key_as_case(key)] = self.edge(value, "target", location)?;
                 }
-                v
+                Ok(result)
             }
-            RuleDraft::LoopGuard {
-                max_iterations,
-                on_exhausted,
-            } => {
-                json!({"loop_guard":{"max_iterations":max_iterations,"on_exhausted":names[on_exhausted]}})
-            }
-        })
+            _ => Err(invalid()),
+        }
     }
-
     fn register_schema(&mut self, index: usize, depth: usize) -> Result<usize, LuaWorkflowError> {
         if let Some(&pos) = self.schema_positions.get(&index) {
             return Ok(pos);
@@ -527,66 +550,12 @@ impl WorkflowGraphBuilder {
             || depth > crate::infrastructure::lua::evaluator::MAX_TABLE_DEPTH
         {
             return Err(build_error(
-                "WFS010",
+                DiagnosticKind::LuaEvaluation.code(),
                 "schema expansion limit exceeded",
                 None,
             ));
         }
         Ok(())
-    }
-
-    fn build_rule_predicate(
-        &self,
-        predicate: &Predicate<usize>,
-        child_node: usize,
-        location: &LuaSourceLocation,
-    ) -> Result<Predicate<String>, LuaWorkflowError> {
-        match predicate {
-            Predicate::Ref(source) => self
-                .rule_field(*source, child_node, location)
-                .map(Predicate::Ref),
-            Predicate::And(elements) => elements
-                .iter()
-                .map(|element| self.build_rule_predicate(element, child_node, location))
-                .collect::<Result<_, _>>()
-                .map(Predicate::And),
-            Predicate::Or(elements) => elements
-                .iter()
-                .map(|element| self.build_rule_predicate(element, child_node, location))
-                .collect::<Result<_, _>>()
-                .map(Predicate::Or),
-        }
-    }
-
-    fn rule_field(
-        &self,
-        source: usize,
-        child_node: usize,
-        location: &LuaSourceLocation,
-    ) -> Result<String, LuaWorkflowError> {
-        match self.host.sources.get(source) {
-            Some(SourceDraft::Node { node, path, .. })
-                if *node == child_node && !self.host.source_paths.is_root(*path) =>
-            {
-                let field = self.host.source_paths.fields(*path).join(".");
-                self.charge_source_bytes(field.len())?;
-                Ok(field)
-            }
-            invalid => Err(build_error(
-                "WFS002",
-                RULE_FIELD_ERROR,
-                Some(
-                    match invalid {
-                        Some(
-                            SourceDraft::Input { location, .. }
-                            | SourceDraft::Node { location, .. },
-                        ) => location,
-                        _ => location,
-                    }
-                    .clone(),
-                ),
-            )),
-        }
     }
 }
 struct Entries<T>(Vec<(String, T)>);

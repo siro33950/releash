@@ -1,18 +1,24 @@
+---
 description: valid fanout with multiple top-level children
 nodes:
   main:
     sequence:
       children:
-      - dispatch
-      - done
+      - dispatch:
+          next: done
+      - done:
+          next: exit
   dispatch:
     fanout:
       children:
       - lint
       - test
   lint:
-    command: cargo clippy
+    command:
+      run: cargo clippy
   test:
-    command: cargo test
+    command:
+      run: cargo test
   done:
-    command: echo done
+    command:
+      run: echo done

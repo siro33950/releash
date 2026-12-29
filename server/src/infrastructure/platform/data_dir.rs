@@ -86,7 +86,7 @@ fn specified_workflows_dir_with(
         .transpose()
 }
 
-/// 同梱した builtin の workflow 定義と Facet を置いたディレクトリを返す。
+/// 同梱した builtin の workflow 定義と PromptFile を置いたディレクトリを返す。
 pub(crate) fn builtin_directory(executable: &std::path::Path) -> std::path::PathBuf {
     if let Some(contents) = executable.parent().and_then(std::path::Path::parent) {
         if contents.ends_with("Contents") {

@@ -213,7 +213,7 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
       $0.diagnostics.items.items[3].severity.value = .error
       $0.diagnostics.workflows[1].summary.infoCount = 0
       $0.diagnostics.workflows[2].summary = .with { $0.errorCount = 1 }
-      $0.diagnostics.facets[0].summary = .with { $0.errorCount = 1 }
+      $0.diagnostics.prompts[0].summary = .with { $0.errorCount = 1 }
       $0.diagnostics.total.errorCount = 3
       $0.diagnostics.total.infoCount = 1
     }
@@ -227,7 +227,7 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
       guard let running = host.element("settings-workflow-01_author-spec") else { return false }
       return running.label.contains("01_author-spec") && running.label.contains("実行中")
         && running.label.contains("error: 1") && host.element("定義") != nil
-        && host.element("Facet") != nil && host.element("定義のフォルダを外部エディタで開く") != nil
+        && host.element("Prompts") != nil && host.element("定義のフォルダを外部エディタで開く") != nil
         && host.element("settings-workflow-builtin-flow")?.label.components(separatedBy: ", ")
           .contains("builtin") == true
         && host.element("error: 3") != nil && host.element("info: 1") != nil
@@ -261,28 +261,28 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
       try await eventuallyView(host) { host.element("settings-workflows-mode") != nil }
     }
     // When
-    try await host.press("Facet")
-    for (key, builtin) in [("coding", false), ("builtin-facet", true)] {
-      try await eventuallyView(host) { host.element("settings-facet-policy-\(key)") != nil }
-      try await host.press("settings-facet-policy-\(key)")
+    try await host.press("Prompts")
+    for (key, builtin) in [("coding", false), ("builtin-prompt", true)] {
+      try await eventuallyView(host) { host.element("settings-prompt-system-\(key)") != nil }
+      try await host.press("settings-prompt-system-\(key)")
       // Then
       try await eventuallyView(host) {
-        host.element("policy / \(key)") != nil && host.element("settings-facet-kind") == nil
+        host.element("system / \(key)") != nil && host.element("settings-prompt-kind") == nil
       }
       let heading = try detailHeading(key, host)
-      let kinds = try elements(containing: "policy", host).map(screenFrame)
+      let kinds = try elements(containing: "system", host).map(screenFrame)
       XCTAssertTrue(kinds.contains { abs($0.midY - heading.midY) < max($0.height, heading.height) })
       try assertDetailHeader(key, host)
       if builtin {
-        try await assertRemainsAbsent("settings-open-facet-in-editor", host)
+        try await assertRemainsAbsent("settings-open-prompt-in-editor", host)
       } else {
-        try await eventuallyView(host) { host.element("settings-open-facet-in-editor") != nil }
-        try assertTopRight("settings-open-facet-in-editor", title: key, host)
+        try await eventuallyView(host) { host.element("settings-open-prompt-in-editor") != nil }
+        try assertTopRight("settings-open-prompt-in-editor", title: key, host)
       }
       // When
       try await back(host, title: key)
       // Then
-      try await eventuallyView(host) { host.element("settings-facet-policy-\(key)") != nil }
+      try await eventuallyView(host) { host.element("settings-prompt-system-\(key)") != nil }
     }
     await model.stop()
   }

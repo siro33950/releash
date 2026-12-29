@@ -37,8 +37,8 @@ final class TestHTTPClient: HTTPClientInterface {
     var workflowNames = Releash_Client_V1_Liststring()
     var workflows = Releash_Client_V1_ListWorkflowSummaryDto()
     var workflowDetails: [String: Releash_Client_V1_NullableWorkflowDto] = [:]
-    var facetDetails: [[String]: Releash_Client_V1_NullableFacetDto] = [:]
-    var facets: [String: Releash_Client_V1_ListFacetSummaryDto] = [:]
+    var promptDetails: [[String]: Releash_Client_V1_NullablePromptDto] = [:]
+    var prompts: [String: Releash_Client_V1_ListPromptSummaryDto] = [:]
     var diagnostics = Releash_Client_V1_DiagnosticReport()
     var workflowConfig = Releash_Client_V1_WorkflowSection()
     var releashBases: [String: Releash_Client_V1_Nullablestring] = [:]
@@ -233,10 +233,10 @@ final class TestHTTPClient: HTTPClientInterface {
             payload.workflows = state.workflows
           } else if subscription.target == "workflow" {
             payload.workflow = state.workflowDetails[subscription.args[0]] ?? .init()
-          } else if subscription.target == "facet" {
-            payload.facet = state.facetDetails[subscription.args] ?? .init()
-          } else if subscription.target == "facets" {
-            payload.facets = state.facets[subscription.args[0]] ?? .init()
+          } else if subscription.target == "prompt" {
+            payload.prompt = state.promptDetails[subscription.args] ?? .init()
+          } else if subscription.target == "prompts" {
+            payload.prompts = state.prompts[subscription.args[0]] ?? .init()
           } else if subscription.target == "diagnostics" {
             payload.diagnostics = state.diagnostics
           } else if subscription.target == "workflow-config" {
@@ -428,9 +428,9 @@ final class TestHTTPClient: HTTPClientInterface {
       case .workflows(let value): state.workflows = value
       case .workflow(let value):
         if let name = args?.first { state.workflowDetails[name] = value }
-      case .facet(let value): if let args { state.facetDetails[args] = value }
-      case .facets(let value):
-        if let kind = args?.first { state.facets[kind] = value }
+      case .prompt(let value): if let args { state.promptDetails[args] = value }
+      case .prompts(let value):
+        if let kind = args?.first { state.prompts[kind] = value }
       case .diagnostics(let value): state.diagnostics = value
       case .nodeDetail(let value):
         if value.hasValue { state.nodeDetails[value.value.id] = value.value }
@@ -625,9 +625,8 @@ func testWorkflowSettings(_ http: TestHTTPClient) {
         $0.session.provider.value = .codex
         $0.session.model = "test-model"
         $0.session.permission = "read-only"
-        $0.session.facets.policy = "coding"
-        $0.session.facets.knowledge.items = ["guide"]
-        $0.session.facets.instruction = "implement"
+        $0.session.prompts.system.items = ["coding"]
+        $0.session.prompts.user.items = ["guide", "implement"]
         $0.artifact = "report"
         $0.input.items = [
           .with {
@@ -635,24 +634,22 @@ func testWorkflowSettings(_ http: TestHTTPClient) {
             $0.contract = "ReviewInput"
           }
         ]
-        $0.completion.require.value = .approval
-        $0.worktree.value = .isolated
+        $0.approval = true
+        $0.isolated = true
       },
       .with {
         $0.name = "check"
         $0.kind.value = .command
-        $0.command = "echo checked"
+        $0.command.run = "echo checked"
       },
       .with {
         $0.name = "parallel"
         $0.kind.value = .fanout
         $0.fanout.children.items = [.with { $0.name = "worker" }]
-        $0.fanout.items.artifactField = "tasks"
       },
       .with {
         $0.name = "serial"
         $0.kind.value = .sequence
-        $0.sequence.entry = "first"
         $0.sequence.children.items = [.with { $0.name = "first" }]
       },
     ]
@@ -668,13 +665,13 @@ func testWorkflowSettings(_ http: TestHTTPClient) {
         if summary.name != "broken" { $0.value.nodes.items = nodes }
       }
     }
-    for kind in ["policy", "knowledge", "instruction"] {
-      state.facets[kind] = .with {
+    for kind in ["system", "user"] {
+      state.prompts[kind] = .with {
         $0.items = [
           .with {
             $0.kind = kind
             $0.origin = .user
-            $0.path = "builtin-facet"
+            $0.path = "builtin-prompt"
             $0.origin = .builtin
           },
           .with {
@@ -728,9 +725,9 @@ func testWorkflowSettings(_ http: TestHTTPClient) {
       },
       .with {
         $0.code = "WFE003"
-        $0.facetKind = "policy"
-        $0.facetPath = "coding"
-        $0.message = "Facetのエラー"
+        $0.promptKind = "system"
+        $0.promptPath = "coding"
+        $0.message = "Promptのエラー"
       },
     ]
     state.workflowDetails["01_author-spec"]?.value.diagnostics = [state.diagnostics.items.items[0]]
@@ -747,20 +744,21 @@ func testWorkflowSettings(_ http: TestHTTPClient) {
     state.diagnostics.workflows[1].summary.errorCount = 1
     state.diagnostics.workflows[1].summary.infoCount = 2
     state.diagnostics.workflows[0].summary.infoCount = 1
-    state.diagnostics.facets = [
+    state.diagnostics.prompts = [
       .with {
-        $0.kind = "policy"
+        $0.kind = "system"
         $0.path = "coding"
         $0.summary.errorCount = 3
         $0.summary.infoCount = 4
       }
     ]
     let contents = [
-      "builtin-facet": "組み込みFacet", "coding": "共有Facetの説明", "guide": "知識の説明", "implement": "指示の説明",
+      "builtin-prompt": "組み込みPrompt", "coding": "共有Promptの説明", "guide": "知識の説明",
+      "implement": "指示の説明",
     ]
-    for (kind, list) in state.facets {
+    for (kind, list) in state.prompts {
       for row in list.items {
-        state.facetDetails[[kind, row.path]] = .with {
+        state.promptDetails[[kind, row.path]] = .with {
           $0.value.kind = kind
           $0.value.path = row.path
           $0.value.origin = row.origin
@@ -769,7 +767,7 @@ func testWorkflowSettings(_ http: TestHTTPClient) {
         }
       }
     }
-    state.facetDetails[["policy", "coding"]]?.value.usage = [
+    state.promptDetails[["system", "coding"]]?.value.usage = [
       .with {
         $0.workflowName = "01_author-spec"
         $0.nodeName = "review"

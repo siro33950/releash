@@ -124,20 +124,15 @@ impl ExecutionTreeRevision {
 pub struct WorkflowDefinitionName(String);
 
 impl WorkflowDefinitionName {
+    /// 名前 `value` から workflow 名を作る。
+    ///
+    /// 名前の規則は `NameSite::Workflow` の `NameSite::check` が決める。規則に合わない名前は、
+    /// 空の名前も含めて、`WorkflowError::Validation` で失敗する。
     pub fn new(value: impl Into<String>) -> Result<Self, WorkflowError> {
         let value = value.into();
-        if value.is_empty() {
-            return Err(WorkflowError::validation("ワークフロー名が空です"));
-        }
-        let mut chars = value.chars();
-        let first = chars.next().expect("non-empty workflow name");
-        if !first.is_ascii_alphanumeric()
-            || !chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            return Err(WorkflowError::validation(format!(
-                "ワークフロー名 '{value}' は先頭を英数字にし、2文字目以降は英数字・ハイフン・アンダースコアのみ使用できます"
-            )));
-        }
+        super::NameSite::Workflow
+            .check(&value)
+            .map_err(|_| WorkflowError::validation(format!("invalid workflow name '{value}'")))?;
         Ok(Self(value))
     }
 

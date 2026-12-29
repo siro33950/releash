@@ -9,11 +9,11 @@ pub(crate) mod control_plane;
 mod definition;
 pub(crate) mod execution_archive;
 pub(crate) mod execution_progress;
-pub(crate) mod facet;
 pub(crate) mod layers;
 mod node_session;
 pub(crate) mod node_startup;
 pub(crate) mod output;
+pub(crate) mod prompt;
 pub(crate) mod runtime_command;
 pub(crate) mod startup;
 #[cfg(any(test, feature = "test-support"))]
@@ -24,21 +24,21 @@ pub(crate) mod workspace_tree;
 
 use crate::domain::external_editor::{EditorLauncherGateway, EditorSettingsGateway};
 use crate::domain::workflow::services::diagnosis;
-use crate::domain::workflow::services::facet_loading::{FacetReferences, ReferencedFacet};
+use crate::domain::workflow::services::prompt_loading::{PromptReferences, ReferencedPrompt};
 use crate::domain::workflow::value_objects::diagnostic::{DiagnosticItem, DiagnosticReport};
 use crate::domain::workflow::{
     CatalogEntry, DefinitionOrigins, ExecutionStatusFilter, ExecutionTree,
-    ExecutionTreeArchiveRepository, ExecutionTreeId, ExecutionTreeRepository, FacetKind,
-    FacetRepository, ManagedWorktreeService, NodeProcessReader, RepositoryLayer,
+    ExecutionTreeArchiveRepository, ExecutionTreeId, ExecutionTreeRepository,
+    ManagedWorktreeService, NodeProcessReader, PromptFileRepository, PromptKind, RepositoryLayer,
     WorkflowDefinition, WorkflowDefinitionRepository, WorkflowDiagnosticsTarget,
     WorkflowDirectoryService, WorkflowError,
 };
 
 use definition::WorkflowDefinitionUsecase;
-use facet::{resolve_definition_facets, resolve_facets, WorkflowFacetUsecase};
 use layers::DefinitionLayers;
 pub use node_session::NodeSessionService;
 pub(crate) use output::WorkflowOutputUsecase;
+use prompt::{resolve_definition_prompts, resolve_prompts, WorkflowPromptUsecase};
 pub use runtime_command::WorkflowRuntimeUsecase;
 pub(crate) use workspace_node_command::{
     ApproveWorkspaceNodeCommand, RenameWorkspaceSessionNodeCommand, RetryWorkspaceNodeCommand,
@@ -50,17 +50,17 @@ pub(crate) use workspace_tree::{
     WorkspaceNodeDetailDto, WorkspaceSessionNodeContentDto,
 };
 
-/// 定義と Facet の操作、および workflow の読み取りの入口。
+/// 定義と PromptFile の操作、および workflow の読み取りの入口。
 #[derive(Clone)]
 pub struct WorkflowUsecase {
     definitions: std::sync::Arc<dyn WorkflowDefinitionRepository>,
-    facets: std::sync::Arc<dyn FacetRepository>,
-    /// 対象の worktree について、定義と Facet を探す層の並びを決める手順。
+    prompts: std::sync::Arc<dyn PromptFileRepository>,
+    /// 対象の worktree について、定義と PromptFile を探す層の並びを決める手順。
     layers: DefinitionLayers,
     trees: std::sync::Arc<dyn ExecutionTreeRepository>,
     processes: Option<std::sync::Arc<dyn NodeProcessReader>>,
     definition_commands: WorkflowDefinitionUsecase,
-    facet_commands: WorkflowFacetUsecase,
+    prompt_commands: WorkflowPromptUsecase,
     output: WorkflowOutputUsecase,
     worktrees: std::sync::Arc<dyn ManagedWorktreeService>,
     execution_archives: std::sync::Arc<dyn ExecutionTreeArchiveRepository>,
@@ -86,7 +86,7 @@ impl WorkflowUsecase {
         trees: std::sync::Arc<dyn ExecutionTreeRepository>,
         processes: Option<std::sync::Arc<dyn NodeProcessReader>>,
         definitions: std::sync::Arc<dyn WorkflowDefinitionRepository>,
-        facets: std::sync::Arc<dyn FacetRepository>,
+        prompts: std::sync::Arc<dyn PromptFileRepository>,
         origins: DefinitionOrigins,
         worktrees: std::sync::Arc<dyn ManagedWorktreeService>,
         editor_settings: std::sync::Arc<dyn EditorSettingsGateway>,
@@ -105,8 +105,8 @@ impl WorkflowUsecase {
             editor_launcher.clone(),
             directory_service,
         );
-        let facet_commands = WorkflowFacetUsecase::new(
-            facets.clone(),
+        let prompt_commands = WorkflowPromptUsecase::new(
+            prompts.clone(),
             layers.clone(),
             editor_settings,
             editor_launcher,
@@ -114,12 +114,12 @@ impl WorkflowUsecase {
         let output = WorkflowOutputUsecase::new(node_artifacts);
         Self {
             definitions,
-            facets,
+            prompts,
             layers,
             trees,
             processes,
             definition_commands,
-            facet_commands,
+            prompt_commands,
             output,
             worktrees,
             execution_archives,
@@ -169,25 +169,25 @@ impl WorkflowUsecase {
         Ok(definitions)
     }
 
-    /// 層の並び `origins` の、隠れていない定義から Facet への参照を集める。
-    async fn facet_references(
+    /// 層の並び `origins` の、隠れていない定義から PromptFile への参照を集める。
+    async fn prompt_references(
         &self,
         origins: &DefinitionOrigins,
-    ) -> Result<FacetReferences, WorkflowError> {
+    ) -> Result<PromptReferences, WorkflowError> {
         let catalog = self.definitions.catalog(origins).await?;
         let definitions = self.get_definitions(origins, catalog.used()).await?;
-        Ok(FacetReferences::new(&definitions))
+        Ok(PromptReferences::new(&definitions))
     }
 
-    /// 参照 `references` の Facet を層の並び `origins` から解決し、参照と組にして返す。
+    /// 参照 `references` の PromptFile を層の並び `origins` から解決し、参照と組にして返す。
     /// 本文を読むのは、`references` のパスだけである。
-    async fn referenced_facets(
+    async fn referenced_prompts(
         &self,
         origins: &DefinitionOrigins,
-        references: FacetReferences,
-    ) -> Result<Vec<ReferencedFacet>, WorkflowError> {
-        let facets = resolve_facets(references.paths(), origins, self.facets.as_ref()).await?;
-        Ok(references.resolve(&facets))
+        references: PromptReferences,
+    ) -> Result<Vec<ReferencedPrompt>, WorkflowError> {
+        let prompts = resolve_prompts(references.paths(), origins, self.prompts.as_ref()).await?;
+        Ok(references.resolve(&prompts))
     }
 
     /// 指定した実行木の状態を取得する。
@@ -250,13 +250,13 @@ impl WorkflowUsecase {
             return Ok(None);
         };
         let definition = self.definitions.get(&origins, entry).await?;
-        let facets = resolve_definition_facets(
+        let prompts = resolve_definition_prompts(
             std::slice::from_ref(&definition),
             &origins,
-            self.facets.as_ref(),
+            self.prompts.as_ref(),
         )
         .await?;
-        let diagnostics = definition.diagnostics(&facets);
+        let diagnostics = definition.diagnostics(&prompts);
         Ok(Some((definition, diagnostics)))
     }
 
@@ -275,32 +275,32 @@ impl WorkflowUsecase {
             .collect())
     }
 
-    /// worktree `worktree` を対象に、隠れていない定義から種類 `kind` で参照された Facet の一覧を取得する。
+    /// worktree `worktree` を対象に、隠れていない定義から種類 `kind` で参照された PromptFile の一覧を取得する。
     ///
     /// `worktree` が None のときは、worktree を対象にしない。
-    pub async fn list_facets(
+    pub async fn list_prompts(
         &self,
         worktree: Option<&str>,
-        kind: FacetKind,
-    ) -> Result<Vec<ReferencedFacet>, WorkflowError> {
+        kind: PromptKind,
+    ) -> Result<Vec<ReferencedPrompt>, WorkflowError> {
         let origins = self.layers.resolve(worktree).await?;
-        let references = self.facet_references(&origins).await?.of_kind(kind);
-        self.referenced_facets(&origins, references).await
+        let references = self.prompt_references(&origins).await?.of_kind(kind);
+        self.referenced_prompts(&origins, references).await
     }
 
-    /// worktree `worktree` を対象に、隠れていない定義から種類 `kind` で参照された、パス `path` の Facet を取得する。
+    /// worktree `worktree` を対象に、隠れていない定義から種類 `kind` で参照された、パス `path` の PromptFile を取得する。
     ///
     /// `worktree` が None のときは、worktree を対象にしない。
     /// その種類でどの定義からも参照されていなければ None を返す。
-    pub async fn get_facet(
+    pub async fn get_prompt(
         &self,
         worktree: Option<&str>,
-        kind: FacetKind,
+        kind: PromptKind,
         path: &str,
-    ) -> Result<Option<ReferencedFacet>, WorkflowError> {
+    ) -> Result<Option<ReferencedPrompt>, WorkflowError> {
         let origins = self.layers.resolve(worktree).await?;
-        let references = self.facet_references(&origins).await?.only(kind, path);
-        Ok(self.referenced_facets(&origins, references).await?.pop())
+        let references = self.prompt_references(&origins).await?.only(kind, path);
+        Ok(self.referenced_prompts(&origins, references).await?.pop())
     }
 
     /// worktree `worktree` を対象に、名前 `name` で使われる定義を外部エディタで開く。
@@ -321,20 +321,20 @@ impl WorkflowUsecase {
         self.definition_commands.open_directory_in_editor()
     }
 
-    /// worktree `worktree` を対象に、パス `path` で使われる Facet を外部エディタで開く。
+    /// worktree `worktree` を対象に、パス `path` で使われる PromptFile を外部エディタで開く。
     ///
     /// `worktree` が None のときは、worktree を対象にしない。
-    pub async fn open_facet_in_editor(
+    pub async fn open_prompt_in_editor(
         &self,
         worktree: Option<&str>,
         path: &str,
     ) -> Result<(), WorkflowError> {
-        self.facet_commands.open_in_editor(worktree, path).await
+        self.prompt_commands.open_in_editor(worktree, path).await
     }
 
-    /// 対象 `target` の定義と Facet を診断し、その結果を返す。
+    /// 対象 `target` の定義と PromptFile を診断し、その結果を返す。
     ///
-    /// 定義と Facet は、同じ対象の一覧、詳細、起動と同じ層の並び、同じ目録、同じ Facet の解決で決める。
+    /// 定義と PromptFile は、同じ対象の一覧、詳細、起動と同じ層の並び、同じ目録、同じ PromptFile の解決で決める。
     /// worktree を対象にした診断では、その worktree の層の並びを使う。登録した Repository の worktree でなければ、
     /// 診断せずに失敗する。
     /// 利用者が指定したディレクトリの診断では、そのディレクトリを利用者の層として扱う。
@@ -349,15 +349,15 @@ impl WorkflowUsecase {
         let definitions = self
             .get_definitions(&origins, catalog.diagnosed(&target))
             .await?;
-        let facets =
-            resolve_definition_facets(&definitions, &origins, self.facets.as_ref()).await?;
+        let prompts =
+            resolve_definition_prompts(&definitions, &origins, self.prompts.as_ref()).await?;
         Ok(diagnosis::report(
             &target,
             &origins,
             layer_present,
             &catalog,
             &definitions,
-            &facets,
+            &prompts,
         ))
     }
 

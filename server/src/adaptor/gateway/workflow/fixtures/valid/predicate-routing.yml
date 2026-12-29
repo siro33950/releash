@@ -1,38 +1,51 @@
+---
 description: Nested boolean routing
 schemas:
   result:
     type: object
     properties:
-      passed: {type: boolean}
-      clean: {type: boolean}
-      skipped: {type: boolean}
-      legacy flag: {type: boolean}
+      passed:
+        type: boolean
+      clean:
+        type: boolean
+      skipped:
+        type: boolean
       details:
         type: object
         properties:
-          passed: {type: boolean}
-          text: {type: string}
-          optional: {type: boolean}
-        required: [passed, text]
-    required: [passed, clean, skipped, legacy flag]
+          passed:
+            type: boolean
+          text:
+            type: string
+          optional:
+            type: boolean
+        required:
+        - passed
+        - text
+    required:
+    - passed
+    - clean
+    - skipped
 nodes:
   main:
     sequence:
       children:
-        - judge:
-            rules:
-              - when:
-                  on: {and: [passed, {or: [clean, skipped]}]}
-                  then: done
-                next: fix
-        - done:
-            rules: []
-        - fix:
-            rules: []
+      - judge:
+          next:
+            check: judge.passed
+            pass: done
+            fail: fix
+      - done:
+          next: exit
+      - fix:
+          next: exit
   judge:
-    command: judge
+    command:
+      run: judge
     artifact: result
   done:
-    command: done
+    command:
+      run: done
   fix:
-    command: fix
+    command:
+      run: fix

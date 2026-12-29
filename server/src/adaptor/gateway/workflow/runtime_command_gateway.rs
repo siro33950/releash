@@ -82,15 +82,15 @@ impl crate::domain::workflow::ExecutionTreeRepository for ExecutionTreeFactRepos
         let first = rows
             .next()
             .ok_or_else(|| WorkflowError::technical("missing workflow start fact"))?;
-        let facets = start
-            .facets()
+        let prompts = start
+            .prompts()
             .contents()
             .iter()
             .map(|(path, body)| (path.as_str().to_owned(), body.clone()))
             .collect();
         let store = self.store()?;
         store
-            .append_workflow_start(first.row, first.timestamp_ms, facets)
+            .append_workflow_start(first.row, first.timestamp_ms, prompts)
             .await
             .map_err(|error| {
                 let message = format!("write workflow start failed: {error}");
@@ -99,36 +99,19 @@ impl crate::domain::workflow::ExecutionTreeRepository for ExecutionTreeFactRepos
         super::fact_log::append_pending_rows(store, rows.collect()).await
     }
 
-    async fn find_started_facets<'a>(
+    async fn find_started_prompts<'a>(
         &self,
         tree: &'a crate::domain::workflow::entities::workflow_execution::ExecutionTree,
-    ) -> Result<crate::domain::workflow::StartedFacets<'a>, WorkflowError> {
-        use crate::adaptor::gateway::local_event_store::reader::storage_unavailable;
-        use crate::domain::workflow::FacetPath;
+    ) -> Result<crate::domain::workflow::StartedPrompts<'a>, WorkflowError> {
         let id = tree.id.clone();
-        let rows = self
+        let contents = self
             .store()?
             .submit_query(move |connection| {
-                let mut query = connection
-                    .prepare("SELECT path, body FROM started_facets WHERE tree_id = ?1")
-                    .map_err(|error| storage_unavailable(&error))?;
-                let rows = query
-                    .query_map([id], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    })
-                    .map_err(|error| storage_unavailable(&error))?;
-                rows.collect::<Result<Vec<_>, _>>()
-                    .map_err(|error| storage_unavailable(&error))
+                super::fact_log::started_prompt_contents(connection, &id, None).map_err(Into::into)
             })
             .await
-            .map_err(|error| workflow_storage_error(error, "started facets read failed"))?;
-        let mut contents = std::collections::BTreeMap::new();
-        for (path, body) in rows {
-            let path = FacetPath::new(path)
-                .map_err(|_| WorkflowError::technical("invalid stored facet path"))?;
-            contents.insert(path, body);
-        }
-        tree.started_facets(contents)
+            .map_err(|error| workflow_storage_error(error, "started prompts read failed"))?;
+        tree.started_prompts(contents)
     }
 
     async fn find(

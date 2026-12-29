@@ -52,68 +52,72 @@ nodes:
           inputs:
             goal: request
             observation: verify.observation
+          next: regression
       - regression:
           inputs:
             evidence: reproduce.summary
             goal: request
+          next: fix
       - fix:
           inputs:
             failures: verify.feedback
             task: regression.summary
+          next: verify
       - verify:
           inputs:
             goal: request
             hypothesis: regression.cause
             regression: regression.test
-          rules:
-          - switch:
-              cases:
-                blocked: unresolved
-                fix: retry
-                investigate: retry
-                pass: accept
-              "on": result
+          next:
+            cases:
+              blocked: unresolved
+              fix: retry
+              investigate: retry
+              pass: accept
+            default: unresolved
+            match: verify.result
       - retry:
           inputs:
             result: verify.result
-          rules:
-          - loop_guard:
-              max_iterations: 2
-              on_exhausted: unresolved
-          - next: unresolved
-            switch:
-              cases:
-                fix: fix
-                investigate: reproduce
-              "on": result
+          loop_guard:
+            max_iterations: 2
+            on_exhausted: unresolved
+          next:
+            cases:
+              fix: fix
+              investigate: reproduce
+            default: unresolved
+            match: retry.result
       - accept:
           inputs:
             summary: verify.summary
-          rules: []
-      - unresolved
+          next: exit
+      - unresolved:
+          next: exit
   reproduce:
     artifact: report
     input:
     - goal
     - observation
     session:
-      facets:
-        instruction: facets/instructions/builtin-reproduce.md
       lifetime: singleton
       permission: auto
+      prompts:
+        user:
+        - facets/instructions/builtin-reproduce.md
       provider: claude
   regression:
+    approval: true
     artifact: diagnosis
-    completion:
-      require: approval
     input:
     - goal
     - evidence
     session:
-      facets:
-        instruction: facets/instructions/builtin-regression.md
       lifetime: singleton
       permission: auto
+      prompts:
+        user:
+        - facets/instructions/builtin-regression.md
       provider: claude
   fix:
     artifact: report
@@ -121,11 +125,13 @@ nodes:
     - task
     - failures
     session:
-      facets:
-        instruction: facets/instructions/builtin-bug-fix.md
-        policy: facets/policies/coding.md
       lifetime: singleton
       permission: auto
+      prompts:
+        system:
+        - facets/policies/coding.md
+        user:
+        - facets/instructions/builtin-bug-fix.md
       provider: claude
   verify:
     artifact: bug_check
@@ -134,26 +140,28 @@ nodes:
     - regression
     - hypothesis
     session:
-      facets:
-        instruction: facets/instructions/builtin-bug-verify.md
       permission: auto
+      prompts:
+        user:
+        - facets/instructions/builtin-bug-verify.md
       provider: claude
   retry:
     artifact: retry
-    command: printf '{"result":"%s"}' "$RESULT"
-    env:
-      RESULT: result
+    command:
+      env:
+        RESULT: result
+      run: printf '{"result":"%s"}' "$RESULT"
     input:
     - result
   accept:
-    command: printf '%s\n' "$SUMMARY"
-    completion:
-      require: approval
-    env:
-      SUMMARY: summary
+    approval: true
+    command:
+      env:
+        SUMMARY: summary
+      run: printf '%s\n' "$SUMMARY"
     input:
     - summary
   unresolved:
-    command: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"
-    completion:
-      require: approval
+    approval: true
+    command:
+      run: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"

@@ -34,31 +34,59 @@ fn scoped_dynamic_fanout_definition() -> WorkflowDefinitionContent {
         nodes: vec![
             NodeDefinition {
                 name: "main".into(),
-                completion: NodeCompletion::require_approval(),
+                approval: true,
                 kind: NodeKind::Sequence(SequenceSpec {
-                    entry: None,
-                    children: vec![ChildEntry::reference("groups")],
+                    children: vec![
+                        SequenceChild {
+                            name: "seed".into(),
+                            inputs: vec![],
+                            loop_guard: None,
+                            next: Next::To(Target::Node("groups".into())),
+                        },
+                        SequenceChild {
+                            name: "groups".into(),
+                            inputs: vec![("list".into(), ValueRef::new("seed.values"))],
+                            loop_guard: None,
+                            next: Next::To(Target::Exit),
+                        },
+                    ],
                 }),
                 ..Default::default()
             },
             NodeDefinition {
+                name: "seed".into(),
+                ..Default::default()
+            },
+            NodeDefinition {
                 name: "groups".into(),
+                input: vec![InputParam {
+                    name: "list".into(),
+                    contract: None,
+                }],
                 kind: NodeKind::Fanout(FanoutSpec {
-                    children: vec![ChildEntry::reference("group")],
-                    items: Some(ItemsSource::Literal(vec![
-                        WorkflowValue::Integer(0_i64.into()),
-                        WorkflowValue::Integer(1_i64.into()),
-                    ])),
+                    children: vec![FanoutChild {
+                        each: Some(ValueRef::new("list")),
+                        ..FanoutChild::reference("group")
+                    }],
                 }),
                 ..Default::default()
             },
             NodeDefinition {
                 name: "group".into(),
                 kind: NodeKind::Sequence(SequenceSpec {
-                    entry: None,
                     children: vec![
-                        ChildEntry::reference("producer"),
-                        ChildEntry::reference("inner"),
+                        SequenceChild {
+                            name: "producer".into(),
+                            inputs: vec![],
+                            loop_guard: None,
+                            next: Next::To(Target::Node("inner".into())),
+                        },
+                        SequenceChild {
+                            name: "inner".into(),
+                            inputs: vec![("list".into(), ValueRef::new("producer.items"))],
+                            loop_guard: None,
+                            next: Next::To(Target::Exit),
+                        },
                     ],
                 }),
                 ..Default::default()
@@ -69,14 +97,17 @@ fn scoped_dynamic_fanout_definition() -> WorkflowDefinitionContent {
             },
             NodeDefinition {
                 name: "inner".into(),
+                input: vec![InputParam {
+                    name: "list".into(),
+                    contract: None,
+                }],
                 kind: NodeKind::Fanout(FanoutSpec {
-                    children: vec![ChildEntry::reference("judge")],
-                    items: Some(ItemsSource::ArtifactField {
-                        node: "producer".into(),
-                        field_path: FieldPath::from_dotted("items").unwrap(),
-                    }),
+                    children: vec![FanoutChild {
+                        each: Some(ValueRef::new("list")),
+                        ..FanoutChild::reference("judge")
+                    }],
                 }),
-                completion: NodeCompletion::require_approval(),
+                approval: true,
                 ..Default::default()
             },
             NodeDefinition {
@@ -132,7 +163,7 @@ fn with_item_records(
         let expansion = match &record.fact {
             NodeFact::Started(start) => counts.get(&record.meta.node_execution_id).map(|count| {
                 let (expanded, items) = workflow
-                    .with_item_definitions(&start.definition_id, *count, &mut || {
+                    .with_item_definitions(&start.definition_id, &[Some(*count)], &mut || {
                         next_id += 1;
                         NodeDefinitionId::new(format!("11111111-0000-4000-8000-{next_id:012x}"))
                             .unwrap()
@@ -200,6 +231,32 @@ fn scoped_dynamic_fanout_records() -> Vec<crate::domain::workflow::NodeFactRecor
         }),
     );
     let parent = ExecutionParentRef::sequence_child(execution_id(id(206401)));
+    for fact in [
+        NodeFact::Started(StartedFact {
+            definition_id: definition_id(&resolved, "seed"),
+            root: None,
+            parent: Some(parent.clone()),
+            inheritance: Default::default(),
+        }),
+        NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
+        NodeFact::ArtifactProduced(ArtifactProducedFact {
+            contract: None,
+            request_id: None,
+            value: WorkflowValue::Object(
+                [(
+                    "values".into(),
+                    WorkflowValue::List(vec![WorkflowValue::Null; 2]),
+                )]
+                .into(),
+            ),
+        }),
+        NodeFact::StopReceived(StopReceivedFact {
+            result_summary: None,
+            token_usage: None,
+        }),
+    ] {
+        push(206403, "seed", Some(parent.clone()), fact);
+    }
     push(
         206402,
         "groups",
@@ -329,26 +386,27 @@ fn composite_dynamic_fanout_definition() -> WorkflowDefinitionContent {
         .find(|node| node.name == "producer")
         .unwrap()
         .kind = NodeKind::Sequence(SequenceSpec {
-        entry: None,
-        children: vec![ChildEntry::reference("maker")],
+        children: vec![SequenceChild {
+            name: "maker".into(),
+            inputs: vec![],
+            loop_guard: None,
+            next: Next::To(Target::Exit),
+        }],
     });
     definition.nodes.push(NodeDefinition {
         name: "maker".into(),
         ..Default::default()
     });
-    let NodeKind::Fanout(fanout) = &mut definition
+    let NodeKind::Sequence(group) = &mut definition
         .nodes
         .iter_mut()
-        .find(|node| node.name == "inner")
+        .find(|n| n.name == "group")
         .unwrap()
         .kind
     else {
         unreachable!()
     };
-    fanout.items = Some(ItemsSource::ArtifactField {
-        node: "producer".into(),
-        field_path: FieldPath::from_dotted("maker.items").unwrap(),
-    });
+    group.children[1].inputs[0].1 = ValueRef::new("producer.maker.items");
     definition
 }
 
@@ -407,23 +465,29 @@ fn composite_routing_definition(fanout: bool, switch: bool) -> WorkflowDefinitio
     else {
         unreachable!()
     };
-    group.children[0].rules = Some(vec![if switch {
-        Rule::Switch {
-            on: "maker.verdict".into(),
+    group.children.push(SequenceChild {
+        name: "finished".into(),
+        inputs: vec![],
+        loop_guard: None,
+        next: Next::To(Target::Exit),
+    });
+    group.children[0].next = if switch {
+        Next::Match {
+            on: ValueRef::new("producer.maker.verdict"),
             cases: [
-                ("READY".into(), "inner".into()),
-                ("HOLD".into(), "finished".into()),
+                ("READY".into(), Target::Node("inner".into())),
+                ("HOLD".into(), Target::Node("finished".into())),
             ]
             .into(),
-            next: None,
+            default: Target::Exit,
         }
     } else {
-        Rule::When {
-            on: Predicate::Ref("maker.passed".into()),
-            then: "inner".into(),
-            next: "finished".into(),
+        Next::Check {
+            check: ValueRef::new("producer.maker.passed"),
+            pass: Target::Node("inner".into()),
+            fail: Target::Node("finished".into()),
         }
-    }]);
+    };
     if fanout {
         definition
             .nodes
@@ -431,8 +495,7 @@ fn composite_routing_definition(fanout: bool, switch: bool) -> WorkflowDefinitio
             .find(|node| node.name == "producer")
             .unwrap()
             .kind = NodeKind::Fanout(FanoutSpec {
-            items: None,
-            children: vec![ChildEntry::reference("maker")],
+            children: vec![FanoutChild::reference("maker")],
         });
     }
     definition.nodes.push(NodeDefinition {
@@ -489,7 +552,7 @@ fn session_timestamp_definition() -> WorkflowDefinitionContent {
     use crate::domain::workflow::*;
     let command = || {
         NodeKind::Command(CommandSpec {
-            command: "true".into(),
+            run: "true".into(),
             env: Default::default(),
         })
     };
@@ -499,18 +562,17 @@ fn session_timestamp_definition() -> WorkflowDefinitionContent {
             NodeDefinition {
                 name: "outer".into(),
                 kind: NodeKind::Fanout(FanoutSpec {
-                    items: None,
                     children: vec![
-                        ChildEntry::reference("main"),
-                        ChildEntry::reference("side"),
-                        ChildEntry::reference("verify"),
+                        FanoutChild::reference("main"),
+                        FanoutChild::reference("side"),
+                        FanoutChild::reference("verify"),
                     ],
                 }),
                 ..Default::default()
             },
             NodeDefinition {
                 name: "main".into(),
-                completion: NodeCompletion::require_approval(),
+                approval: true,
                 ..Default::default()
             },
             NodeDefinition {
@@ -723,10 +785,14 @@ fn sibling_sequence_timestamp_definition() -> WorkflowDefinitionContent {
         .find(|node| node.name == "side")
         .unwrap();
     side.kind = NodeKind::Sequence(SequenceSpec {
-        entry: None,
-        children: vec![ChildEntry::reference("side-leaf")],
+        children: vec![SequenceChild {
+            name: "side-leaf".into(),
+            inputs: vec![],
+            loop_guard: None,
+            next: Next::To(Target::Exit),
+        }],
     });
-    side.completion = NodeCompletion::require_approval();
+    side.approval = true;
     definition
 }
 
@@ -800,7 +866,7 @@ fn isolated_session_timestamp_definition() -> WorkflowDefinitionContent {
         entry: "session".into(),
         nodes: vec![NodeDefinition {
             name: "session".into(),
-            worktree: Some(WorktreeMode::Isolated),
+            isolated: true,
             ..Default::default()
         }],
         ..Default::default()
@@ -925,8 +991,8 @@ pub fn completed_fanout() -> crate::domain::workflow::NodeExecution {
 }
 
 use crate::domain::workflow::{
-    ChildEntry, ExecutionParentRef, ExecutionTreeLaunch, NodeDefinition, NodeFactMeta, NodeKind,
-    NodeKindName, PendingNodeFact, SequenceSpec, StartedFact, TreeRootFact,
+    ExecutionParentRef, ExecutionTreeLaunch, Next, NodeDefinition, NodeFactMeta, NodeKind,
+    NodeKindName, PendingNodeFact, SequenceChild, SequenceSpec, StartedFact, Target, TreeRootFact,
 };
 pub const TREE: &str = "00000000-0000-4000-8000-00000000e001";
 pub fn definition() -> WorkflowDefinitionContent {
@@ -942,7 +1008,7 @@ pub fn definition() -> WorkflowDefinitionContent {
             NodeDefinition {
                 name: "run".to_string(),
                 kind: NodeKind::Command(crate::domain::workflow::CommandSpec {
-                    command: "true".to_string(),
+                    run: "true".to_string(),
                     env: [(
                         crate::domain::workflow::EnvironmentVariableName::new("DOC").unwrap(),
                         crate::domain::workflow::InputParameterRef::new("document").unwrap(),
@@ -959,8 +1025,20 @@ pub fn definition() -> WorkflowDefinitionContent {
             NodeDefinition {
                 name: "main".to_string(),
                 kind: NodeKind::Sequence(SequenceSpec {
-                    entry: None,
-                    children: vec![ChildEntry::reference("a"), ChildEntry::reference("run")],
+                    children: vec![
+                        SequenceChild {
+                            name: "a".into(),
+                            inputs: vec![],
+                            loop_guard: None,
+                            next: Next::To(Target::Node("run".into())),
+                        },
+                        SequenceChild {
+                            name: "run".into(),
+                            inputs: vec![],
+                            loop_guard: None,
+                            next: Next::To(Target::Exit),
+                        },
+                    ],
                 }),
                 ..NodeDefinition::default()
             },
@@ -1008,48 +1086,24 @@ pub fn node_started(
 }
 
 #[cfg(test)]
-pub(crate) mod facets {
+pub(crate) mod prompts {
     use crate::domain::workflow::{
-        value_objects::diagnostic::{DiagnosticFacet, DiagnosticItem, Severity},
-        DefinitionOrigins, FacetKind, FacetRefs, NodeDefinition, NodeKind, SessionSpec,
+        DefinitionOrigins, NodeDefinition, NodeKind, SessionPrompts, SessionSpec,
         WorkflowDefinitionContent, WorkflowDirectory,
     };
 
     pub(crate) fn origins() -> DefinitionOrigins {
         DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into())
     }
-    pub(crate) const INVALID_CONTENT: &str = "{{ unknown }} {{ other }}";
-
-    pub(crate) fn assert_reference_errors(items: &[DiagnosticItem]) {
-        assert_eq!(items.len(), 2);
-        for (item, name) in items.iter().zip(["unknown", "other"]) {
-            assert_eq!(item.code, "WFR003");
-            assert_eq!(item.message, format!("Artifact参照 '{name}' が不正です: `{{{{ ... }}}}` references must be declared input parameter names"));
-            assert_eq!(item.severity, Severity::Error);
-            assert_eq!(item.workflow_name.as_deref(), Some("wf"));
-            assert_eq!(item.node_name.as_deref(), Some("main"));
-            assert_eq!(
-                item.facet,
-                Some(DiagnosticFacet {
-                    kind: FacetKind::Instruction,
-                    path: "review".into()
-                })
-            );
-            assert_eq!(item.file, None);
-            assert_eq!(item.span, None);
-        }
-    }
-
-    pub(crate) fn workflow_with_shared_facets() -> WorkflowDefinitionContent {
+    pub(crate) fn workflow_with_shared_prompts() -> WorkflowDefinitionContent {
         WorkflowDefinitionContent {
             nodes: ["first", "second"]
                 .map(|name| NodeDefinition {
                     name: name.into(),
                     kind: NodeKind::Session(SessionSpec {
-                        facets: FacetRefs {
-                            policy: Some("p".into()),
-                            knowledge: vec!["ok".into(), "k".into()],
-                            instruction: Some("i".into()),
+                        prompts: SessionPrompts {
+                            system: vec!["p".into()],
+                            user: vec!["ok".into(), "k".into(), "i".into()],
                         },
                         ..Default::default()
                     }),

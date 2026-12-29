@@ -927,7 +927,7 @@ pub mod workflow {
     pub use crate::acceptance_test_support::builtin_directory;
     pub use crate::adaptor::gateway::workflow::storage::UserLayerMigration;
     pub use crate::adaptor::gateway::workflow::test_helpers::expected_stage_for_code;
-    pub use crate::domain::workflow::services::facet_loading::FacetUsageEntry;
+    pub use crate::domain::workflow::services::prompt_loading::PromptUsageEntry;
     pub use crate::domain::workflow::{
         DefinitionOrigin, RepositoryLayer, UserLayerCandidates, UserLayerMigrationService,
         UserLayerPlacement,
@@ -947,17 +947,18 @@ pub mod workflow {
                 let catalog = repo.catalog(&origins).await?;
                 let entry = catalog.get(path.file_stem().unwrap().to_str().unwrap())?;
                 let definition = repo.get(&origins, entry).await?;
-                let paths = crate::domain::workflow::services::facet_loading::FacetReferences::new(
-                    std::slice::from_ref(&definition),
-                )
-                .paths();
-                let facets = crate::usecase::workflow::facet::resolve_facets(
+                let paths =
+                    crate::domain::workflow::services::prompt_loading::PromptReferences::new(
+                        std::slice::from_ref(&definition),
+                    )
+                    .paths();
+                let prompts = crate::usecase::workflow::prompt::resolve_prompts(
                     paths,
                     &origins,
-                    &WorkflowFacetFileRepository,
+                    &WorkflowPromptFileRepository,
                 )
                 .await?;
-                definition.startable_content(&facets).cloned()
+                definition.startable_content(&prompts).cloned()
             })
     }
 
@@ -979,11 +980,11 @@ pub mod workflow {
     pub use crate::domain::workflow::value_objects::field_path::FieldPath;
     pub use crate::domain::workflow::ApprovalGrantedFact;
     pub use crate::domain::workflow::{
-        DefinitionOrigins, FacetKind, FacetPath, LuaModuleName, ParsedDefinition, WorkflowCatalog,
-        WorkflowDirectory, WorkflowDirectoryService,
+        DefinitionOrigins, LuaModuleName, ParsedDefinition, PromptKind, PromptPath,
+        WorkflowCatalog, WorkflowDirectory, WorkflowDirectoryService,
     };
     pub use crate::domain::workflow::{
-        ExecutionTreeRepository, ExecutionTreeRevision, ExecutionTreeStart, StartedFacets,
+        ExecutionTreeRepository, ExecutionTreeRevision, ExecutionTreeStart, StartedPrompts,
     };
 
     pub async fn persist_started_workflow(
@@ -1030,19 +1031,19 @@ pub mod workflow {
             None,
             now,
         );
-        let facets = crate::usecase::workflow::facet::resolve_facets(
+        let prompts = crate::usecase::workflow::prompt::resolve_prompts(
             tree.workflow_definition()?
-                .referenced_facets()
+                .referenced_prompts()
                 .into_iter()
                 .collect(),
             origins,
-            &WorkflowFacetFileRepository,
+            &WorkflowPromptFileRepository,
         )
         .await?;
         let (started, _) = tree.start(
             &mut || NodeExecutionIds.next_id(),
             &mut definition_id,
-            &facets,
+            &prompts,
             now,
         )?;
         trees.append_start(&started).await?;
@@ -1109,7 +1110,7 @@ pub mod workflow {
                     checks: Default::default(),
                 },
             ),
-            Arc::new(WorkflowFacetFileRepository),
+            Arc::new(WorkflowPromptFileRepository),
             origins,
             definitions,
             worktrees,
@@ -1118,7 +1119,10 @@ pub mod workflow {
 
     pub use crate::adaptor::gateway::workflow::schema::WorkflowDefinitionYaml;
     pub use crate::domain::workflow::entities::workflow_execution::ProviderStopAccepted;
-    pub use crate::domain::workflow::ResolvedChildEntry;
+    pub use crate::domain::workflow::{
+        FanoutChild, LoopGuard, Next, ResolvedFanoutChild, ResolvedSequenceChild, RouteDecision,
+        SequenceChild, Target,
+    };
     pub fn definition_yaml(content: &WorkflowDefinitionContent) -> WorkflowDefinitionYaml {
         WorkflowDefinitionYaml {
             name: content.name.clone(),
@@ -1162,7 +1166,10 @@ pub mod workflow {
         use crate::usecase::workflow::test_helpers;
         use std::sync::Arc;
         let definitions = Arc::new(FakeDefinitionRepository::default());
-        let workflow = parse_workflow_yaml("name: workflow-name\ndescription: test\nnodes:\n  main: {fanout: {items: [], children: [leaf]}}\n  leaf: {command: true}").unwrap();
+        let workflow = parse_workflow_yaml(
+            "name: workflow-name\ndescription: test\nnodes:\n  main: {fanout: {children: []}}",
+        )
+        .unwrap();
         definitions.insert("workflow-name", test_helpers::definition(workflow));
         let progress = test_helpers::test_progress(
             trees,
@@ -1173,7 +1180,7 @@ pub mod workflow {
             crate::test_support::retry::test_retrying(), progress, crate::test_support::terminal_config(""),
             archives, Default::default(), crate::usecase::workspace_state::test_support::test_session_tabs(),
             Arc::new(crate::usecase::agent_session::test_helpers::FixedAvailability { available: true, checks: Default::default() }),
-            Arc::new(test_helpers::FakeFacetRepository::default()), test_helpers::test_origins(), definitions,
+            Arc::new(test_helpers::FakePromptFileRepository::default()), test_helpers::test_origins(), definitions,
             Arc::new(crate::adaptor::gateway::workflow::worktree_gateway::PassthroughManagedWorktreeGateway),
         )
     }
@@ -1193,7 +1200,6 @@ pub mod workflow {
 
     pub use crate::adaptor::gateway::workflow::execution_archive_repository::ExecutionTreeArchiveFactRepository;
     pub use crate::adaptor::gateway::workflow::execution_projection_repository::WorkflowExecutionProjectionLogRepository;
-    pub use crate::adaptor::gateway::workflow::facet_repository::WorkflowFacetFileRepository;
     pub use crate::adaptor::gateway::workflow::fact_codec::decode;
     pub use crate::adaptor::gateway::workflow::fact_codec::encode_detail;
     pub use crate::adaptor::gateway::workflow::fact_codec::event_type;
@@ -1213,6 +1219,7 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::lua::load_lua_workflow;
     pub use crate::adaptor::gateway::workflow::lua::stubs::generate_editor_support;
     pub use crate::adaptor::gateway::workflow::node_process::WorkflowNodeProcesses;
+    pub use crate::adaptor::gateway::workflow::prompt_file_repository::WorkflowPromptFileRepository;
     impl WorkflowNodeProcesses {
         pub fn new(
             data_dir: std::path::PathBuf,
@@ -1301,51 +1308,41 @@ pub mod workflow {
     pub use crate::domain::workflow::repository::ExecutionTreeArchiveCandidate;
     pub use crate::domain::workflow::repository::ExecutionTreeArchiveRecord;
     pub use crate::domain::workflow::repository::ExecutionTreeArchiveRepository;
-    pub use crate::domain::workflow::repository::FacetRepository;
+    pub use crate::domain::workflow::repository::PromptFileRepository;
     pub use crate::domain::workflow::repository::WorkflowDefinitionRepository;
     pub use crate::domain::workflow::repository::WorkflowStartupRepository;
     pub use crate::domain::workflow::services::command_output::command_artifact;
     pub use crate::domain::workflow::services::fact_replay::fold_execution_tree;
     pub use crate::domain::workflow::services::fact_replay::tree_fold_count;
     pub use crate::domain::workflow::services::fact_replay::without_tree_fold;
-    pub use crate::domain::workflow::services::prompt_composition::render_parameter_references;
     pub use crate::domain::workflow::services::reference::resolve_command_environment;
     pub use crate::domain::workflow::services::reference::resolve_entry_bindings;
-    pub use crate::domain::workflow::services::routing::route_in_scope;
-    pub use crate::domain::workflow::services::routing::RouteDecision;
     pub use crate::domain::workflow::services::secret_masker::mask_sensitive_text;
     pub use crate::domain::workflow::services::test_helpers::{
         composite_dynamic_fanout_facts, composite_routing_facts, isolated_session_timestamp_facts,
         scoped_dynamic_fanout_facts, session_timestamp_facts, sibling_sequence_timestamp_facts,
     };
-    pub use crate::domain::workflow::services::validation::validate;
     pub use crate::domain::workflow::services::validation::ValidationError;
-    pub use crate::domain::workflow::value_objects::definition::ChildEntry;
     pub use crate::domain::workflow::value_objects::definition::CommandSpec;
-    pub use crate::domain::workflow::value_objects::definition::EffectiveRules;
-    pub use crate::domain::workflow::value_objects::definition::FacetRefs as definition_FacetRefs;
     pub use crate::domain::workflow::value_objects::definition::FanoutSpec;
     pub use crate::domain::workflow::value_objects::definition::InputParam;
-    pub use crate::domain::workflow::value_objects::definition::InputSourceRef;
-    pub use crate::domain::workflow::value_objects::definition::ItemsSource;
-    pub use crate::domain::workflow::value_objects::definition::NodeCompletion;
     pub use crate::domain::workflow::value_objects::definition::NodeDefinition;
     pub use crate::domain::workflow::value_objects::definition::NodeKind;
     pub use crate::domain::workflow::value_objects::definition::NodeKindName;
-    pub use crate::domain::workflow::value_objects::definition::Rule;
     pub use crate::domain::workflow::value_objects::definition::SchemaDef;
     pub use crate::domain::workflow::value_objects::definition::SequenceSpec;
     pub use crate::domain::workflow::value_objects::definition::SessionPermission;
+    pub use crate::domain::workflow::value_objects::definition::SessionPrompts as definition_SessionPrompts;
     pub use crate::domain::workflow::value_objects::definition::SessionSpec;
+    pub use crate::domain::workflow::value_objects::definition::ValueRef;
     pub use crate::domain::workflow::value_objects::definition::WorkflowSourceFormat;
-    pub use crate::domain::workflow::value_objects::definition::WorktreeMode;
     pub use crate::domain::workflow::value_objects::execution::Artifact;
     pub use crate::domain::workflow::value_objects::execution::ExecutionStatus;
     pub use crate::domain::workflow::value_objects::execution::ExecutionTree;
     pub use crate::domain::workflow::value_objects::execution::Fanout;
     pub use crate::domain::workflow::value_objects::execution_metadata::ExecutionStatusFilter;
     pub use crate::domain::workflow::value_objects::execution_metadata::WorkflowExecutionSummary;
-    pub use crate::domain::workflow::value_objects::facet::FacetKind as facet_FacetKind;
+    pub use crate::domain::workflow::value_objects::prompt::PromptKind as prompt_PromptKind;
     pub use crate::domain::workflow::PreparedNodeSession;
     pub use crate::domain::workflow::SessionLifetime;
     pub use crate::domain::workflow::{CommandOutput, WorkflowValue};
@@ -1358,7 +1355,7 @@ pub mod workflow {
             &crate::adaptor::gateway::workflow::runtime_command_gateway::NodeDefinitionIds,
         )
     }
-    pub use crate::domain::workflow::{Facet, WorkflowDefinition};
+    pub use crate::domain::workflow::{PromptFile, WorkflowDefinition};
     pub use crate::domain::workflow::{WorkflowDefinitionContent, WorkflowDefinitionName};
 
     pub use crate::domain::agent_session::{AgentSessionActivity, SessionActivity};
@@ -1389,7 +1386,6 @@ pub mod workflow {
     pub use crate::domain::workflow::value_objects::node_fact::StopReceivedFact;
     pub use crate::domain::workflow::value_objects::node_fact::SubmitReceivedFact;
     pub use crate::domain::workflow::value_objects::node_fact::TreeRootFact;
-    pub use crate::domain::workflow::value_objects::predicate::Predicate;
     pub use crate::domain::workflow::value_objects::runtime_projection::TokenUsage;
     pub use crate::domain::workflow::value_objects::state::RuntimeExecutionState;
     pub use crate::domain::workflow::value_objects::worktree_origin::IsolatedWorktree;

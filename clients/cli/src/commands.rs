@@ -293,10 +293,10 @@ fn diagnostics(report: &Value) -> String {
         }
         output.push_str(&format!("{line}\n"));
     }
-    for facet in report["facets"].as_array().into_iter().flatten() {
-        let label = file_label(facet);
-        output.push_str(&format!("facet {} {label}\n", text(&facet["kind"])));
-        for hidden in facet["hiddenFiles"].as_array().into_iter().flatten() {
+    for prompt in report["prompts"].as_array().into_iter().flatten() {
+        let label = file_label(prompt);
+        output.push_str(&format!("prompt {} {label}\n", text(&prompt["kind"])));
+        for hidden in prompt["hiddenFiles"].as_array().into_iter().flatten() {
             output.push_str(&format!("{} hidden by {label}\n", file_label(hidden)));
         }
     }
@@ -335,9 +335,9 @@ fn diagnostics(report: &Value) -> String {
                 }
             }
             if let (Some(kind), Some(key)) =
-                (item["facet_kind"].as_str(), item["facet_path"].as_str())
+                (item["prompt_kind"].as_str(), item["prompt_path"].as_str())
             {
-                targets.push(format!("facet={kind}/{key}"));
+                targets.push(format!("prompt={kind}/{key}"));
             }
             if item["file"].is_object() {
                 targets.push(file_label(&item["file"]));

@@ -67,120 +67,123 @@ nodes:
       - analyze:
           inputs:
             goal: request
+          next: choose-investigate
       - choose-investigate:
           inputs:
             selected: analyze.investigate
-          rules:
-          - next: choose-design
-            when:
-              "on": run
-              then: investigate
+          next:
+            check: choose-investigate.run
+            fail: choose-design
+            pass: investigate
       - investigate:
           inputs:
             question: analyze.question
+          next: choose-design
       - choose-design:
           inputs:
             selected: analyze.design
-          rules:
-          - next: choose-implement
-            when:
-              "on": run
-              then: design
+          next:
+            check: choose-design.run
+            fail: choose-implement
+            pass: design
       - design:
           inputs:
             evidence: investigate.summary
             goal: analyze.summary
+          next: choose-implement
       - choose-implement:
           inputs:
             selected: analyze.implement
-          rules:
-          - next: choose-verify
-            when:
-              "on": run
-              then: plan
+          next:
+            check: choose-implement.run
+            fail: choose-verify
+            pass: plan
       - plan:
           inputs:
             design: design.summary
             evidence: investigate.summary
             goal: analyze.summary
+          next: implement
       - implement:
           inputs:
             failures: verify.feedback
             findings: correctness.feedback
             task: plan.summary
-          rules:
-          - loop_guard:
-              max_iterations: 3
-              on_exhausted: unresolved
-          - next: verify
+          loop_guard:
+            max_iterations: 3
+            on_exhausted: unresolved
+          next: verify
       - verify:
           inputs:
             criteria: plan.criteria
             goal: analyze.summary
-          rules:
-          - switch:
-              cases:
-                blocked: unresolved
-                fix: implement
-                investigate: unresolved
-                pass: correctness
-              "on": result
+          next:
+            cases:
+              blocked: unresolved
+              fix: implement
+              investigate: unresolved
+              pass: correctness
+            default: unresolved
+            match: verify.result
       - correctness:
           inputs:
             goal: analyze.summary
             plan: plan.summary
-          rules:
-          - switch:
-              cases:
-                blocked: unresolved
-                fix: implement
-                investigate: unresolved
-                pass: accept
-              "on": result
+          next:
+            cases:
+              blocked: unresolved
+              fix: implement
+              investigate: unresolved
+              pass: accept
+            default: unresolved
+            match: correctness.result
       - accept:
           inputs:
             summary: correctness.summary
-          rules: []
+          next: exit
       - unresolved:
-          rules: []
+          next: exit
       - choose-verify:
           inputs:
             selected: analyze.verify
-          rules:
-          - next: choose-correctness
-            when:
-              "on": run
-              then: verify-only
+          next:
+            check: choose-verify.run
+            fail: choose-correctness
+            pass: verify-only
       - verify-only:
           inputs:
             goal: analyze.summary
+          next: choose-correctness
       - choose-correctness:
           inputs:
             selected: analyze.correctness
-          rules:
-          - next: finish
-            when:
-              "on": run
-              then: review-only
+          next:
+            check: choose-correctness.run
+            fail: finish
+            pass: review-only
       - review-only:
           inputs:
             goal: analyze.summary
-      - finish
+          next: finish
+      - finish:
+          next: exit
   analyze:
     artifact: plan
     input:
     - goal
     session:
-      facets:
-        instruction: facets/instructions/builtin-analyze.md
       lifetime: singleton
       permission: read-only
+      prompts:
+        user:
+        - facets/instructions/builtin-analyze.md
       provider: claude
   choose-investigate:
     artifact: decision
-    command: printf '{"run":%s}' "$SELECTED"
-    env:
-      SELECTED: selected
+    command:
+      env:
+        SELECTED: selected
+      run: printf '{"run":%s}' "$SELECTED"
     input:
     - selected
   investigate:
@@ -188,15 +191,17 @@ nodes:
     input:
     - question
     session:
-      facets:
-        instruction: facets/instructions/builtin-investigate.md
       permission: read-only
+      prompts:
+        user:
+        - facets/instructions/builtin-investigate.md
       provider: claude
   choose-design:
     artifact: decision
-    command: printf '{"run":%s}' "$SELECTED"
-    env:
-      SELECTED: selected
+    command:
+      env:
+        SELECTED: selected
+      run: printf '{"run":%s}' "$SELECTED"
     input:
     - selected
   design:
@@ -205,31 +210,33 @@ nodes:
     - goal
     - evidence
     session:
-      facets:
-        instruction: facets/instructions/builtin-design.md
       lifetime: singleton
       permission: read-only
+      prompts:
+        user:
+        - facets/instructions/builtin-design.md
       provider: claude
   choose-implement:
     artifact: decision
-    command: printf '{"run":%s}' "$SELECTED"
-    env:
-      SELECTED: selected
+    command:
+      env:
+        SELECTED: selected
+      run: printf '{"run":%s}' "$SELECTED"
     input:
     - selected
   plan:
+    approval: true
     artifact: work
-    completion:
-      require: approval
     input:
     - goal
     - evidence
     - design
     session:
-      facets:
-        instruction: facets/instructions/builtin-plan.md
       lifetime: singleton
       permission: read-only
+      prompts:
+        user:
+        - facets/instructions/builtin-plan.md
       provider: claude
   implement:
     artifact: report
@@ -238,11 +245,13 @@ nodes:
     - failures
     - findings
     session:
-      facets:
-        instruction: facets/instructions/builtin-implement.md
-        policy: facets/policies/coding.md
       lifetime: singleton
       permission: auto
+      prompts:
+        system:
+        - facets/policies/coding.md
+        user:
+        - facets/instructions/builtin-implement.md
       provider: claude
   verify:
     artifact: check
@@ -250,9 +259,10 @@ nodes:
     - goal
     - criteria
     session:
-      facets:
-        instruction: facets/instructions/builtin-verify.md
       permission: auto
+      prompts:
+        user:
+        - facets/instructions/builtin-verify.md
       provider: claude
   correctness:
     artifact: check
@@ -260,27 +270,29 @@ nodes:
     - goal
     - plan
     session:
-      facets:
-        instruction: facets/instructions/builtin-correctness.md
       permission: read-only
+      prompts:
+        user:
+        - facets/instructions/builtin-correctness.md
       provider: claude
   accept:
-    command: printf '%s\n' "$SUMMARY"
-    completion:
-      require: approval
-    env:
-      SUMMARY: summary
+    approval: true
+    command:
+      env:
+        SUMMARY: summary
+      run: printf '%s\n' "$SUMMARY"
     input:
     - summary
   unresolved:
-    command: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"
-    completion:
-      require: approval
+    approval: true
+    command:
+      run: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"
   choose-verify:
     artifact: decision
-    command: printf '{"run":%s}' "$SELECTED"
-    env:
-      SELECTED: selected
+    command:
+      env:
+        SELECTED: selected
+      run: printf '{"run":%s}' "$SELECTED"
     input:
     - selected
   verify-only:
@@ -288,15 +300,17 @@ nodes:
     input:
     - goal
     session:
-      facets:
-        instruction: facets/instructions/builtin-verify.md
       permission: auto
+      prompts:
+        user:
+        - facets/instructions/builtin-verify.md
       provider: claude
   choose-correctness:
     artifact: decision
-    command: printf '{"run":%s}' "$SELECTED"
-    env:
-      SELECTED: selected
+    command:
+      env:
+        SELECTED: selected
+      run: printf '{"run":%s}' "$SELECTED"
     input:
     - selected
   review-only:
@@ -304,9 +318,11 @@ nodes:
     input:
     - goal
     session:
-      facets:
-        instruction: facets/instructions/builtin-correctness.md
       permission: read-only
+      prompts:
+        user:
+        - facets/instructions/builtin-correctness.md
       provider: claude
   finish:
-    command: "true"
+    command:
+      run: "true"

@@ -112,16 +112,16 @@ fn implement(name: &str) -> wf::NodeDefinition {
     let wf::NodeKind::Session(spec) = &mut agent.kind else {
         unreachable!()
     };
-    spec.facets.instruction = Some("implement".into());
+    spec.prompts.user = vec!["implement".into()];
     agent
 }
 
-async fn progress_after_facet_removal() -> (super::ExecutionProgressUsecase, std::sync::Arc<Gateway>)
-{
-    use crate::usecase::workflow::test_helpers::{test_origins, FakeFacetRepository};
-    let source = FakeFacetRepository::default();
+async fn progress_after_prompt_removal(
+) -> (super::ExecutionProgressUsecase, std::sync::Arc<Gateway>) {
+    use crate::usecase::workflow::test_helpers::{test_origins, FakePromptFileRepository};
+    let source = FakePromptFileRepository::default();
     source
-        .facets
+        .prompts
         .lock()
         .unwrap()
         .insert("implement".into(), "saved at start".into());
@@ -129,18 +129,19 @@ async fn progress_after_facet_removal() -> (super::ExecutionProgressUsecase, std
     let paths = tree
         .workflow_definition()
         .unwrap()
-        .referenced_facets()
+        .referenced_prompts()
         .into_iter()
         .collect();
-    let facets = crate::usecase::workflow::facet::resolve_facets(paths, &test_origins(), &source)
-        .await
-        .unwrap();
+    let prompts =
+        crate::usecase::workflow::prompt::resolve_prompts(paths, &test_origins(), &source)
+            .await
+            .unwrap();
     let (start, _) = tree
-        .start(&mut id_source(), &mut new_definition_id, &facets, 1.)
+        .start(&mut id_source(), &mut new_definition_id, &prompts, 1.)
         .unwrap();
-    let stored = start.facets().contents().clone();
-    source.facets.lock().unwrap().clear();
-    super::super::test_helpers::progress_with_facets(tree, Case::Lost, stored)
+    let stored = start.prompts().contents().clone();
+    source.prompts.lock().unwrap().clear();
+    super::super::test_helpers::progress_with_prompts(tree, Case::Lost, stored)
 }
 
 #[tokio::test]
@@ -148,7 +149,7 @@ async fn test_サーバ再起動_開始時に記録した本文で新しい会�
     use crate::usecase::workflow::startup::WorkflowStartupUsecase;
     use crate::usecase::workflow::test_helpers::startup::Repository;
     // Given
-    let (progress, gateway) = progress_after_facet_removal().await;
+    let (progress, gateway) = progress_after_prompt_removal().await;
     let startup = WorkflowStartupUsecase::new(std::sync::Arc::new(Repository), progress);
     let retrying = crate::test_support::retry::test_retrying();
     // When
@@ -165,7 +166,7 @@ async fn test_アーカイブ復元_本文の削除後も開始時の指示で�
     };
     use crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository;
     // Given
-    let (progress, gateway) = progress_after_facet_removal().await;
+    let (progress, gateway) = progress_after_prompt_removal().await;
     let mut runtime = test_runtime();
     runtime.progress = progress;
     runtime.execution_archives = gateway.clone();
@@ -197,10 +198,9 @@ async fn test_起動_本文の一時的な読取失敗は該当会話だけを�
     let main = fixture::fanout(
         "main",
         vec![
-            wf::ChildEntry::reference("agent"),
-            wf::ChildEntry::reference("check"),
+            wf::FanoutChild::reference("agent"),
+            wf::FanoutChild::reference("check"),
         ],
-        None,
     );
     let (tree, starts) = started(vec![
         main,
@@ -220,7 +220,7 @@ async fn test_起動_本文の一時的な読取失敗は該当会話だけを�
     let (mut progress, gateway) = progress(tree, Case::Lost);
     progress.commands = gateway.clone();
     gateway
-        .facet_busy
+        .prompt_busy
         .store(true, std::sync::atomic::Ordering::SeqCst);
     // When
     let retries = progress

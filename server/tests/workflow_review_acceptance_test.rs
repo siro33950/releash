@@ -12,29 +12,35 @@ async fn test_sequence配下のレビュー_cwdと開始終了通知を解決し
         let host = WorkflowReviewAcceptanceHost::new(directory.path());
         let workspace = "/repo-worktrees/development";
         let nodes = r#"
-  main: {sequence: {children: [impl]}}
-  impl: {sequence: {children: [implement, inner_check]}}
+  main: {sequence: {children: [{impl: {next: exit}}]}}
+  impl: {sequence: {children: [{implement: {next: inner_check}}, {inner_check: {inputs: {tasks: implement.tasks}, next: exit}}]}}
   implement:
-    session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}
+    session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}
     artifact: result
-  inner_check: {sequence: {children: [inner_review, inner_adjudicate]}}
-  inner_review: {fanout: {items: [1, 2, 3], children: [reviewer_claude, reviewer_codex]}}
+  inner_check: {input: [tasks], sequence: {children: [{inner_review: {inputs: {tasks: tasks}, next: inner_adjudicate}}, {inner_adjudicate: {next: exit}}]}}
+  inner_review:
+    input: [tasks]
+    fanout:
+      children:
+        - reviewer_claude: {each: tasks, inputs: {task: item}}
+        - reviewer_codex: {each: tasks, inputs: {task: item}}
   reviewer_claude:
-    input: [item]
-    session: {provider: claude, facets: {instruction: facets/instructions/policy-confirmation.md}}
+    input: [task]
+    session: {provider: claude, prompts: {user: [facets/instructions/policy-confirmation.md]}}
     artifact: result
   reviewer_codex:
-    input: [item]
-    session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}
+    input: [task]
+    session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}
     artifact: result
   inner_adjudicate:
-    session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}
+    session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}
     artifact: result
 schemas:
-  result: {type: object, properties: {passed: {type: boolean}}, required: [passed]}
+  task: string
+  result: {type: object, properties: {passed: {type: boolean}, tasks: {type: array, items: task}}, required: [passed]}
 "#;
         let nodes = if isolated_parent {
-            nodes.replace("impl: {sequence:", "impl: {worktree: isolated, sequence:")
+            nodes.replace("impl: {sequence:", "impl: {isolated: true, sequence:")
         } else {
             nodes.to_string()
         };
@@ -45,8 +51,11 @@ schemas:
             .iter()
             .find(|node| node.node_name == "implement")
             .unwrap();
-        host.submit(implement.id.as_str(), serde_json::json!({"passed": false}))
-            .await;
+        host.submit(
+            implement.id.as_str(),
+            serde_json::json!({"passed": false,"tasks":["a","b","c"]}),
+        )
+        .await;
         host.stop_implementation(&tree, implement).await;
         let reviewers: Vec<_> = host
             .nodes(&tree)
@@ -59,7 +68,7 @@ schemas:
         let mut launches = Vec::new();
         for reviewer in &reviewers {
             let session_id = host.connected_session(&tree, reviewer).await.unwrap();
-            let provider = if reviewer.node_name == "reviewer_claude" {
+            let provider = if reviewer.node_name.starts_with("reviewer_claude") {
                 AcceptanceProvider::Claude
             } else {
                 AcceptanceProvider::Codex

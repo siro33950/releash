@@ -148,8 +148,8 @@ pub fn payload(value: &StateValue) -> Result<wire::StatePayload, connectrpc::Con
             StateValue::Workflows(value) => wire::state_payload::Value::Workflows(crate::adaptor::presenter::client::value(value.clone()).map_err(crate::adaptor::presenter::connect::command_error)?),
             StateValue::WorkflowNames(names) => wire::state_payload::Value::WorkflowNames(wire::Liststring { items: names.clone() }),
             StateValue::Workflow(value) => wire::state_payload::Value::Workflow(wire::NullableWorkflowDto { value: value.clone().map(crate::adaptor::presenter::client::value).transpose().map_err(crate::adaptor::presenter::connect::command_error)? }),
-            StateValue::Facets(value) => wire::state_payload::Value::Facets(crate::adaptor::presenter::client::value(value.clone()).map_err(crate::adaptor::presenter::connect::command_error)?),
-            StateValue::Facet(value) => wire::state_payload::Value::Facet(wire::NullableFacetDto { value: value.clone().map(crate::adaptor::presenter::client::value).transpose().map_err(crate::adaptor::presenter::connect::command_error)? }),
+            StateValue::Prompts(value) => wire::state_payload::Value::Prompts(crate::adaptor::presenter::client::value(value.clone()).map_err(crate::adaptor::presenter::connect::command_error)?),
+            StateValue::PromptFile(value) => wire::state_payload::Value::Prompt(wire::NullablePromptDto { value: value.clone().map(crate::adaptor::presenter::client::value).transpose().map_err(crate::adaptor::presenter::connect::command_error)? }),
             StateValue::RepositoryLayer(layer) => {
                 use crate::domain::workflow::RepositoryLayerUse as Usage;
                 wire::state_payload::Value::RepositoryLayer(wire::RepositoryLayerView {

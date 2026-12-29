@@ -87,7 +87,7 @@ pub trait ManagedWorktreeService: Send + Sync {
     /// worktree `worktree` のリポジトリの層のディレクトリ（`ManagedWorktree::layer_directory`）があるかを返す。
     ///
     /// ディレクトリの中のファイルは読まない。あるかを確かめられないときは、技術的な失敗で失敗する。
-    /// 結果は、層を読んでいるかを利用者に示すのに使う。定義と Facet を探す層の並びは、この結果を使わない。
+    /// 結果は、層を読んでいるかを利用者に示すのに使う。定義と PromptFile を探す層の並びは、この結果を使わない。
     async fn has_repository_layer(
         &self,
         worktree: &crate::domain::workflow::ManagedWorktree,

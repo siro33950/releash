@@ -137,7 +137,7 @@ async fn test_移行_旧フォルダがリンクでもリンク先を変えず�
         .unwrap();
     // Then
     assert!(
-        matches!(definition.content(), Err(WorkflowError::Diagnostics(items)) if items[0].code=="WFS001")
+        matches!(definition.content(), Err(WorkflowError::Diagnostics(items)) if items[0].code()=="WFS001")
     );
 }
 
@@ -331,7 +331,7 @@ async fn test_移行_公開後に移行元を消せなくても移行先を使�
     let source = parts.join("source.yml");
     fs::write(
         &source,
-        "description: linked\nnodes: {main: {command: echo}}",
+        "description: linked\nnodes: {main: {command: {run: echo}}}",
     )
     .unwrap();
     std::os::unix::fs::symlink(&source, old.join("absolute.yml")).unwrap();

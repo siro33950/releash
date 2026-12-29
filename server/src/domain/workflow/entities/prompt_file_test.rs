@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::workflow::{DefinitionOrigins, FacetPath, WorkflowDirectory};
+use crate::domain::workflow::{DefinitionOrigins, PromptPath, WorkflowDirectory};
 
 #[test]
 fn test_外部編集_利用者の相対パスを維持し同梱ファイルは拒否する() {
@@ -9,10 +9,10 @@ fn test_外部編集_利用者の相対パスを維持し同梱ファイルは�
             .directories()
             .try_into()
             .unwrap();
-    let path = FacetPath::new("notes/rules").unwrap();
+    let path = PromptPath::new("notes/rules").unwrap();
     // When
-    let editable = Facet::restore(user.facet(&path), "user".into());
-    let bundled = Facet::restore(builtin.facet(&path), "builtin".into());
+    let editable = PromptFile::restore(user.prompt(&path), "user".into());
+    let bundled = PromptFile::restore(builtin.prompt(&path), "builtin".into());
     // Then
     assert_eq!(
         editable.editor_paths().unwrap(),

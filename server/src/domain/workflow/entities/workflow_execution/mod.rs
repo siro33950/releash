@@ -19,7 +19,7 @@ pub use progress::{
 };
 mod replayed_facts;
 mod start;
-pub use start::{ExecutionTreeStart, StartedFacets};
+pub use start::{ExecutionTreeStart, StartedPrompts};
 mod runtime_failure;
 mod session_connections;
 pub use session_connections::{
@@ -39,8 +39,8 @@ use crate::domain::workflow::services::{
 use crate::domain::workflow::value_objects::{
     ConversationInheritance, ConversationInheritanceRequest, ExecutionParentRef,
     ExecutionTreeLaunch, ItemDefinitionRecord, NodeCompletionSignal, NodeCompletionSignalState,
-    NodeDefinitionId, NodeExecutionId, NodeHistoryEntry, NodeKindName, ResolvedFanoutSpec,
-    ResolvedNodeDefinition, ResolvedWorkflowDefinition, RuntimeArtifact, TokenUsage,
+    NodeDefinitionId, NodeExecutionId, NodeHistoryEntry, NodeKindName, ResolvedNodeDefinition,
+    ResolvedWorkflowDefinition, RuntimeArtifact, TokenUsage,
 };
 use crate::domain::workflow::{NodeFact, PendingNodeFact, RuntimeExecutionState, WorkflowValue};
 
@@ -1183,7 +1183,8 @@ impl ExecutionTree {
                 }
                 let entry_child = node
                     .sequence()
-                    .map(|sequence| sequence.entry.clone())
+                    .and_then(|sequence| sequence.first())
+                    .map(|child| child.node.clone())
                     .ok_or_else(|| {
                         crate::domain::workflow::WorkflowError::invalid_state(format!(
                             "sequence '{}' has no children",
@@ -1222,14 +1223,17 @@ impl ExecutionTree {
         Ok(())
     }
 
-    /// fanout スコープを items × children で展開し、各子を開始する。
-    /// 子が空（空 items）なら fanout は即座に完了する。
+    /// Fanout のスコープを展開し、子を開始する。
     ///
-    /// `items` のある Fanout では、`ResolvedWorkflowDefinition::with_item_definitions` で
+    /// 子ごとの動く回数は、Fanout 自身の input の値から `FanoutExpansion::resolve` が決め、スコープに持つ。
+    /// 子が受け取る要素は、同じ input の値から `ResolvedFanoutSpec::item` で引く。
+    /// 動かす座標が無ければ（`each` を書いた子しか無く、どの配列も空）、Fanout は即座に完了する。
+    ///
+    /// `each` を書いた子のある Fanout では、`ResolvedWorkflowDefinition::with_item_definitions` で
     /// item ごとの定義を加えた定義を作り、実行木の定義をそれに替える。
     /// item ごとの定義の ID は `new_definition_id` で振る。
     /// `NodeFact::ItemDefinitionsCreated` を Fanout の NodeExecution に付けて facts に積む。
-    /// 子は item ごとの定義で開始する。
+    /// `each` を書いた子は item ごとの定義で、書かない子は読み込みで作った定義で開始する。
     fn expand_fanout_scope(
         &mut self,
         scope_id: &NodeExecutionId,
@@ -1259,46 +1263,41 @@ impl ExecutionTree {
                 node.name
             ))
         })?;
-        let items = self.resolve_fanout_items_in_scope(scope, spec)?;
-        let spec = spec.clone();
+        let expansion = crate::domain::workflow::FanoutExpansion::resolve(spec, &scope.parameters)?;
+        let slots = expansion.slots();
+        let items: Vec<Option<WorkflowValue>> = slots
+            .iter()
+            .map(|slot| spec.item(*slot, &scope.parameters).cloned())
+            .collect();
         if let Some(fanout) = self.scope_mut(scope_id).and_then(ScopeRuntime::fanout_mut) {
-            fanout.items = items.clone();
+            fanout.expansion = Some(expansion.clone());
+        }
+        let mut item_definitions = HashMap::new();
+        if node.is_dynamic_fanout() {
+            let (workflow, records) = self.workflow_definition()?.with_item_definitions(
+                &node.id,
+                expansion.item_counts(),
+                new_definition_id,
+            )?;
+            item_definitions = records
+                .iter()
+                .map(|r| ((r.item_index, r.source.clone()), r.id.clone()))
+                .collect();
+            self.runtime.workflow = Some(workflow);
+            facts.push(self.node_fact(
+                scope_id,
+                NodeFact::ItemDefinitionsCreated(records),
+                timestamp,
+            )?);
         }
         let mut coordinates = Vec::new();
-        match items {
-            Some(items) => {
-                let (workflow, records) = self.workflow_definition()?.with_item_definitions(
-                    &node.id,
-                    items.len(),
-                    new_definition_id,
-                )?;
-                let ids: HashMap<_, _> = records
-                    .iter()
-                    .map(|r| ((r.item_index, r.source.clone()), r.id.clone()))
-                    .collect();
-                self.runtime.workflow = Some(workflow);
-                facts.push(self.node_fact(
-                    scope_id,
-                    NodeFact::ItemDefinitionsCreated(records),
-                    timestamp,
-                )?);
-                for (item_index, item) in items.into_iter().enumerate() {
-                    for (child_index, entry) in spec.children.iter().enumerate() {
-                        coordinates.push((
-                            ids[&(item_index, entry.node.clone())].clone(),
-                            Some(item.clone()),
-                            Some(item_index),
-                            child_index,
-                        ));
-                    }
-                }
-            }
-            None => coordinates.extend(
-                spec.children
-                    .iter()
-                    .enumerate()
-                    .map(|(i, entry)| (entry.node.clone(), None, None, i)),
-            ),
+        for (slot, item) in slots.into_iter().zip(items) {
+            let child = &spec.children[slot.child_index].node;
+            let definition = match slot.item_index {
+                Some(item_index) => item_definitions[&(item_index, child.clone())].clone(),
+                None => child.clone(),
+            };
+            coordinates.push((definition, item, slot.item_index, slot.child_index));
         }
         if coordinates.is_empty() {
             return self.complete_scope(
@@ -1350,7 +1349,7 @@ impl ExecutionTree {
 
     /// fanout スコープに 1 slot を生やし、定義 `child` の子を開始する。
     ///
-    /// `items` のある Fanout では、`child` は item ごとの定義である。
+    /// `each` を書いた子では、`child` は item ごとの定義である。
     #[allow(clippy::too_many_arguments)]
     fn start_fanout_child_instance(
         &mut self,
@@ -1453,7 +1452,8 @@ impl ExecutionTree {
                 }
                 let entry_child = node
                     .sequence()
-                    .map(|sequence| sequence.entry.clone())
+                    .and_then(|sequence| sequence.first())
+                    .map(|child| child.node.clone())
                     .ok_or_else(|| {
                         crate::domain::workflow::WorkflowError::invalid_state(format!(
                             "sequence '{}' has no children",
@@ -1668,7 +1668,7 @@ impl ExecutionTree {
         facts: &mut Vec<PendingNodeFact>,
     ) -> Result<(), crate::domain::workflow::WorkflowError> {
         use crate::domain::workflow::value_objects::InheritedWorktree;
-        let mode = crate::domain::workflow::WorktreeInheritance::new(node.worktree);
+        let mode = crate::domain::workflow::WorktreeInheritance::new(node.isolated);
         let singleton =
             node.conversation_lifetime() == crate::domain::workflow::SessionLifetime::Singleton;
         let mut source = None;
@@ -1756,6 +1756,20 @@ impl ExecutionTree {
         )
     }
 
+    /// スコープ `scope_id` の Fanout の、座標 `slot` の子がその回に受け取る要素を返す。
+    ///
+    /// 要素は、スコープが持つ Fanout 自身の input の値から `ResolvedFanoutSpec::item` で引く。
+    /// スコープが無いとき、Fanout のスコープでないとき、要素の無い座標は None である。
+    fn fanout_slot_item(
+        &self,
+        scope_id: &NodeExecutionId,
+        slot: crate::domain::workflow::FanoutSlot,
+    ) -> Option<WorkflowValue> {
+        let scope = self.scope(scope_id)?;
+        let spec = self.node_definition(&scope.definition_id)?.fanout()?;
+        spec.item(slot, &scope.parameters).cloned()
+    }
+
     /// 親スコープの解決空間から children エントリの inputs を束縛する。
     /// 供給元スコープの規則: sequence の子 = 兄弟 Artifact / 親パラメータ /
     /// `request`、fanout の子 = 親パラメータ / `request` / `items`。
@@ -1781,10 +1795,10 @@ impl ExecutionTree {
             return Vec::new();
         };
         let request = WorkflowValue::String(self.request.clone().unwrap_or_default());
-        let parameters = scope.parameters.iter().cloned().collect();
         match &scope.kind {
             ScopeRuntimeKind::Sequence(sequence) => {
-                let entry = parent.sequence().and_then(|seq| seq.child_entry(&node.id));
+                let parameters = scope.parameters.iter().cloned().collect();
+                let entry = parent.sequence().and_then(|seq| seq.child(&node.id));
                 let artifacts = sequence
                     .artifacts
                     .iter()
@@ -1796,58 +1810,18 @@ impl ExecutionTree {
                 let entry = parent
                     .fanout()
                     .and_then(|f| f.children.get(slot?.child_index));
+                use crate::domain::workflow::ResolvedInputSource;
+                let parameters = scope.parameters.iter().filter(|(key,_)| {
+                    entry.is_some_and(|child|child.inputs.iter().any(|(_,source)|{
+                       matches!(source,ResolvedInputSource::ParentParameter{parameter,..} if parameter==key)
+                    }))
+                }).cloned().collect();
                 workflow_reference::resolve_fanout_child_bindings(
                     entry,
-                    node,
                     &parameters,
                     Some(&request),
                     item,
                 )
-            }
-        }
-    }
-
-    /// fanout の items をスコープ文脈で解決する。ArtifactField 参照の供給元は
-    /// fanout の親 sequence スコープの兄弟 Artifact。
-    fn resolve_fanout_items_in_scope(
-        &self,
-        fanout_scope: &ScopeRuntime,
-        spec: &ResolvedFanoutSpec,
-    ) -> Result<Option<Vec<WorkflowValue>>, crate::domain::workflow::WorkflowError> {
-        self.resolve_fanout_items_for_parent(fanout_scope.parent_scope_id.as_ref(), spec)
-    }
-
-    /// fanout の items を親スコープの文脈で解決する。
-    ///
-    /// `items` が Artifact の field なら、親 sequence スコープに供給元の定義の ID で
-    /// 記録された Artifact から取る。
-    fn resolve_fanout_items_for_parent(
-        &self,
-        parent_scope_id: Option<&NodeExecutionId>,
-        spec: &ResolvedFanoutSpec,
-    ) -> Result<Option<Vec<WorkflowValue>>, crate::domain::workflow::WorkflowError> {
-        use crate::domain::workflow::value_objects::ResolvedItemsSource as ItemsSource;
-        match &spec.items {
-            None => Ok(None),
-            Some(ItemsSource::Literal(items)) => Ok(Some(items.to_vec())),
-            Some(ItemsSource::ArtifactField { node, field_path }) => {
-                let value = parent_scope_id
-                    .and_then(|id| self.scope(id))
-                    .and_then(ScopeRuntime::sequence)
-                    .and_then(|sequence| sequence.artifact_field(node, field_path))
-                    .ok_or_else(|| {
-                        crate::domain::workflow::WorkflowError::invalid_state(format!(
-                            "fanout items source '{node}.{}' is unavailable",
-                            field_path.as_string()
-                        ))
-                    })?;
-                let items = value.as_list().ok_or_else(|| {
-                    crate::domain::workflow::WorkflowError::invalid_state(format!(
-                        "fanout items source '{node}.{}' is not an array",
-                        field_path.as_string()
-                    ))
-                })?;
-                Ok(Some(items.to_vec()))
             }
         }
     }
@@ -1866,7 +1840,6 @@ impl ExecutionTree {
             // スコープが既に確定している（例: 失敗停止後の遅延完了）。前進しない。
             return Ok(());
         };
-        let workflow = self.workflow_definition()?;
         let node = self.node_definition(&scope.definition_id).ok_or_else(|| {
             crate::domain::workflow::WorkflowError::invalid_state(format!(
                 "composite node '{}' is undefined",
@@ -1878,19 +1851,13 @@ impl ExecutionTree {
             .map(|sequence| &sequence.child_counts)
             .cloned()
             .unwrap_or_default();
-        let item_count = scope
+        let slot_count = scope
             .fanout()
-            .map(|fanout| fanout.items.as_ref().map_or(1, Vec::len));
-        let route = self.advance_composite(
-            scope_id,
-            workflow,
-            node,
-            completed_child,
-            &counts,
-            item_count,
-        )?;
+            .and_then(|fanout| fanout.expansion.as_ref())
+            .map(crate::domain::workflow::FanoutExpansion::slot_count);
+        let route = self.advance_composite(scope_id, node, completed_child, &counts, slot_count)?;
         match route {
-            Some(crate::domain::workflow::services::routing::RouteDecision::TransitionTo(next)) => {
+            Some(crate::domain::workflow::RouteDecision::TransitionTo(next)) => {
                 if let AdvanceEffects::Live {
                     new_id,
                     new_definition_id,
@@ -1909,7 +1876,7 @@ impl ExecutionTree {
                     )?;
                 }
             }
-            Some(crate::domain::workflow::services::routing::RouteDecision::Completed) => {
+            Some(crate::domain::workflow::RouteDecision::Completed) => {
                 self.complete_scope(scope_id, false, effects, timestamp)?
             }
             None => {}
@@ -1919,7 +1886,7 @@ impl ExecutionTree {
 
     /// 合成子インスタンスの既定完了条件成立後の処遇。
     ///
-    /// `completion.require: approval` なら承認待ちで停止し（`approved = true` で承認後の
+    /// 定義が `approval: true` なら承認待ちで停止し（`approved = true` で承認後の
     /// 続きを実行）、それ以外は成果を確定して親スコープへ前進を伝播する。
     /// 合成子の定義はスコープの `definition_id` で引き、イベントの `node_name` は定義の表示名、
     /// 親スコープへ渡す成果と前進は定義の ID で扱う。
@@ -1944,9 +1911,10 @@ impl ExecutionTree {
                     scope.definition_id
                 ))
             })?;
-        let item_count = scope
+        let slot_count = scope
             .fanout()
-            .map(|fanout| fanout.items.as_ref().map_or(1, Vec::len));
+            .and_then(|fanout| fanout.expansion.as_ref())
+            .map(crate::domain::workflow::FanoutExpansion::slot_count);
         let status = self
             .node_execution(scope_id)
             .ok_or_else(|| {
@@ -1956,7 +1924,7 @@ impl ExecutionTree {
             })?
             .status;
         let Some((status, artifact_value)) =
-            self.finish_composite(scope_id, &node, status, approved, item_count)?
+            self.finish_composite(scope_id, &node, status, approved, slot_count)?
         else {
             return Ok(());
         };
@@ -3874,20 +3842,20 @@ impl ExecutionTree {
                 ScopeRuntimeKind::Fanout(fanout) => {
                     // 展開途中（宣言された座標より slot が少ない）は展開の続き。
                     // 全 slot 決着で未完のケースは fold が畳んでいるため残らない
-                    let Some(expected) = self
+                    if self
                         .node_definition(&scope.definition_id)
                         .and_then(|node| node.fanout())
-                        .map(|spec| {
-                            fanout
-                                .items
-                                .as_ref()
-                                .map(|items| items.len() * spec.children.len())
-                                .unwrap_or(spec.children.len())
-                        })
-                    else {
+                        .is_none()
+                    {
                         continue;
-                    };
-                    if fanout.children.len() < expected || fanout.children.is_empty() {
+                    }
+                    let expected = fanout
+                        .expansion
+                        .as_ref()
+                        .map(crate::domain::workflow::FanoutExpansion::slot_count);
+                    if expected.is_none_or(|expected| fanout.children.len() < expected)
+                        || fanout.children.is_empty()
+                    {
                         pending.push(PendingAdvance::ExpandFanout {
                             scope_id: scope_id.clone(),
                         });
@@ -3930,7 +3898,8 @@ impl ExecutionTree {
                     .scope(scope_id)
                     .and_then(|scope| self.node_definition(&scope.definition_id))
                     .and_then(|node| node.sequence())
-                    .map(|seq| seq.entry.clone())
+                    .and_then(|seq| seq.first())
+                    .map(|child| child.node.clone())
                     .ok_or_else(|| {
                         crate::domain::workflow::WorkflowError::invalid_state(format!(
                             "sequence scope '{scope_id}' has no effective entry"
@@ -4081,9 +4050,7 @@ impl ExecutionTree {
         let node = self.node_definition(definition_id).cloned();
         if self.runtime.repository_root.is_none()
             && inheritance.worktree_to_create().is_some()
-            && node.as_ref().is_some_and(|node| {
-                node.worktree == Some(crate::domain::workflow::WorktreeMode::Isolated)
-            })
+            && node.as_ref().is_some_and(|node| node.isolated)
         {
             return Err("isolated worktree requires a repository root".into());
         }
@@ -4103,14 +4070,9 @@ impl ExecutionTree {
         // 親スコープの進行を再現する。
         if let Some(parent_ref) = parent.as_ref().filter(|_| node.is_some()) {
             let scope_id = parent_ref.parent_id.clone();
-            let slot_item = parent_ref.fanout_slot().and_then(|slot| {
-                slot.item_index.and_then(|index| {
-                    self.scope(&scope_id)
-                        .and_then(ScopeRuntime::fanout)
-                        .and_then(|fanout| fanout.items.as_ref())
-                        .and_then(|items| items.get(index).cloned())
-                })
-            });
+            let slot_item = parent_ref
+                .fanout_slot()
+                .and_then(|slot| self.fanout_slot_item(&scope_id, slot));
             // retry の replay で旧 slot を差し替えるため、slot の展開座標を
             // node_executions の親参照から引けるようにしておく。
             let slot_coordinates: HashMap<NodeExecutionId, crate::domain::workflow::FanoutSlot> =
@@ -4197,26 +4159,25 @@ impl ExecutionTree {
             let slot_item = parent
                 .as_ref()
                 .and_then(|parent| parent.fanout_slot())
-                .and_then(|slot| slot.item_index)
-                .and_then(|index| {
+                .and_then(|slot| {
                     parent_scope_id
                         .as_ref()
-                        .and_then(|scope_id| self.scope(scope_id))
-                        .and_then(ScopeRuntime::fanout)
-                        .and_then(|fanout| fanout.items.as_ref())
-                        .and_then(|items| items.get(index).cloned())
+                        .and_then(|scope_id| self.fanout_slot_item(scope_id, slot))
                 });
-            let parameters = node
-                .as_ref()
-                .map(|node| {
-                    self.resolve_child_bindings(
-                        parent_scope_id.as_ref(),
-                        node,
-                        parent.as_ref().and_then(ExecutionParentRef::fanout_slot),
-                        slot_item.as_ref(),
-                    )
-                })
-                .unwrap_or_default();
+            let parameters = match replay_scope {
+                artifact_replay::ReplayScope::ArtifactRoot(parameters) => parameters,
+                _ => node
+                    .as_ref()
+                    .map(|node| {
+                        self.resolve_child_bindings(
+                            parent_scope_id.as_ref(),
+                            node,
+                            parent.as_ref().and_then(ExecutionParentRef::fanout_slot),
+                            slot_item.as_ref(),
+                        )
+                    })
+                    .unwrap_or_default(),
+            };
             let scope_kind = match kind {
                 NodeKindName::Sequence => {
                     ScopeRuntimeKind::Sequence(SequenceScopeRuntime::default())
@@ -4232,23 +4193,18 @@ impl ExecutionTree {
                 kind: scope_kind,
             });
             if kind == NodeKindName::Fanout {
-                // items を開始時点のスコープ状態から再解決して保持する
-                // （子 slot の item 復元に使う）。
-                let items = match replay_scope {
-                    artifact_replay::ReplayScope::ArtifactRoot(items) => Ok(items),
-                    _ => {
-                        let scope = self
-                            .scope(node_execution_id)
-                            .expect("the fanout scope was just pushed");
-                        let spec = node
-                            .as_ref()
-                            .and_then(|node| node.fanout())
-                            .ok_or_else(|| format!("node '{node_name}' is not a fanout"))?;
-                        self.resolve_fanout_items_in_scope(scope, spec)
-                    }
-                };
-                let items = items.map_err(|error| error.to_string())?;
-                if items.as_ref().is_some_and(Vec::is_empty)
+                // 子ごとの動く回数を、開始時点のスコープの input の値から決め直して持つ。
+                let scope = self
+                    .scope(node_execution_id)
+                    .expect("the fanout scope was just pushed");
+                let spec = node
+                    .as_ref()
+                    .and_then(|node| node.fanout())
+                    .ok_or_else(|| format!("node '{node_name}' is not a fanout"))?;
+                let expansion =
+                    crate::domain::workflow::FanoutExpansion::resolve(spec, &scope.parameters)
+                        .map_err(|error| error.to_string())?;
+                if expansion.slot_count() == 0
                     && self
                         .node_execution(node_execution_id)
                         .is_some_and(|node| node.inheritance.worktree_to_create().is_some())
@@ -4259,7 +4215,7 @@ impl ExecutionTree {
                     .scope_mut(node_execution_id)
                     .and_then(ScopeRuntime::fanout_mut)
                 {
-                    fanout.items = items;
+                    fanout.expansion = Some(expansion);
                 }
             }
         }

@@ -1,7 +1,7 @@
 use crate::domain::workflow::{
-    value_objects::diagnostic::{DiagnosticItem, DiagnosticStage, Severity},
-    CatalogEntry, DefinitionFile, DefinitionOrigins, ParsedDefinition, WorkflowCatalog,
-    WorkflowDefinition, WorkflowDefinitionRepository, WorkflowError, WorkflowSourceFormat,
+    value_objects::diagnostic::DiagnosticItem, CatalogEntry, DefinitionFile, DefinitionOrigins,
+    DiagnosticKind, ParsedDefinition, WorkflowCatalog, WorkflowDefinition,
+    WorkflowDefinitionRepository, WorkflowError, WorkflowSourceFormat,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -74,18 +74,10 @@ fn parse(file: &DefinitionFile, name: &str, origins: &DefinitionOrigins) -> Pars
     let source = match std::fs::read_to_string(&path) {
         Ok(source) => source,
         Err(error) => {
-            return ParsedDefinition::Invalid(vec![DiagnosticItem {
-                code: "WFS001".into(),
-                severity: Severity::Error,
-                stage: DiagnosticStage::ParseShape,
-                span: None,
-                message: format!("ワークフロー '{name}' の読み込みに失敗: {error}"),
-                workflow_name: None,
-                node_name: None,
-                facet: None,
-                field: None,
-                file: None,
-            }])
+            return ParsedDefinition::Invalid(vec![DiagnosticItem::new(
+                DiagnosticKind::Syntax,
+                format!("ワークフロー '{name}' の読み込みに失敗: {error}"),
+            )])
         }
     };
     let result = match file.format() {

@@ -167,12 +167,12 @@ pub async fn test_起動時recovery_gcのarchiveと直列化しarchive後に実�
         (
             ExecutionTreeLaunch::Workflow,
             NodeKindName::Command,
-            "command: 'must-not-start'",
+            "command: {run: 'must-not-start'}",
         ),
         (
             ExecutionTreeLaunch::Session,
             NodeKindName::Session,
-            "session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}",
+            "session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}",
         ),
     ] {
         // Given
@@ -398,7 +398,7 @@ pub async fn test_起動時recovery_回復が先に起動したsessionへの古�
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
         .persist_started(
-            "  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}",
+            "  main: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
             "/repo",
         )
         .await;
@@ -471,7 +471,7 @@ pub async fn test_起動時recovery_回復が先に起動したsessionへの古�
 }
 
 #[tokio::test]
-pub async fn test_workflow起動_構築時に渡した保存先のfacetをsessionへ渡す() {
+pub async fn test_workflow起動_構築時に渡した保存先のpromptをsessionへ渡す() {
     // Given
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let workflows_dir = fixture._directory.path().join("workflows");
@@ -482,7 +482,7 @@ pub async fn test_workflow起動_構築時に渡した保存先のfacetをsessio
     )
     .unwrap();
     let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(
-        "description: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: instructions/isolated-host.md}}}",
+        "description: test\nnodes:\n  main: {session: {provider: codex, prompts: {user: [instructions/isolated-host.md]}}}",
     )
     .unwrap();
 
@@ -539,7 +539,7 @@ pub async fn test_workflow永続化_本番構成で起動と完了の記録か�
             ),
         );
         let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(
-            "name: persistence\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}",
+            "name: persistence\ndescription: test\nnodes:\n  main: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
         ).unwrap();
 
         // When
@@ -978,7 +978,7 @@ pub async fn test_実行木archive_command停止を待つ間もarchiveの記録�
     let definition_id = started.definition_id.clone();
     root.definition = Some(
         facts::parse_workflow_yaml(
-            "name: command-stop\ndescription: test\nnodes:\n  main: {command: unused}",
+            "name: command-stop\ndescription: test\nnodes:\n  main: {command: {run: unused}}",
         )
         .unwrap()
         .load(&mut || definition_id.clone())
@@ -1567,7 +1567,7 @@ pub async fn test_記録からの操作_完了済み単独sessionは再開後も
 pub async fn test_起動時前進_開始時の本文が欠けた会話だけ起動失敗を記録し他の木を進める() {
     // Given
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
-    let failed = fixture.persist_started("  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n", "/failed").await;
+    let failed = fixture.persist_started("  main: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n", "/failed").await;
     rusqlite::Connection::open(StoreLayout::new(fixture._directory.path()).database_path())
         .unwrap()
         .execute(
@@ -1577,7 +1577,7 @@ pub async fn test_起動時前進_開始時の本文が欠けた会話だけ起�
         .unwrap();
     let healthy = fixture
         .persist_started(
-            "  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n",
+            "  main: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n",
             "/healthy",
         )
         .await;
@@ -1664,7 +1664,7 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
         let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let interrupted = fixture
             .persist_started(
-                "  main: {sequence: {children: [first, nested]}}\n  nested: {sequence: {children: [next]}}\n  first: {session: {provider: codex}}\n  next: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n",
+                "  main: {sequence: {children: [{first: {next: nested}}, {nested: {next: exit}}]}}\n  nested: {sequence: {children: [{next: {next: exit}}]}}\n  first: {session: {provider: codex}}\n  next: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n",
                 "/interrupted",
             )
             .await;
@@ -1704,7 +1704,7 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
         }
         let healthy = fixture
             .persist_started(
-                "  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n",
+                "  main: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n",
                 "/healthy",
             )
             .await;
@@ -1813,13 +1813,13 @@ pub async fn test_起動時session紐付け_reply喪失後は保存済みなら�
         let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let interrupted = fixture
             .persist_started(
-                "  main: {fanout: {children: [one, two]}}\n  one: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n  two: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n",
+                "  main: {fanout: {children: [one, two]}}\n  one: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n  two: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n",
                 "/interrupted",
             )
             .await;
         let healthy = fixture
             .persist_started(
-                "  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n",
+                "  main: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n",
                 "/healthy",
             )
             .await;
@@ -1921,10 +1921,10 @@ pub async fn test_commit排他_別実行木のcommitとcommand起動判定を妨
     // Given
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let first = fixture
-        .persist_started("  main: {command: true}\n", "/repo")
+        .persist_started("  main: {command: {run: 'true'}}\n", "/repo")
         .await;
     let second = fixture
-        .persist_started("  main: {command: true}\n", "/other")
+        .persist_started("  main: {command: {run: 'true'}}\n", "/other")
         .await;
     let lock = fixture.host.progress.test_commit_lock(&first.id).await;
     let guard = lock.lock().await;
@@ -1984,7 +1984,7 @@ pub async fn test_command反映_登録なしの起動と結果を保存し確定
     releashd::test_support::integration::platform::install_capturing_logger();
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
-        .persist_started("  main: {command: true}\n", "/repo")
+        .persist_started("  main: {command: {run: 'true'}}\n", "/repo")
         .await;
     let host = fixture.restarted_host();
     let input = command_input(&snapshot);
@@ -2053,7 +2053,7 @@ pub async fn test_command失敗_登録なしの最新attemptに保存し別attem
     // Given
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
-        .persist_started("  main: {command: true}\n", "/repo")
+        .persist_started("  main: {command: {run: 'true'}}\n", "/repo")
         .await;
     let host = fixture.restarted_host();
     let input = command_input(&snapshot);
@@ -2319,7 +2319,7 @@ pub async fn test_command反映_実行木がない場合は起動と結果と失
     releashd::test_support::integration::platform::install_capturing_logger();
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
-        .persist_started("  main: {command: true}\n", "/repo")
+        .persist_started("  main: {command: {run: 'true'}}\n", "/repo")
         .await;
     let mut input = command_input(&snapshot);
     let missing_id = format!("missing-{}", snapshot.id);
@@ -2365,7 +2365,7 @@ pub async fn test_記録からの承認_外部writerの完了信号で承認待�
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
         .persist_started(
-            "  main:\n    session: {provider: codex}\n    completion: {require: approval}\n",
+            "  main:\n    session: {provider: codex}\n    approval: true\n",
             "/repo",
         )
         .await;
@@ -2425,7 +2425,7 @@ pub async fn test_記録からのretry_外部writerが作った最新attemptを�
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
         .persist_started(
-            "  main:\n    command: true\n    input: [document]\n    env: {DOC: document}\n",
+            "  main:\n    command: {run: 'true', env: {DOC: document}}\n    input: [document]\n",
             fixture._directory.path().to_str().unwrap(),
         )
         .await;
@@ -2502,7 +2502,7 @@ pub async fn test_command結果競合_最新記録で成功を保存し終端な
         releashd::test_support::integration::platform::install_capturing_logger();
         let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let snapshot = fixture
-            .persist_started("  main: {command: true}\n", "/repo")
+            .persist_started("  main: {command: {run: 'true'}}\n", "/repo")
             .await;
         let input = command_input(&snapshot);
         let meta = releashd::test_support::integration::workflow::read_tree_records(
@@ -2615,7 +2615,7 @@ pub async fn test_操作競合_command結果は4回を超えて収束し障害�
         releashd::test_support::integration::platform::install_capturing_logger();
         let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let snapshot = fixture
-            .persist_started("  main: {command: true}\n", "/repo")
+            .persist_started("  main: {command: {run: 'true'}}\n", "/repo")
             .await;
         let input = command_input(&snapshot);
         let meta = releashd::test_support::integration::workflow::read_tree_records(
@@ -2702,7 +2702,7 @@ pub async fn test_command起動失敗競合_最新attemptへ保存し終端や�
             releashd::test_support::integration::platform::install_capturing_logger();
             let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
             let snapshot = fixture
-                .persist_started("  main: {command: true}\n", "/repo")
+                .persist_started("  main: {command: {run: 'true'}}\n", "/repo")
                 .await;
             let input = command_input(&snapshot);
             let commit_lock = fixture.host.progress.test_commit_lock(&snapshot.id).await;
@@ -2827,7 +2827,7 @@ pub async fn test_command起動と失敗_五回競合しても対象の事実を
         releashd::test_support::integration::platform::install_capturing_logger();
         let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let snapshot = fixture
-            .persist_started("  main: {command: true}\n", "/repo")
+            .persist_started("  main: {command: {run: 'true'}}\n", "/repo")
             .await;
         let input = command_input(&snapshot);
         let commit_lock = fixture.host.progress.test_commit_lock(&snapshot.id).await;
@@ -2908,7 +2908,7 @@ pub async fn test_session準備競合_最新記録で紐付けを再評価し準
         // Given
         let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let snapshot = fixture.persist_started(
-            "  main: {fanout: {children: [work, other]}}\n  work: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n  other: {command: 'must-not-start'}",
+            "  main: {fanout: {children: [work, other]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n  other: {command: {run: 'must-not-start'}}",
             "/repo",
         ).await;
         let execution = fixture
@@ -3043,7 +3043,7 @@ pub async fn test_自動再起動競合_五回の競合後も再試行し終端�
         // Given
         let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let snapshot = fixture.persist_started(
-            "  main: {fanout: {children: [work, other]}}\n  work: {command: 'must-not-start'}\n  other: {command: 'must-not-start'}",
+            "  main: {fanout: {children: [work, other]}}\n  work: {command: {run: 'must-not-start'}}\n  other: {command: {run: 'must-not-start'}}",
             "/repo",
         ).await;
         let execution = fixture
@@ -3169,7 +3169,7 @@ pub async fn test_自動再起動_先行nodeのエラーを後続の起動成功
     // Given
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture.persist_started(
-        "  main: {fanout: {children: [work, other]}}\n  work: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n  other: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}",
+        "  main: {fanout: {children: [work, other]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n  other: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
         "/repo",
     ).await;
     let execution = fixture
@@ -3581,7 +3581,7 @@ pub async fn test_command完了監視_起動元の期限後も完了を反映し
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let cwd = fixture._directory.path().to_str().unwrap();
     let snapshot = fixture
-        .persist_started("  main: {command: true}", cwd)
+        .persist_started("  main: {command: {run: 'true'}}", cwd)
         .await;
     let mut input = command_input(&snapshot);
     let mut release = command_gate(fixture._directory.path());
@@ -3683,15 +3683,16 @@ pub(crate) mod command_env_tests {
 description: env runtime
 nodes:
   main:
-    command: 'printf "%s\n" "$DOC" "$META" "$COUNT" "$RELEASH_WORKFLOW_EXECUTION_ID" "$RELEASH_NODE_EXECUTION_ID" "$RELEASH_WORKTREE_PATH" "$HOME" "${RELEASH_SESSION_ID+x}" "$PATH" "$RELEASH_DATA_DIR"; command -v releash'
     input:
       - document
       - metadata
-    env:
-      PATH: document
-      DOC: document
-      META: metadata
-      COUNT: metadata.count
+    command:
+      run: 'printf "%s\n" "$DOC" "$META" "$COUNT" "$RELEASH_WORKFLOW_EXECUTION_ID" "$RELEASH_NODE_EXECUTION_ID" "$RELEASH_WORKTREE_PATH" "$HOME" "${RELEASH_SESSION_ID+x}" "$PATH" "$RELEASH_DATA_DIR"; command -v releash'
+      env:
+        PATH: document
+        DOC: document
+        META: metadata
+        COUNT: metadata.count
 "#,
         )
         .unwrap();
@@ -3722,7 +3723,7 @@ nodes:
                 .unwrap(),
             node_execution_id: NodeExecutionId::new("node-execution-1".into()).unwrap(),
             worktree_path: cwd.path().to_string_lossy().into_owned(),
-            command: command.command.clone(),
+            command: command.run.clone(),
             definition_env,
         };
 
@@ -3898,7 +3899,6 @@ pub(crate) mod workflow_host_tests {
     use releashd::test_support::integration::sessions::AgentSessionTreeLocation;
     use releashd::test_support::integration::sessions::LocalAgentSessionRepository;
     use releashd::test_support::integration::workflow::current_timestamp;
-    use releashd::test_support::integration::workflow::ChildEntry;
     use releashd::test_support::integration::workflow::CommandOutput;
     use releashd::test_support::integration::workflow::ExecutionParentRef;
     use releashd::test_support::integration::workflow::ExecutionTreeLaunch;
@@ -3916,8 +3916,7 @@ pub(crate) mod workflow_host_tests {
     use releashd::test_support::integration::workspace::SqliteWorkspaceTreeRepository;
     use std::sync::Arc;
 
-    use releashd::test_support::integration::workflow::definition_FacetRefs as FacetRefs;
-    use releashd::test_support::integration::workflow::NodeCompletion;
+    use releashd::test_support::integration::workflow::definition_SessionPrompts as SessionPrompts;
     use releashd::test_support::integration::workflow::NodeDefinition;
     use releashd::test_support::integration::workflow::NodeFact;
     use releashd::test_support::integration::workflow::NodeFactMeta;
@@ -3968,12 +3967,15 @@ pub(crate) mod workflow_host_tests {
     #[tokio::test]
     pub async fn test_command完了_承認要求ありなら承認後に完了し省略時は自動完了する() {
         // Given
-        for parent in ["", "  main:\n    sequence: {children: [run]}\n"] {
+        for parent in [
+            "",
+            "  main:\n    sequence: {children: [{run: {next: exit}}]}\n",
+        ] {
             for (completion, exit_code) in [
                 ("", 0),
                 ("", 7),
-                ("    completion: {require: approval}\n", 0),
-                ("    completion: {require: approval}\n", 7),
+                ("    approval: true\n", 0),
+                ("    approval: true\n", 7),
             ] {
                 let require_approval = !completion.is_empty();
                 let directory = tempfile::tempdir().unwrap();
@@ -3993,7 +3995,7 @@ pub(crate) mod workflow_host_tests {
             ));
                 let node_name = if parent.is_empty() { "main" } else { "run" };
                 let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(&format!(
-                    "name: command-completion\ndescription: test\nnodes:\n{parent}  {node_name}:\n    command: 'true'\n{completion}"
+                    "name: command-completion\ndescription: test\nnodes:\n{parent}  {node_name}:\n    command: {{run: 'true'}}\n{completion}"
                 ))
                 .unwrap();
                 let worktree_path = directory.path().to_string_lossy().into_owned();
@@ -4156,7 +4158,7 @@ pub(crate) mod workflow_host_tests {
         for durable in [false, true] {
             let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
             let started = fixture
-                .persist_started("  main: {command: 'true'}\n", "/repo")
+                .persist_started("  main: {command: {run: 'true'}}\n", "/repo")
                 .await;
             let execution_id = &started.id;
             let node = &started.node_executions[0];
@@ -4275,7 +4277,7 @@ pub(crate) mod workflow_host_tests {
             let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
             let started = fixture
                 .persist_started(
-                    "  main:\n    session: {provider: claude}\n    completion: {require: approval}\n",
+                    "  main:\n    session: {provider: claude}\n    approval: true\n",
                     "/repo",
                 )
                 .await;
@@ -4437,11 +4439,12 @@ pub(crate) mod workflow_host_tests {
 description: missing command env
 nodes:
   main:
-    command: 'printf spawned > command-spawned.marker'
     input:
       - document
-    env:
-      DOCUMENT: document
+    command:
+      run: 'printf spawned > command-spawned.marker'
+      env:
+        DOCUMENT: document
 "#,
         )
         .unwrap();
@@ -4528,14 +4531,16 @@ nodes:
     sequence:
       children:
         - run:
+            next: exit
             inputs:
               document: request
   run:
-    command: 'printf spawned > command-spawned.marker'
     input:
       - document
-    env:
-      DOCUMENT: document
+    command:
+      run: 'printf spawned > command-spawned.marker'
+      env:
+        DOCUMENT: document
 "#,
         )
         .unwrap();
@@ -4915,7 +4920,7 @@ nodes:
         }
 
         async fn runtime_effect_fixture(
-            completion: NodeCompletion,
+            completion: bool,
             stop_fails: bool,
         ) -> RuntimeEffectFixture {
             let stop_calls = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -4933,7 +4938,7 @@ nodes:
         }
 
         async fn runtime_effect_fixture_with_sessions(
-            completion: NodeCompletion,
+            completion: bool,
             sessions: Arc<dyn NodeSessionService>,
             stop_calls: Arc<std::sync::Mutex<Vec<(String, String)>>>,
         ) -> RuntimeEffectFixture {
@@ -4964,15 +4969,15 @@ nodes:
                     provider: ProviderKind::Codex,
                     model: None,
                     permission: None,
-                    facets: FacetRefs {
-                        instruction: Some("facets/instructions/policy-confirmation.md".to_string()),
-                        ..FacetRefs::default()
+                    prompts: SessionPrompts {
+                        user: vec!["facets/instructions/policy-confirmation.md".to_string()],
+                        ..SessionPrompts::default()
                     },
                 }),
                 artifact: None,
                 input: Vec::new(),
-                completion,
-                worktree: None,
+                approval: completion,
+                isolated: false,
             }];
             let workflow = WorkflowDefinitionContent {
                 name: "runtime-effect-test".to_string(),
@@ -5054,15 +5059,15 @@ nodes:
                     provider: ProviderKind::Codex,
                     model: None,
                     permission: None,
-                    facets: FacetRefs {
-                        instruction: Some("facets/instructions/policy-confirmation.md".to_string()),
-                        ..FacetRefs::default()
+                    prompts: SessionPrompts {
+                        user: vec!["facets/instructions/policy-confirmation.md".to_string()],
+                        ..SessionPrompts::default()
                     },
                 }),
                 artifact: None,
                 input: Vec::new(),
-                completion: NodeCompletion::default(),
-                worktree: None,
+                approval: false,
+                isolated: false,
             };
             let workflow = WorkflowDefinitionContent {
                 name: "runtime-effect-order-test".to_string(),
@@ -5072,16 +5077,31 @@ nodes:
                     NodeDefinition {
                         name: "main".to_string(),
                         kind: NodeKind::Sequence(SequenceSpec {
-                            entry: None,
                             children: vec![
-                                ChildEntry::reference("agent-one"),
-                                ChildEntry::reference("agent-two"),
+                                releashd::test_support::integration::workflow::SequenceChild {
+                                    name: "agent-one".into(),
+                                    inputs: vec![],
+                                    loop_guard: None,
+                                    next: releashd::test_support::integration::workflow::Next::To(
+                                        releashd::test_support::integration::workflow::Target::Node(
+                                            "agent-two".into(),
+                                        ),
+                                    ),
+                                },
+                                releashd::test_support::integration::workflow::SequenceChild {
+                                    name: "agent-two".into(),
+                                    inputs: vec![],
+                                    loop_guard: None,
+                                    next: releashd::test_support::integration::workflow::Next::To(
+                                        releashd::test_support::integration::workflow::Target::Exit,
+                                    ),
+                                },
                             ],
                         }),
                         artifact: None,
                         input: Vec::new(),
-                        completion: NodeCompletion::default(),
-                        worktree: None,
+                        approval: false,
+                        isolated: false,
                     },
                     session_node("agent-one"),
                     session_node("agent-two"),
@@ -5171,7 +5191,7 @@ nodes:
         #[tokio::test]
         pub async fn test_started実行木登録_store未管理ならsession_storeを返す() {
             // Given
-            let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
+            let fixture = runtime_effect_fixture(false, false).await;
             let unmanaged = fixture.host.progress.test_with_trees(Arc::new(
                 releashd::test_support::integration::workflow::ExecutionTreeFactRepository::new(
                     None,
@@ -5191,7 +5211,7 @@ nodes:
         #[tokio::test]
         pub async fn test_started実行木登録_tree不在ならexecution_not_foundを返す() {
             // Given
-            let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
+            let fixture = runtime_effect_fixture(false, false).await;
             let missing_tree_id = "00000000-0000-4000-8000-000000000099";
 
             // When
@@ -5212,7 +5232,7 @@ nodes:
         #[tokio::test]
         pub async fn test_started実行木登録_inactive_treeならinvalid_stateを返す() {
             // Given
-            let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
+            let fixture = runtime_effect_fixture(false, false).await;
             let session_id = "agent-session-00000000000000000000000000000003";
             LocalAgentSessionRepository::new(fixture.store.clone())
                 .create(
@@ -5259,7 +5279,7 @@ nodes:
         pub async fn test_session実行木のreconciliationは完了済みnodeに喪失を記録せずstopを記録する(
         ) {
             // Given
-            let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
+            let fixture = runtime_effect_fixture(false, false).await;
             let session_id = "agent-session-00000000000000000000000000000004";
             LocalAgentSessionRepository::new(fixture.store.clone())
                 .create(
@@ -5438,7 +5458,7 @@ nodes:
         #[tokio::test]
         pub async fn test_session実行木登録失敗後もreconciliationはプロセス喪失を記録しない() {
             // Given
-            let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
+            let fixture = runtime_effect_fixture(false, false).await;
             let session_id = "agent-session-registration-failed";
             LocalAgentSessionRepository::new(fixture.store.clone())
                 .create(
@@ -5524,17 +5544,15 @@ nodes:
                         provider: ProviderKind::Codex,
                         model: None,
                         permission: None,
-                        facets: FacetRefs {
-                            instruction: Some(
-                                "facets/instructions/policy-confirmation.md".to_string(),
-                            ),
-                            ..FacetRefs::default()
+                        prompts: SessionPrompts {
+                            user: vec!["facets/instructions/policy-confirmation.md".to_string()],
+                            ..SessionPrompts::default()
                         },
                     }),
                     artifact: None,
                     input: Vec::new(),
-                    completion: NodeCompletion::default(),
-                    worktree: None,
+                    approval: false,
+                    isolated: false,
                 }],
                 entry: "main".to_string(),
             };
@@ -5605,7 +5623,7 @@ nodes:
         pub async fn test_provider_stop_完了済み単独sessionと実行中workflowでnode完了信号を区別する(
         ) {
             // Given
-            let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
+            let fixture = runtime_effect_fixture(false, false).await;
             let standalone_id = "agent-session-00000000000000000000000000000005";
             LocalAgentSessionRepository::new(fixture.store.clone())
                 .create(
@@ -5762,17 +5780,15 @@ nodes:
                         provider: ProviderKind::Codex,
                         model: None,
                         permission: None,
-                        facets: FacetRefs {
-                            instruction: Some(
-                                "facets/instructions/policy-confirmation.md".to_string(),
-                            ),
-                            ..FacetRefs::default()
+                        prompts: SessionPrompts {
+                            user: vec!["facets/instructions/policy-confirmation.md".to_string()],
+                            ..SessionPrompts::default()
                         },
                     }),
                     artifact: None,
                     input: Vec::new(),
-                    completion: NodeCompletion::default(),
-                    worktree: None,
+                    approval: false,
+                    isolated: false,
                 }],
                 entry: "main".to_string(),
             };
@@ -5822,7 +5838,7 @@ nodes:
         #[tokio::test]
         pub async fn test_provider_stop_provider_lifecycle_commit失敗後も停止effectを実行する() {
             // Given
-            let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
+            let fixture = runtime_effect_fixture(false, false).await;
             fixture
                 .host
                 .runtime
@@ -5874,7 +5890,7 @@ nodes:
         #[tokio::test]
         pub async fn test_submit_agent_session停止失敗でも成功とsucceededを維持する() {
             // Given
-            let fixture = runtime_effect_fixture(NodeCompletion::default(), true).await;
+            let fixture = runtime_effect_fixture(false, true).await;
             let recorded = fixture
                 .control_plane
                 .record_provider_stop(provider_stop_command(&fixture), &[])
@@ -5982,7 +5998,7 @@ nodes:
         pub async fn test_provider_stop受理_停止effect未完了でもcommitと後続処理が完了する() {
             // Given
             let fixture = runtime_effect_fixture_with_sessions(
-                NodeCompletion::default(),
+                false,
                 Arc::new(NeverResolvingStopWorkflowAgentSessions),
                 Arc::new(std::sync::Mutex::new(Vec::new())),
             )
@@ -6024,7 +6040,7 @@ nodes:
         #[tokio::test]
         pub async fn test_終端済みsessionへの再stop_確定状態と停止回数を変えない() {
             // Given
-            let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
+            let fixture = runtime_effect_fixture(false, false).await;
             let recorded = fixture
                 .control_plane
                 .record_provider_stop(provider_stop_command(&fixture), &[])
@@ -6075,7 +6091,7 @@ nodes:
         #[tokio::test]
         pub async fn test_承認_agent_session停止失敗でも成功とsucceededを維持する() {
             // Given
-            let fixture = runtime_effect_fixture(NodeCompletion::require_approval(), true).await;
+            let fixture = runtime_effect_fixture(true, true).await;
             fixture
                 .host
                 .runtime
@@ -6139,7 +6155,7 @@ nodes:
         #[tokio::test]
         pub async fn test_失敗確定_版の競合では事実とnodeの状態を変更しない() {
             // Given
-            let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
+            let fixture = runtime_effect_fixture(false, false).await;
             let before = releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
                 &fixture.execution_id,
@@ -6188,7 +6204,7 @@ nodes:
         #[tokio::test]
         pub async fn test_failure_settlement_異常の記録はsessionをrunningのまま維持する() {
             // Given
-            let fixture = runtime_effect_fixture(NodeCompletion::default(), true).await;
+            let fixture = runtime_effect_fixture(false, true).await;
             let runtime_error = WorkflowError::AgentSessionRejected("runtime failed".to_string());
 
             // When
@@ -6327,14 +6343,21 @@ nodes:
                     NodeDefinition {
                         name: "main".to_string(),
                         kind: NodeKind::Sequence(SequenceSpec {
-                            entry: None,
-                            children: vec![ChildEntry::reference("impl")],
+                            children: vec![
+                                releashd::test_support::integration::workflow::SequenceChild {
+                                    name: "impl".into(),
+                                    inputs: vec![],
+                                    loop_guard: None,
+                                    next: releashd::test_support::integration::workflow::Next::To(
+                                        releashd::test_support::integration::workflow::Target::Exit,
+                                    ),
+                                },
+                            ],
                         }),
                         artifact: None,
                         input: Vec::new(),
-                        completion:
-                            releashd::test_support::integration::workflow::NodeCompletion::default(),
-                        worktree: None,
+                        approval: false,
+                        isolated: false,
                     },
                     NodeDefinition {
                         name: "impl".to_string(),
@@ -6343,13 +6366,12 @@ nodes:
                             provider: ProviderKind::Codex,
                             model: None,
                             permission: None,
-                            facets: Default::default(),
+                            prompts: Default::default(),
                         }),
                         artifact: None,
                         input: Vec::new(),
-                        completion:
-                            releashd::test_support::integration::workflow::NodeCompletion::default(),
-                        worktree: None,
+                        approval: false,
+                        isolated: false,
                     },
                 ],
                 entry: "main".to_string(),
@@ -6672,7 +6694,7 @@ async fn test_archiveは最初の停止が失敗しても次のsessionを止め�
     use crate::usecase_workflow_execution_progress_test_helpers::Fixture;
     // Given
     let fixture = Fixture::new(0);
-    let id = fixture.start("  main: {fanout: {children: [one, two]}}\n  one: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n  two: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}").await;
+    let id = fixture.start("  main: {fanout: {children: [one, two]}}\n  one: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n  two: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}").await;
     assert_eq!(fixture.sessions.live_sessions.lock().unwrap().len(), 2);
     fixture
         .sessions

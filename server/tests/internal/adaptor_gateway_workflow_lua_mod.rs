@@ -1,7 +1,6 @@
 use releashd::test_support::integration::workflow::load_lua_workflow;
 pub(crate) mod tests {
     use super::*;
-    use releashd::test_support::integration::workflow::NodeCompletion;
     use std::fs;
     use tempfile::TempDir;
     #[test]
@@ -14,11 +13,11 @@ pub(crate) mod tests {
             &path,
             r#"
 local r = require("releash")
-local child = r.command{ command = "echo" }
+local child = r.command{ run = "echo" }
 return r.workflow{
   description = "Review",
   main = r.sequence{ children = {
-    r.child{ node = child }, r.child{ node = child },
+    r.child{ next=r.exit, node = child }, r.child{ next=r.exit, node = child },
   } },
 }
 "#,
@@ -30,7 +29,7 @@ return r.workflow{
         let Err(WorkflowError::Diagnostics(errors)) = result else {
             panic!("{result:?}")
         };
-        assert!(errors.iter().any(|e| e.code == "WFC007"), "{errors:?}");
+        assert!(errors.iter().any(|e| e.code() == "WFN003"), "{errors:?}");
     }
 
     #[test]
@@ -43,7 +42,7 @@ return r.workflow{
             r#"
 local r = require("releash")
 return function()
-  local child = r.command{ command = "echo" }
+  local child = r.command{ run = "echo" }
   local invalid = child.missing
   return child
 end
@@ -71,10 +70,10 @@ return r.workflow{ description = "Review", main = component() }
             r#"
 local r = require("releash")
 return function(command)
-  local leaf = r.command{ command = command }
+  local leaf = r.command{ run = command }
   return r.sequence{
-    completion = { require = r.completion.approval },
-    children = { r.child{ node = leaf } },
+    approval = true,
+    children = { r.child{ next=r.exit, node = leaf } },
   }
 end
 "#,
@@ -88,7 +87,7 @@ local r = require("releash")
 local component = require("component")
 return r.workflow{
   description = "Review",
-  main = r.sequence{ children = {
+  main = r.fanout{ children = {
     r.child{ node = component("one") },
     r.child{ node = component("two") },
   } },
@@ -107,18 +106,11 @@ return r.workflow{
             .map(|node| node.name.as_str())
             .collect::<Vec<_>>();
         names.sort_unstable();
-        let mut expected = ["main", "main#0#0", "main#0", "main#1#0", "main#1"];
+        let mut expected = ["main", "node", "node-2", "node-3", "node-4"];
         expected.sort_unstable();
         assert_eq!(names, expected);
-        assert_eq!(
-            loaded.workflow.node_by_name("main#0").unwrap().completion,
-            NodeCompletion::require_approval()
-        );
-        assert!(loaded
-            .workflow
-            .node_by_name("main#0")
-            .unwrap()
-            .is_sequence());
+        assert_eq!(loaded.workflow.node_by_name("node").unwrap().approval, true);
+        assert!(loaded.workflow.node_by_name("node").unwrap().is_sequence());
     }
 
     #[test]
@@ -127,15 +119,15 @@ return r.workflow{
         let source = r#"
 local r = require("releash")
 local outer = r.input("outer")
-local leaf = r.command{ command = "echo", input = { r.input("value") } }
+local leaf = r.command{ run = "echo", input = { r.input("value") } }
 local inner = r.sequence{
-  children = { r.child{ node = leaf, inputs = { value = outer } } },
+  children = { r.child{ next=r.exit, node = leaf, inputs = { value = outer } } },
 }
 return r.workflow{
   description = "Review",
   main = r.sequence{
     input = { outer },
-    children = { r.child{ node = inner } },
+    children = { r.child{ next=r.exit, node = inner } },
   },
 }
 "#;
@@ -152,8 +144,8 @@ return r.workflow{
             panic!("{result:?}")
         };
         assert!(
-            errors.iter().any(|e| e.code == "WFR007"
-                && e.severity == releashd::test_support::integration::workflow::Severity::Error),
+            errors.iter().any(|e| e.code() == "WFR001"
+                && e.severity() == releashd::test_support::integration::workflow::Severity::Error),
             "{errors:?}"
         );
     }
@@ -164,11 +156,11 @@ return r.workflow{
         let source = r#"
 local r = require("releash")
 local payload = r.input("payload")
-local leaf = r.command{ command = "echo", input = { r.input("value") } }
+local leaf = r.command{ run = "echo", input = { r.input("value") } }
 return r.workflow{
   description = "Review",
   main = r.sequence{
-    children = { r.child{ node = leaf, inputs = { value = payload.message } } },
+    children = { r.child{ next=r.exit, node = leaf, inputs = { value = payload.message } } },
   },
 }
 "#;
@@ -185,8 +177,8 @@ return r.workflow{
             panic!("{result:?}")
         };
         assert!(
-            errors.iter().any(|e| e.code == "WFR007"
-                && e.severity == releashd::test_support::integration::workflow::Severity::Error),
+            errors.iter().any(|e| e.code() == "WFR001"
+                && e.severity() == releashd::test_support::integration::workflow::Severity::Error),
             "{errors:?}"
         );
     }
@@ -201,8 +193,8 @@ local r = require("releash")
 return r.workflow{
   description = "Review",
   main = r.session{
-    provider = r.provider.claude,
-    facets = { instruction = 'live' },
+    provider = 'claude',
+    prompts = { user = {'live'} },
   },
 }
 "#;
@@ -215,7 +207,7 @@ return r.workflow{
         )
         .unwrap();
         fs::write(
-            directory.path().join(".releash/facets.lua"),
+            directory.path().join(".releash/prompts.lua"),
             "return { instruction = {} }",
         )
         .unwrap();
@@ -236,7 +228,7 @@ return r.workflow{
             r#"
 local r = require("releash")
 return function(label)
-  return r.command{ command = "echo " .. label }
+  return r.command{ run = "echo " .. label }
 end
 "#,
         )
@@ -246,7 +238,7 @@ local r = require("releash")
 local component = require("component")
 return r.workflow{
   description = "Review",
-  main = r.sequence{ children = {
+  main = r.fanout{ children = {
     r.child{ node = component("one") },
     r.child{ node = component("two") },
   } },
@@ -286,7 +278,7 @@ pub fn test_lua定義_128キビバイトを超える定義を読み込んで一�
     let source = format!(
         r#"local r = require('releash')
 return r.workflow{{ description = 'large definition', main = r.sequence{{
-  children = {{ r.child{{ node = r.command{{ name = 'check', command = 'true' }} }} }},
+  children = {{ r.child{{ node = r.command{{ name = 'check', run = 'true' }},next=r.exit }} }},
 }} }}
 --{}
 "#,
@@ -325,7 +317,7 @@ return r.workflow{{ description = 'large definition', main = r.sequence{{
 fn test_lua評価_部品を使わない定義は探索先が存在しなくても読める() {
     // Given
     let dir = tempfile::tempdir().unwrap();
-    let source="local r=require('releash'); return r.workflow{description='example',main=r.command{command='true'}}";
+    let source="local r=require('releash'); return r.workflow{description='example',main=r.command{run='true'}}";
     // When
     let loaded = load_lua_workflow("flow.lua", source, &dir.path().join("missing")).unwrap();
     // Then

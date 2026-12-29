@@ -10,7 +10,7 @@
 - `create_detailed_design` Artifactの全Task
 - 現在の実装
 
-`{{ spec }}/requirements.md`、`{{ spec }}/behavior.md`、`{{ spec }}/design.md`を全文読む。`directives`を原文どおり遵守し、実装がdirectivesに違反していないかを検証対象に含める。
+input の `spec` が指すディレクトリの `requirements.md`、`behavior.md`、`design.md` を全文読む。`directives`を原文どおり遵守し、実装がdirectivesに違反していないかを検証対象に含める。
 
 Taskの意味と各項目の扱いは`implement-task` Knowledgeに従う。
 

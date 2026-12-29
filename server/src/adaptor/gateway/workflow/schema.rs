@@ -2,18 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::domain::workflow::{EnvironmentVariableName, EnvironmentVariableNameError};
 use serde::de;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
-use super::fact_codec::{workflow_value_from_json, workflow_value_to_json};
 use crate::domain::provider_lifecycle::ProviderKind;
 use crate::domain::workflow::value_objects::{
-    is_reserved_node_name, ChildEntry, CommandSpec, EnvironmentVariableName, FacetRefs, FanoutSpec,
-    InputParam, InputParameterRef, InputSourceRef, ItemsSource, NodeCompletion, NodeDefinition,
-    NodeKind, NodeNamespace, NodeNamespaceError, Predicate, Rule, SchemaDef, SequenceSpec,
-    SessionLifetime, SessionPermission, SessionSpec, WorkflowDefinitionContent, WorktreeMode,
+    CommandSpec, InputParam, InputParameterRef, NodeDefinition, SchemaDef, SessionLifetime,
+    SessionPermission, SessionPrompts, SessionSpec, ValueRef, WorkflowDefinitionContent,
     MAIN_ENTRY_NODE_NAME,
 };
 
@@ -65,16 +63,6 @@ macro_rules! remote_serde {
     };
 }
 
-macro_rules! remote_serialize {
-    ($target:ty, $shadow:ident) => {
-        impl Serialize for $target {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                $shadow::serialize(self, serializer)
-            }
-        }
-    };
-}
-
 impl Serialize for EnvironmentVariableName {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -89,7 +77,8 @@ impl<'de> Deserialize<'de> for EnvironmentVariableName {
     where
         D: Deserializer<'de>,
     {
-        Self::new(String::deserialize(deserializer)?).map_err(de::Error::custom)
+        Self::new(String::deserialize(deserializer)?)
+            .map_err(|e: EnvironmentVariableNameError| de::Error::custom(e))
     }
 }
 
@@ -291,28 +280,25 @@ fn parse_string_array(value: &Value, field: &str) -> Result<Vec<String>, String>
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "CommandSpec", rename = "CommandSpec", deny_unknown_fields)]
 struct CommandSpecDef {
-    command: String,
+    run: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     env: BTreeMap<EnvironmentVariableName, InputParameterRef>,
 }
 remote_serde!(CommandSpec, CommandSpecDef);
 
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "FacetRefs", rename = "FacetRefs", deny_unknown_fields)]
-struct FacetRefsDef {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    policy: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_one_or_many_strings",
-        serialize_with = "serialize_one_or_many_strings",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    knowledge: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    instruction: Option<String>,
+#[serde(
+    remote = "SessionPrompts",
+    rename = "SessionPrompts",
+    deny_unknown_fields
+)]
+struct SessionPromptsDef {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    system: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    user: Vec<String>,
 }
-remote_serde!(FacetRefs, FacetRefsDef);
+remote_serde!(SessionPrompts, SessionPromptsDef);
 
 impl Serialize for SessionPermission {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -354,8 +340,8 @@ struct SessionSpecDef {
         serialize_with = "serialize_session_lifetime"
     )]
     lifetime: SessionLifetime,
-    #[serde(default, skip_serializing_if = "FacetRefs::is_empty")]
-    facets: FacetRefs,
+    #[serde(default, skip_serializing_if = "SessionPrompts::is_empty")]
+    prompts: SessionPrompts,
 }
 remote_serde!(SessionSpec, SessionSpecDef);
 
@@ -382,15 +368,84 @@ where
     serializer.serialize_str(lifetime.as_str())
 }
 
+const CLAUDE: &str = "claude";
+const CODEX: &str = "codex";
+pub(super) const PROVIDERS: [&str; 2] = [CLAUDE, CODEX];
+
+pub(super) fn provider_kind(value: &str) -> Option<ProviderKind> {
+    match value {
+        CLAUDE => Some(ProviderKind::Claude),
+        CODEX => Some(ProviderKind::Codex),
+        _ => None,
+    }
+}
+
+pub(super) fn max_iterations(value: &Value) -> Option<std::num::NonZeroU32> {
+    std::num::NonZeroU32::deserialize(value).ok()
+}
+
+struct BlockFields {
+    required: &'static [&'static str],
+    optional: &'static [&'static str],
+}
+
+fn block_fields(kind: &str) -> Option<BlockFields> {
+    let (required, optional): (&'static [&'static str], &'static [&'static str]) = match kind {
+        "session" => (
+            &["provider"],
+            &["model", "permission", "lifetime", "prompts"],
+        ),
+        "prompts" => (&[], &["system", "user"]),
+        "check" => (&["check", "pass", "fail"], &[]),
+        "match" => (&["match", "cases", "default"], &[]),
+        "command" => (&["run"], &["env"]),
+        "loop_guard" => (&["max_iterations", "on_exhausted"], &[]),
+        _ => return None,
+    };
+    Some(BlockFields { required, optional })
+}
+
+fn is_check_branch<'a>(mut fields: impl Iterator<Item = &'a str>) -> bool {
+    fields.any(|key| key == "check")
+}
+
+pub(super) fn block_field_error<'a>(
+    kind: &str,
+    fields: impl Iterator<Item = &'a str> + Clone,
+) -> Option<(crate::domain::workflow::DefinitionErrorKind, String)> {
+    use crate::domain::workflow::DefinitionErrorKind;
+    let kind = match kind {
+        "next" if is_check_branch(fields.clone()) => "check",
+        "next" => "match",
+        _ => kind,
+    };
+    let BlockFields { required, optional } = block_fields(kind)?;
+    if let Some(key) = fields
+        .clone()
+        .find(|key| !required.contains(key) && !optional.contains(key))
+    {
+        return Some((
+            DefinitionErrorKind::UnknownField,
+            format!("unknown field '{key}'"),
+        ));
+    }
+    required
+        .iter()
+        .find(|&&key| !fields.clone().any(|field| field == key))
+        .map(|key| {
+            (
+                DefinitionErrorKind::MissingField,
+                format!("missing required field '{key}'"),
+            )
+        })
+}
+
 fn deserialize_provider_kind<'de, D>(deserializer: D) -> Result<ProviderKind, D::Error>
 where
     D: Deserializer<'de>,
 {
-    match String::deserialize(deserializer)?.as_str() {
-        "claude" => Ok(ProviderKind::Claude),
-        "codex" => Ok(ProviderKind::Codex),
-        value => Err(de::Error::unknown_variant(value, &["claude", "codex"])),
-    }
+    let value = String::deserialize(deserializer)?;
+    provider_kind(&value).ok_or_else(|| de::Error::unknown_variant(&value, &PROVIDERS))
 }
 
 fn serialize_provider_kind<S>(provider: &ProviderKind, serializer: S) -> Result<S::Ok, S::Error>
@@ -403,73 +458,7 @@ where
     })
 }
 
-/// fanout 合成子。children は sequence と同形式の children エントリのリスト。
-#[derive(Serialize)]
-#[serde(remote = "FanoutSpec", rename = "FanoutSpec")]
-struct FanoutSpecDef {
-    children: Vec<ChildEntry>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    items: Option<ItemsSource>,
-}
-remote_serialize!(FanoutSpec, FanoutSpecDef);
-
-/// sequence 合成子。children エントリの並びが隣接辺（rules 省略時の既定辺）を定める。
-#[derive(Serialize)]
-#[serde(remote = "SequenceSpec", rename = "SequenceSpec")]
-struct SequenceSpecDef {
-    /// 開始 node（children のエントリ名）。省略時はリスト先頭。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    entry: Option<String>,
-    children: Vec<ChildEntry>,
-}
-remote_serialize!(SequenceSpec, SequenceSpecDef);
-
-impl Serialize for ChildEntry {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        if !self.has_treatment() {
-            return serializer.serialize_str(&self.name);
-        }
-        struct Treatment<'a>(&'a ChildEntry);
-        impl Serialize for Treatment<'_> {
-            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-            where
-                S: Serializer,
-            {
-                let mut map = serializer.serialize_map(None)?;
-                if !self.0.inputs.is_empty() {
-                    map.serialize_entry("inputs", &InputsMap(&self.0.inputs))?;
-                }
-                if let Some(rules) = &self.0.rules {
-                    map.serialize_entry("rules", rules)?;
-                }
-                map.end()
-            }
-        }
-        let mut map = serializer.serialize_map(Some(1))?;
-        map.serialize_entry(&self.name, &Treatment(self))?;
-        map.end()
-    }
-}
-
-struct InputsMap<'a>(&'a [(String, InputSourceRef)]);
-
-impl Serialize for InputsMap<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut map = serializer.serialize_map(Some(self.0.len()))?;
-        for (parameter, source) in self.0 {
-            map.serialize_entry(parameter, source)?;
-        }
-        map.end()
-    }
-}
-
-impl Serialize for InputSourceRef {
+impl Serialize for ValueRef {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
@@ -478,80 +467,12 @@ impl Serialize for InputSourceRef {
     }
 }
 
-impl<'de> Deserialize<'de> for InputSourceRef {
+impl<'de> Deserialize<'de> for ValueRef {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
         Self::parse(String::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RawOneOrManyStrings {
-    One(String),
-    Many(Vec<String>),
-}
-
-fn deserialize_one_or_many_strings<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    match RawOneOrManyStrings::deserialize(deserializer)? {
-        RawOneOrManyStrings::One(value) => Ok(vec![value]),
-        RawOneOrManyStrings::Many(values) => Ok(values),
-    }
-}
-
-fn serialize_one_or_many_strings<S>(values: &[String], serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    match values {
-        [value] => serializer.serialize_str(value),
-        values => values.serialize(serializer),
-    }
-}
-
-impl<'de> Deserialize<'de> for ItemsSource {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum RawItemsSource {
-            Literal(Vec<Value>),
-            ArtifactField(String),
-        }
-
-        match RawItemsSource::deserialize(deserializer)? {
-            RawItemsSource::Literal(items) => Ok(Self::Literal(
-                items.into_iter().map(workflow_value_from_json).collect(),
-            )),
-            RawItemsSource::ArtifactField(value) => {
-                Self::artifact_field(&value).map_err(de::Error::custom)
-            }
-        }
-    }
-}
-
-impl Serialize for ItemsSource {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match self {
-            Self::Literal(items) => items
-                .iter()
-                .map(workflow_value_to_json)
-                .collect::<Vec<_>>()
-                .serialize(serializer),
-            Self::ArtifactField { node, field_path } => {
-                serializer.serialize_str(&format!("{node}.{}", field_path.as_string()))
-            }
-        }
     }
 }
 
@@ -604,474 +525,300 @@ impl Serialize for InputParam {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(
-    remote = "WorktreeMode",
-    rename = "WorktreeMode",
-    rename_all = "snake_case"
-)]
-enum WorktreeModeDef {
-    Shared,
-    Isolated,
-}
-remote_serde!(WorktreeMode, WorktreeModeDef);
+use crate::domain::workflow::{
+    FanoutChild, FanoutSpec, LoopGuard, Next, NodeKind, SequenceChild, SequenceSpec, Target,
+};
 
-/// nodes マップの値（node 名は親マップのキー）。配線（inputs / rules）は持たない。
-#[derive(Debug, Clone, Default, Deserialize)]
+fn ordered<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Vec<(String, T)>, D::Error> {
+    struct Entries<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Entries<T> {
+        type Value = Vec<(String, T)>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a mapping")
+        }
+        fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut entries = Vec::new();
+            let mut names = BTreeSet::new();
+            while let Some((name, value)) = map.next_entry::<String, T>()? {
+                if !names.insert(name.clone()) {
+                    return Err(de::Error::custom(format!("duplicate name '{name}'")));
+                }
+                entries.push((name, value));
+            }
+            Ok(entries)
+        }
+    }
+    d.deserialize_map(Entries(std::marker::PhantomData))
+}
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawNodeBody {
-    #[serde(default)]
-    command: Option<String>,
-    #[serde(default)]
-    env: Option<BTreeMap<EnvironmentVariableName, InputParameterRef>>,
-    #[serde(default)]
+struct RawNode {
+    command: Option<CommandSpec>,
     session: Option<SessionSpec>,
-    #[serde(default)]
-    fanout: Option<RawFanoutSpec>,
-    #[serde(default)]
-    sequence: Option<RawSequenceSpec>,
-    #[serde(default)]
+    sequence: Option<Composite>,
+    fanout: Option<Composite>,
     artifact: Option<String>,
     #[serde(default)]
     input: Vec<InputParam>,
     #[serde(default)]
-    completion: NodeCompletion,
-    #[serde(default, deserialize_with = "deserialize_worktree_mode")]
-    worktree: Option<WorktreeMode>,
-}
-
-fn deserialize_worktree_mode<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<WorktreeMode>, D::Error> {
-    WorktreeMode::deserialize(deserializer).map(Some)
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawFanoutSpec {
-    children: Vec<RawChildElement>,
+    approval: bool,
     #[serde(default)]
-    items: Option<ItemsSource>,
+    isolated: bool,
 }
-
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawSequenceSpec {
-    #[serde(default)]
-    entry: Option<String>,
-    children: Vec<RawChildElement>,
+struct Composite {
+    children: Vec<Child>,
 }
-
-/// children リスト要素の4形式（①文字列参照 / ②名前+扱い / ③インライン宣言 / ④無名）。
-#[derive(Debug, Clone)]
-enum RawChildElement {
-    Reference(String),
-    Entry {
-        name: Option<String>,
-        body: Box<RawChildBody>,
-    },
-}
-
-/// children エントリの本体。node 系フィールド（カタログへ分配）と
-/// 扱い系フィールド（inputs / rules。エントリに残る）を併せて受ける。
-#[derive(Debug, Clone, Default)]
-struct RawChildBody {
-    node: RawNodeBody,
-    inputs: Option<Vec<(String, InputSourceRef)>>,
-    rules: Option<Vec<Rule>>,
-    // input / completion は RawNodeBody 側の既定値と区別できないため、
-    // 重複キー検出は観測フラグで行う（serde_json 直接経路では上流に
-    // 重複キー拒否が無く、この関数が唯一の防御になる）。
-    input_seen: bool,
-    completion_seen: bool,
-}
-
-impl RawChildBody {
-    fn has_kind(&self) -> bool {
-        self.node.command.is_some()
-            || self.node.session.is_some()
-            || self.node.fanout.is_some()
-            || self.node.sequence.is_some()
-    }
-
-    fn has_node_fields(&self) -> bool {
-        self.node.env.is_some()
-            || self.node.artifact.is_some()
-            || !self.node.input.is_empty()
-            || self.node.completion != NodeCompletion::default()
-            || self.node.worktree.is_some()
-    }
-}
-
-fn apply_child_body_field<'de, A>(
-    body: &mut RawChildBody,
-    key: &str,
-    map: &mut A,
-) -> Result<(), A::Error>
-where
-    A: de::MapAccess<'de>,
-{
-    fn set_once<'de, A, T>(map: &mut A, slot: &mut Option<T>, key: &str) -> Result<(), A::Error>
-    where
-        A: de::MapAccess<'de>,
-        T: Deserialize<'de>,
-    {
-        if slot.is_some() {
-            return Err(de::Error::custom(format!("duplicate field `{key}`")));
-        }
-        *slot = Some(map.next_value()?);
-        Ok(())
-    }
-
-    match key {
-        "command" => set_once(map, &mut body.node.command, key),
-        "env" => set_once(map, &mut body.node.env, key),
-        "session" => set_once(map, &mut body.node.session, key),
-        "fanout" => set_once(map, &mut body.node.fanout, key),
-        "sequence" => set_once(map, &mut body.node.sequence, key),
-        "artifact" => set_once(map, &mut body.node.artifact, key),
-        "worktree" => set_once(map, &mut body.node.worktree, key),
-        "input" => {
-            if body.input_seen {
-                return Err(de::Error::custom("duplicate field `input`"));
+impl<'de> Deserialize<'de> for Child {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ChildVisitor;
+        impl<'de> de::Visitor<'de> for ChildVisitor {
+            type Value = Child;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a child name or a single named child")
             }
-            body.input_seen = true;
-            body.node.input = map.next_value()?;
-            Ok(())
-        }
-        "completion" => {
-            if body.completion_seen {
-                return Err(de::Error::custom("duplicate field `completion`"));
+            fn visit_str<E: de::Error>(self, name: &str) -> Result<Child, E> {
+                Ok(Child::Name(name.into()))
             }
-            body.completion_seen = true;
-            body.node.completion = map.next_value()?;
-            Ok(())
-        }
-        "inputs" => {
-            if body.inputs.is_some() {
-                return Err(de::Error::custom("duplicate field `inputs`"));
-            }
-            body.inputs = Some(map.next_value_seed(InputsMapSeed)?);
-            Ok(())
-        }
-        "rules" => set_once(map, &mut body.rules, key),
-        unknown => Err(de::Error::custom(format!(
-            "unknown field `{unknown}` in children entry"
-        ))),
-    }
-}
-
-struct InputsMapSeed;
-
-impl<'de> de::DeserializeSeed<'de> for InputsMapSeed {
-    type Value = Vec<(String, InputSourceRef)>;
-
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct InputsVisitor;
-
-        impl<'de> de::Visitor<'de> for InputsVisitor {
-            type Value = Vec<(String, InputSourceRef)>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a mapping of parameter name to input source")
-            }
-
-            fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
-            where
-                A: de::MapAccess<'de>,
-            {
-                let mut entries: Vec<(String, InputSourceRef)> = Vec::new();
-                while let Some(parameter) = access.next_key::<String>()? {
-                    let source = access.next_value::<InputSourceRef>()?;
-                    if entries.iter().any(|(existing, _)| *existing == parameter) {
-                        return Err(de::Error::custom(format!(
-                            "inputs parameter '{parameter}' is duplicated"
-                        )));
-                    }
-                    entries.push((parameter, source));
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Child, A::Error> {
+                let (name, fields) = map
+                    .next_entry()?
+                    .ok_or_else(|| de::Error::custom("expected one child"))?;
+                if map.next_key::<String>()?.is_some() {
+                    return Err(de::Error::custom("expected one child"));
                 }
-                Ok(entries)
+                Ok(Child::Named(name, fields))
             }
         }
-
-        deserializer.deserialize_map(InputsVisitor)
+        deserializer.deserialize_any(ChildVisitor)
     }
 }
-
-impl<'de> Deserialize<'de> for RawChildBody {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct BodyVisitor;
-
-        impl<'de> de::Visitor<'de> for BodyVisitor {
-            type Value = RawChildBody;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a children entry body mapping")
-            }
-
-            fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
-            where
-                A: de::MapAccess<'de>,
-            {
-                let mut body = RawChildBody::default();
-                while let Some(key) = access.next_key::<String>()? {
-                    apply_child_body_field(&mut body, &key, &mut access)?;
-                }
-                Ok(body)
+enum Child {
+    Name(String),
+    Named(String, Fields),
+}
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Fields {
+    #[serde(default, deserialize_with = "ordered")]
+    inputs: Vec<(String, ValueRef)>,
+    next: Option<Value>,
+    each: Option<Value>,
+    loop_guard: Option<Value>,
+}
+pub(super) fn check_child_fields<'a>(
+    kind: &str,
+    fields: impl Iterator<Item = &'a str>,
+) -> Result<(), (crate::domain::workflow::DiagnosticKind, String)> {
+    use crate::domain::workflow::{DefinitionErrorKind, DiagnosticKind};
+    let mut has_next = false;
+    for key in fields {
+        match key {
+            "inputs" => (),
+            "next" if kind == "sequence" => has_next = true,
+            "loop_guard" if kind == "sequence" => (),
+            "each" if kind == "fanout" => (),
+            _ => {
+                return Err((
+                    DiagnosticKind::Definition(DefinitionErrorKind::UnknownField),
+                    format!("unknown field '{key}'"),
+                ))
             }
         }
-
-        deserializer.deserialize_map(BodyVisitor)
     }
+    if kind == "sequence" && !has_next {
+        return Err((
+            DefinitionErrorKind::MissingField.into(),
+            "missing required field 'next'".into(),
+        ));
+    }
+    Ok(())
 }
 
-impl<'de> Deserialize<'de> for RawChildElement {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
+impl Child {
+    fn parts(self, kind: &str) -> Result<(String, Fields), String> {
+        let (name, fields) = match self {
+            Self::Name(n) => (n, Fields::default()),
+            Self::Named(n, fields) => (n, fields),
+        };
+        check_child_fields(
+            kind,
+            [
+                ("next", fields.next.is_some()),
+                ("loop_guard", fields.loop_guard.is_some()),
+                ("each", fields.each.is_some()),
+            ]
+            .into_iter()
+            .filter_map(|(name, provided)| provided.then_some(name)),
+        )
+        .map_err(|(_, message)| message)?;
+        Ok((name, fields))
+    }
+}
+fn decode<T: de::DeserializeOwned>(value: Value) -> Result<T, String> {
+    serde_json::from_value(value).map_err(|e| e.to_string())
+}
+fn target(value: String) -> Target {
+    if value == "exit" {
+        Target::Exit
+    } else {
+        Target::Node(value)
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Guard {
+    max_iterations: std::num::NonZeroU32,
+    on_exhausted: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Check {
+    check: ValueRef,
+    pass: String,
+    fail: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Match {
+    r#match: ValueRef,
+    cases: BTreeMap<String, String>,
+    default: String,
+}
+fn parse_next(value: Value) -> Result<Next, String> {
+    if let Value::String(s) = value {
+        return Ok(Next::To(target(s)));
+    }
+    if value
+        .as_object()
+        .is_some_and(|fields| is_check_branch(fields.keys().map(String::as_str)))
     {
-        struct ElementVisitor;
-
-        impl<'de> de::Visitor<'de> for ElementVisitor {
-            type Value = RawChildElement;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a node name or a children entry mapping")
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(RawChildElement::Reference(value.to_string()))
-            }
-
-            fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
-            where
-                A: de::MapAccess<'de>,
-            {
-                let Some(first_key) = access.next_key::<String>()? else {
-                    return Err(de::Error::custom("children entry must not be empty"));
-                };
-                if is_reserved_node_name(&first_key) {
-                    // ④ 無名エントリ: 予約語キー始まりのマップ全体が本体。
-                    let mut body = RawChildBody::default();
-                    apply_child_body_field(&mut body, &first_key, &mut access)?;
-                    while let Some(key) = access.next_key::<String>()? {
-                        apply_child_body_field(&mut body, &key, &mut access)?;
-                    }
-                    Ok(RawChildElement::Entry {
-                        name: None,
-                        body: Box::new(body),
+        let c: Check = decode(value)?;
+        Ok(Next::Check {
+            check: c.check,
+            pass: target(c.pass),
+            fail: target(c.fail),
+        })
+    } else {
+        let m: Match = decode(value)?;
+        Ok(Next::Match {
+            on: m.r#match,
+            cases: m.cases.into_iter().map(|(k, v)| (k, target(v))).collect(),
+            default: target(m.default),
+        })
+    }
+}
+impl RawNode {
+    fn into_node(self, name: String) -> Result<NodeDefinition, String> {
+        let kind = match (self.command, self.session, self.sequence, self.fanout) {
+            (Some(c), None, None, None) => NodeKind::Command(c),
+            (None, Some(s), None, None) => NodeKind::Session(s),
+            (None, None, Some(s), None) => NodeKind::Sequence(SequenceSpec {
+                children: s
+                    .children
+                    .into_iter()
+                    .map(|c| {
+                        let (name, f) = c.parts("sequence")?;
+                        let next = parse_next(f.next.unwrap_or_default())?;
+                        let loop_guard =
+                            f.loop_guard
+                                .map(decode::<Guard>)
+                                .transpose()?
+                                .map(|g| LoopGuard {
+                                    max_iterations: g.max_iterations,
+                                    on_exhausted: target(g.on_exhausted),
+                                });
+                        Ok(SequenceChild {
+                            name,
+                            inputs: f.inputs,
+                            next,
+                            loop_guard,
+                        })
                     })
-                } else {
-                    // ②③ 名前付きエントリ: 単一の名前キーの値が本体。
-                    let body = access.next_value::<RawChildBody>()?;
-                    if access.next_key::<de::IgnoredAny>()?.is_some() {
-                        return Err(de::Error::custom(format!(
-                            "children entry '{first_key}' must be the only key in its mapping"
-                        )));
-                    }
-                    Ok(RawChildElement::Entry {
-                        name: Some(first_key),
-                        body: Box::new(body),
+                    .collect::<Result<_, String>>()?,
+            }),
+            (None, None, None, Some(s)) => NodeKind::Fanout(FanoutSpec {
+                children: s
+                    .children
+                    .into_iter()
+                    .map(|c| {
+                        let (name, f) = c.parts("fanout")?;
+                        Ok(FanoutChild {
+                            inputs: f.inputs,
+                            each: f.each.map(decode).transpose()?,
+                            ..FanoutChild::reference(name)
+                        })
                     })
-                }
-            }
-        }
-
-        deserializer.deserialize_any(ElementVisitor)
-    }
-}
-
-/// 正規化の作業状態。単一名前空間の登録簿と、カタログへ追記するインライン宣言。
-struct CatalogNormalizer {
-    namespace: NodeNamespace,
-    inline_nodes: Vec<NodeDefinition>,
-}
-
-impl CatalogNormalizer {
-    fn register<E>(&mut self, name: &str) -> Result<(), E>
-    where
-        E: de::Error,
-    {
-        self.namespace
-            .register_explicit(name)
-            .map(|_| ())
-            .map_err(|error: NodeNamespaceError| E::custom(error))
-    }
-
-    fn normalize_children<E>(
-        &mut self,
-        owner: &str,
-        elements: Vec<RawChildElement>,
-    ) -> Result<Vec<ChildEntry>, E>
-    where
-        E: de::Error,
-    {
-        let mut children = Vec::with_capacity(elements.len());
-        for (index, element) in elements.into_iter().enumerate() {
-            match element {
-                RawChildElement::Reference(name) => children.push(ChildEntry::reference(name)),
-                RawChildElement::Entry { name, body } => {
-                    let has_kind = body.has_kind();
-                    let RawChildBody {
-                        node,
-                        inputs,
-                        rules,
-                        ..
-                    } = *body;
-                    let entry_name = match (&name, has_kind) {
-                        // ② 参照 + 扱い: node 系フィールドは書けない。
-                        (Some(reference_name), false) => {
-                            let placeholder = RawChildBody {
-                                node: node.clone(),
-                                ..RawChildBody::default()
-                            };
-                            if placeholder.has_node_fields() {
-                                return Err(E::custom(format!(
-                                    "children entry '{reference_name}' without a kind block can only declare inputs and rules"
-                                )));
-                            }
-                            reference_name.clone()
-                        }
-                        // ③ インライン宣言: 単一名前空間へ登録し参照へ正規化。
-                        (Some(inline_name), true) => {
-                            self.register(inline_name)?;
-                            let node_definition =
-                                self.raw_body_to_node(inline_name.clone(), node)?;
-                            self.inline_nodes.push(node_definition);
-                            inline_name.clone()
-                        }
-                        // ④ 無名エントリ: 合成内部名を生成して登録。
-                        (None, true) => {
-                            let synthesized = self
-                                .namespace
-                                .register_synthesized(owner, index)
-                                .map_err(E::custom)?;
-                            let node_definition =
-                                self.raw_body_to_node(synthesized.clone(), node)?;
-                            self.inline_nodes.push(node_definition);
-                            synthesized
-                        }
-                        (None, false) => {
-                            return Err(E::custom(format!(
-                                "children entry of '{owner}' must contain a kind block or reference a catalog node by name"
-                            )));
-                        }
-                    };
-                    children.push(ChildEntry {
-                        name: entry_name,
-                        inputs: inputs.unwrap_or_default(),
-                        rules,
-                    });
-                }
-            }
-        }
-        Ok(children)
-    }
-
-    fn raw_body_to_node<E>(&mut self, name: String, body: RawNodeBody) -> Result<NodeDefinition, E>
-    where
-        E: de::Error,
-    {
-        let kind_count = body.command.is_some() as usize
-            + body.session.is_some() as usize
-            + body.fanout.is_some() as usize
-            + body.sequence.is_some() as usize;
-        if kind_count != 1 {
-            return Err(E::custom(format!(
-                "node '{name}' must contain exactly one kind block: command, session, fanout, or sequence"
-            )));
-        }
-        let kind = if let Some(command) = body.command {
-            NodeKind::Command(CommandSpec {
-                command,
-                env: body.env.unwrap_or_default(),
-            })
-        } else if let Some(session) = body.session {
-            if body.env.is_some() {
-                return Err(E::custom("env can only be declared by command nodes"));
-            }
-            NodeKind::Session(session)
-        } else if let Some(fanout) = body.fanout {
-            if body.env.is_some() {
-                return Err(E::custom("env can only be declared by command nodes"));
-            }
-            NodeKind::Fanout(FanoutSpec {
-                children: self.normalize_children(&name, fanout.children)?,
-                items: fanout.items,
-            })
-        } else if let Some(sequence) = body.sequence {
-            if body.env.is_some() {
-                return Err(E::custom("env can only be declared by command nodes"));
-            }
-            NodeKind::Sequence(SequenceSpec {
-                entry: sequence.entry,
-                children: self.normalize_children(&name, sequence.children)?,
-            })
-        } else {
-            unreachable!("kind_count checked above")
+                    .collect::<Result<_, String>>()?,
+            }),
+            _ => return Err("expected exactly one kind block".into()),
         };
         Ok(NodeDefinition {
             name,
             kind,
-            artifact: body.artifact,
-            input: body.input,
-            completion: body.completion,
-            worktree: body.worktree,
+            artifact: self.artifact,
+            input: self.input,
+            approval: self.approval,
+            isolated: self.isolated,
         })
     }
 }
-
+struct Inputs<'a>(&'a [(String, ValueRef)]);
+impl Serialize for Inputs<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(name, value)| (name, value)))
+    }
+}
+#[derive(Serialize)]
+struct ChildFields<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inputs: Option<Inputs<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    each: Option<&'a ValueRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    loop_guard: Option<Value>,
+}
+#[derive(Serialize)]
+struct Children<'a> {
+    children: Vec<BTreeMap<&'a str, ChildFields<'a>>>,
+}
+fn child_fields(inputs: &[(String, ValueRef)]) -> ChildFields<'_> {
+    ChildFields {
+        inputs: (!inputs.is_empty()).then_some(Inputs(inputs)),
+        each: None,
+        next: None,
+        loop_guard: None,
+    }
+}
+fn target_value(t: &Target) -> &str {
+    t.node().unwrap_or("exit")
+}
+fn next_value(n: &Next) -> Value {
+    use serde_json::json;
+    match n {
+        Next::To(t) => json!(target_value(t)),
+        Next::Check { check, pass, fail } => {
+            json!({"check":check,"pass":target_value(pass),"fail":target_value(fail)})
+        }
+        Next::Match { on, cases, default } => {
+            json!({"match":on,"cases":cases.iter().map(|(k,v)|(k,target_value(v))).collect::<BTreeMap<_,_>>(),"default":target_value(default)})
+        }
+    }
+}
 fn deserialize_node_catalog<'de, D>(deserializer: D) -> Result<Vec<NodeDefinition>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    struct CatalogVisitor;
-
-    impl<'de> de::Visitor<'de> for CatalogVisitor {
-        type Value = Vec<NodeDefinition>;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("a mapping of node name to node definition")
-        }
-
-        fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
-        where
-            A: de::MapAccess<'de>,
-        {
-            let mut raw_nodes: Vec<(String, RawNodeBody)> = Vec::new();
-            let mut namespace = NodeNamespace::default();
-            while let Some((name, body)) = access.next_entry::<String, RawNodeBody>()? {
-                namespace
-                    .register(name.clone())
-                    .map_err(de::Error::custom)?;
-                raw_nodes.push((name, body));
-            }
-
-            // 正規化: カタログ + 参照へ。インライン宣言・無名エントリは
-            // 単一名前空間へ登録され、宣言順にカタログ末尾へ並ぶ。
-            let mut normalizer = CatalogNormalizer {
-                namespace,
-                inline_nodes: Vec::new(),
-            };
-            let mut nodes = Vec::with_capacity(raw_nodes.len());
-            for (name, body) in raw_nodes {
-                nodes.push(normalizer.raw_body_to_node(name, body)?);
-            }
-            nodes.extend(normalizer.inline_nodes);
-            Ok(nodes)
-        }
-    }
-
-    deserializer.deserialize_map(CatalogVisitor)
+    let entries: Vec<(String, RawNode)> = ordered(deserializer)?;
+    entries
+        .into_iter()
+        .map(|(name, raw)| raw.into_node(name).map_err(de::Error::custom))
+        .collect()
 }
 
 fn serialize_node_catalog<S>(nodes: &[NodeDefinition], serializer: S) -> Result<S::Ok, S::Error>
@@ -1090,159 +837,44 @@ impl Serialize for NodeDefinition {
     where
         S: Serializer,
     {
+        use serde_json::json;
         let mut map = serializer.serialize_map(None)?;
         match &self.kind {
-            NodeKind::Command(spec) => {
-                map.serialize_entry("command", &spec.command)?;
-                if !spec.env.is_empty() {
-                    map.serialize_entry("env", &spec.env)?;
-                }
+            NodeKind::Command(c) => map.serialize_entry("command", c)?,
+            NodeKind::Session(c) => map.serialize_entry("session", c)?,
+            NodeKind::Fanout(spec) => {
+                let children = spec
+                    .children
+                    .iter()
+                    .map(|c| {
+                        let fields = ChildFields {
+                            each: c.each.as_ref(),
+                            ..child_fields(&c.inputs)
+                        };
+                        BTreeMap::from([(c.name.as_str(), fields)])
+                    })
+                    .collect();
+                map.serialize_entry("fanout", &Children { children })?
             }
-            NodeKind::Session(spec) => map.serialize_entry("session", spec)?,
-            NodeKind::Fanout(spec) => map.serialize_entry("fanout", spec)?,
-            NodeKind::Sequence(spec) => map.serialize_entry("sequence", spec)?,
+            NodeKind::Sequence(spec) => {
+                let children=spec.children.iter().map(|c|{
+let fields=ChildFields{next:Some(next_value(&c.next)),loop_guard:c.loop_guard.as_ref().map(|g|json!({"max_iterations":g.max_iterations,"on_exhausted":target_value(&g.on_exhausted)})),..child_fields(&c.inputs)};
+BTreeMap::from([(c.name.as_str(),fields)])
+}).collect();
+                map.serialize_entry("sequence", &Children { children })?
+            }
+        }
+        if self.approval {
+            map.serialize_entry("approval", &true)?
+        }
+        if self.isolated {
+            map.serialize_entry("isolated", &true)?
         }
         if !self.input.is_empty() {
-            map.serialize_entry("input", &self.input)?;
+            map.serialize_entry("input", &self.input)?
         }
-        serialize_option(&mut map, "artifact", &self.artifact)?;
-        if !self.completion.is_empty() {
-            map.serialize_entry("completion", &self.completion)?;
-        }
-        serialize_option(&mut map, "worktree", &self.worktree)?;
-        map.end()
-    }
-}
-
-fn serialize_option<M, T>(map: &mut M, key: &'static str, value: &Option<T>) -> Result<(), M::Error>
-where
-    M: SerializeMap,
-    T: Serialize,
-{
-    if let Some(value) = value {
-        map.serialize_entry(key, value)?;
-    }
-    Ok(())
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct WhenRule {
-    on: Predicate<String>,
-    then: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct SwitchRule {
-    on: String,
-    cases: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct LoopGuardRule {
-    max_iterations: u32,
-    on_exhausted: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawRule {
-    #[serde(default)]
-    when: Option<WhenRule>,
-    #[serde(default)]
-    switch: Option<SwitchRule>,
-    #[serde(default)]
-    loop_guard: Option<LoopGuardRule>,
-    #[serde(default)]
-    next: Option<String>,
-}
-
-impl<'de> Deserialize<'de> for Rule {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = RawRule::deserialize(deserializer)?;
-        let discriminator_count = raw.when.is_some() as usize
-            + raw.switch.is_some() as usize
-            + raw.loop_guard.is_some() as usize;
-        match (raw.when, raw.switch, raw.loop_guard, raw.next) {
-            (Some(when), None, None, Some(next)) => Ok(Self::When {
-                on: when.on,
-                then: when.then,
-                next,
-            }),
-            (Some(_), None, None, None) => {
-                Err(de::Error::custom("when rule requires sibling next"))
-            }
-            (None, Some(switch), None, next) => Ok(Self::Switch {
-                on: switch.on,
-                cases: switch.cases,
-                next,
-            }),
-            (None, None, Some(loop_guard), None) => Ok(Self::LoopGuard {
-                max_iterations: loop_guard.max_iterations,
-                on_exhausted: loop_guard.on_exhausted,
-            }),
-            (None, None, None, Some(next)) => Ok(Self::Next(next)),
-            (None, None, Some(_), Some(_)) => {
-                Err(de::Error::custom("loop_guard rule cannot include next"))
-            }
-            (None, None, None, None) => Err(de::Error::custom(
-                "rule must contain one of when, switch, loop_guard, or next",
-            )),
-            _ if discriminator_count > 1 => Err(de::Error::custom(
-                "rule discriminator keys when, switch, and loop_guard are mutually exclusive",
-            )),
-            _ => Err(de::Error::custom("invalid rule shape")),
-        }
-    }
-}
-
-impl Serialize for Rule {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut map = serializer.serialize_map(None)?;
-        match self {
-            Self::When { on, then, next } => {
-                map.serialize_entry(
-                    "when",
-                    &WhenRule {
-                        on: on.clone(),
-                        then: then.clone(),
-                    },
-                )?;
-                map.serialize_entry("next", next)?;
-            }
-            Self::Switch { on, cases, next } => {
-                map.serialize_entry(
-                    "switch",
-                    &SwitchRule {
-                        on: on.clone(),
-                        cases: cases.clone(),
-                    },
-                )?;
-                serialize_option(&mut map, "next", next)?;
-            }
-            Self::LoopGuard {
-                max_iterations,
-                on_exhausted,
-            } => {
-                map.serialize_entry(
-                    "loop_guard",
-                    &LoopGuardRule {
-                        max_iterations: *max_iterations,
-                        on_exhausted: on_exhausted.clone(),
-                    },
-                )?;
-            }
-            Self::Next(next) => {
-                map.serialize_entry("next", next)?;
-            }
+        if let Some(name) = &self.artifact {
+            map.serialize_entry("artifact", name)?
         }
         map.end()
     }

@@ -1,19 +1,24 @@
+---
 description: a reachable cycle is bounded by loop_guard
 nodes:
   main:
     sequence:
       children:
-      - check
+      - check:
+          next: fix
       - fix:
-          rules:
-          - loop_guard:
-              max_iterations: 2
-              on_exhausted: give-up
-          - next: check
-      - give-up
+          next: check
+          loop_guard:
+            max_iterations: 2
+            on_exhausted: give-up
+      - give-up:
+          next: exit
   check:
-    command: test -f Cargo.toml
+    command:
+      run: test -f Cargo.toml
   fix:
-    command: printf fix
+    command:
+      run: printf fix
   give-up:
-    command: printf give-up
+    command:
+      run: printf give-up

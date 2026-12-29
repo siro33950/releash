@@ -22,7 +22,7 @@ pub fn alias_name_for_profile(profile: BuildProfile) -> &'static str {
 /// 単一の path alias 解決単位。
 #[derive(Debug, Clone)]
 pub struct PathAlias {
-    /// agent / facet に提示する alias 名（例: `releash`, `releash-dev`）。
+    /// agent / prompt に提示する alias 名（例: `releash`, `releash-dev`）。
     pub name: String,
     /// alias が実行する binary 実体への絶対パス。
     pub exe_path: PathBuf,

@@ -601,8 +601,8 @@ struct StoredResolvedNodeDefinition {
     kind: ResolvedNodeKind,
     artifact: Option<String>,
     input: Vec<InputParam>,
-    completion: ResolvedNodeCompletion,
-    worktree: Option<WorktreeMode>,
+    approval: bool,
+    isolated: bool,
 }
 payload_serde!(ResolvedNodeDefinition, StoredResolvedNodeDefinition);
 #[derive(Serialize, Deserialize)]
@@ -617,26 +617,34 @@ payload_serde!(ResolvedNodeKind, StoredResolvedNodeKind);
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "ResolvedFanoutSpec", rename_all = "camelCase")]
 struct StoredResolvedFanoutSpec {
-    children: Vec<ResolvedChildEntry>,
-    items: Option<ResolvedItemsSource>,
+    children: Vec<ResolvedFanoutChild>,
 }
 payload_serde!(ResolvedFanoutSpec, StoredResolvedFanoutSpec);
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "ResolvedSequenceSpec", rename_all = "camelCase")]
-struct StoredResolvedSequenceSpec {
-    entry: NodeDefinitionId,
-    children: Vec<ResolvedChildEntry>,
-}
-payload_serde!(ResolvedSequenceSpec, StoredResolvedSequenceSpec);
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "ResolvedChildEntry", rename_all = "camelCase")]
-struct StoredResolvedChildEntry {
+#[serde(remote = "ResolvedFanoutChild", rename_all = "camelCase")]
+struct StoredResolvedFanoutChild {
     node: NodeDefinitionId,
     name: String,
     inputs: Vec<(String, ResolvedInputSource)>,
-    rules: Vec<ResolvedRule>,
+    each: Option<InputParameterRef>,
 }
-payload_serde!(ResolvedChildEntry, StoredResolvedChildEntry);
+payload_serde!(ResolvedFanoutChild, StoredResolvedFanoutChild);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ResolvedSequenceSpec", rename_all = "camelCase")]
+struct StoredResolvedSequenceSpec {
+    children: Vec<ResolvedSequenceChild>,
+}
+payload_serde!(ResolvedSequenceSpec, StoredResolvedSequenceSpec);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ResolvedSequenceChild", rename_all = "camelCase")]
+struct StoredResolvedSequenceChild {
+    node: NodeDefinitionId,
+    name: String,
+    inputs: Vec<(String, ResolvedInputSource)>,
+    next: ResolvedNext,
+    loop_guard: Option<ResolvedLoopGuard>,
+}
+payload_serde!(ResolvedSequenceChild, StoredResolvedSequenceChild);
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "ResolvedInputSource", rename_all = "camelCase")]
 enum StoredResolvedInputSource {
@@ -657,47 +665,35 @@ enum StoredResolvedInputSource {
 }
 payload_serde!(ResolvedInputSource, StoredResolvedInputSource);
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "ResolvedItemsSource", rename_all = "camelCase")]
-enum StoredResolvedItemsSource {
-    Literal(Vec<WorkflowValue>),
-    ArtifactField {
-        node: NodeDefinitionId,
-        field_path: FieldPath,
-    },
+#[serde(remote = "ResolvedTarget", rename_all = "camelCase")]
+enum StoredResolvedTarget {
+    Node(NodeDefinitionId),
+    Exit,
 }
-payload_serde!(ResolvedItemsSource, StoredResolvedItemsSource);
+payload_serde!(ResolvedTarget, StoredResolvedTarget);
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "ResolvedRule", rename_all = "camelCase")]
-enum StoredResolvedRule {
-    When {
-        on: Predicate<String>,
-        then: NodeDefinitionId,
-        next: NodeDefinitionId,
+#[serde(remote = "ResolvedNext", rename_all = "camelCase")]
+enum StoredResolvedNext {
+    To(ResolvedTarget),
+    Check {
+        field: FieldPath,
+        pass: ResolvedTarget,
+        fail: ResolvedTarget,
     },
-    Switch {
-        on: String,
-        cases: BTreeMap<String, NodeDefinitionId>,
-        next: Option<NodeDefinitionId>,
+    Match {
+        field: FieldPath,
+        cases: BTreeMap<String, ResolvedTarget>,
+        default: ResolvedTarget,
     },
-    LoopGuard {
-        max_iterations: u32,
-        on_exhausted: NodeDefinitionId,
-    },
-    Next(NodeDefinitionId),
 }
-payload_serde!(ResolvedRule, StoredResolvedRule);
+payload_serde!(ResolvedNext, StoredResolvedNext);
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "ResolvedNodeCompletion", rename_all = "camelCase")]
-struct StoredResolvedNodeCompletion {
-    require: Option<CompletionRequirement>,
+#[serde(remote = "ResolvedLoopGuard", rename_all = "camelCase")]
+struct StoredResolvedLoopGuard {
+    max_iterations: std::num::NonZeroU32,
+    on_exhausted: ResolvedTarget,
 }
-payload_serde!(ResolvedNodeCompletion, StoredResolvedNodeCompletion);
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "CompletionRequirement", rename_all = "snake_case")]
-enum StoredRequirement {
-    Approval,
-}
-payload_serde!(CompletionRequirement, StoredRequirement);
+payload_serde!(ResolvedLoopGuard, StoredResolvedLoopGuard);
 payload_serde!(NodeDefinitionId, node_definition_id_serde);
 payload_serde!(WorkflowValue, workflow_value_serde);
 
@@ -725,7 +721,7 @@ pub(super) mod workflow_definition_snapshot_serde {
         schemas: &'a BTreeMap<String, SchemaDef>,
         nodes: Vec<&'a ResolvedNodeDefinition>,
         entry: &'a NodeDefinitionId,
-        facets_fixed: bool,
+        prompts_fixed: bool,
     }
     #[derive(Deserialize)]
     struct Snapshot {
@@ -735,7 +731,7 @@ pub(super) mod workflow_definition_snapshot_serde {
         nodes: Vec<ResolvedNodeDefinition>,
         entry: NodeDefinitionId,
         #[serde(default)]
-        facets_fixed: bool,
+        prompts_fixed: bool,
     }
 
     pub(super) fn serialize<S>(
@@ -753,7 +749,7 @@ pub(super) mod workflow_definition_snapshot_serde {
                 schemas: workflow.schemas(),
                 nodes: workflow.nodes(),
                 entry: workflow.entry(),
-                facets_fixed: workflow.facets_fixed(),
+                prompts_fixed: workflow.prompts_fixed(),
             })
             .serialize(serializer)
     }
@@ -772,7 +768,7 @@ pub(super) mod workflow_definition_snapshot_serde {
                     snapshot.schemas,
                     snapshot.nodes,
                     snapshot.entry,
-                    snapshot.facets_fixed,
+                    snapshot.prompts_fixed,
                 )
             })
             .transpose()

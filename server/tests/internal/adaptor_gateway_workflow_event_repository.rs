@@ -11,7 +11,6 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     use releashd::test_support::integration::persistence::LocalEventStoreConfig;
-    use releashd::test_support::integration::workflow::NodeCompletion;
     use releashd::test_support::integration::workflow::NodeDefinition;
     use releashd::test_support::integration::workflow::NodeKind;
     use releashd::test_support::integration::workflow::NodeKindName;
@@ -28,8 +27,8 @@ pub(crate) mod tests {
                 kind: NodeKind::Session(SessionSpec::default()),
                 artifact: None,
                 input: Vec::new(),
-                completion: NodeCompletion::default(),
-                worktree: None,
+                approval: false,
+                isolated: false,
             }],
             entry: "main".to_string(),
         }

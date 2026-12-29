@@ -8,10 +8,9 @@
 use crate::domain::workflow::NodeExecutionId;
 use std::collections::HashMap;
 
-use crate::domain::workflow::services::routing::RouteDecision;
 use crate::domain::workflow::value_objects::RuntimeArtifact;
 use crate::domain::workflow::{
-    NodeDefinitionId, NodeExecutionStatus, ResolvedNodeDefinition, ResolvedWorkflowDefinition,
+    FanoutExpansion, NodeDefinitionId, NodeExecutionStatus, ResolvedNodeDefinition, RouteDecision,
     WorkflowError, WorkflowValue,
 };
 
@@ -52,9 +51,10 @@ pub struct SequenceScopeRuntime {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FanoutScopeRuntime {
-    /// 展開に使った items（スコープ生成時に確定。slot の item 復元に使う）。
-    pub items: Option<Vec<WorkflowValue>>,
-    /// 展開された子スロット（宣言順 = items 行 × children 列）。
+    /// この実行が決めた、子ごとの動く回数。展開するときに決まり、それまでは無い。
+    /// 完了の判定に使う。
+    pub expansion: Option<FanoutExpansion>,
+    /// 展開された子スロット。
     /// attempt は slot が所有する（lane ごとに 1 始まり）。
     pub children: Vec<FanoutChildRuntime>,
 }
@@ -101,19 +101,6 @@ impl SequenceScopeRuntime {
             .insert(artifact.definition_id.clone(), artifact);
     }
 
-    pub(crate) fn artifact_field(
-        &self,
-        child: &NodeDefinitionId,
-        path: &crate::domain::workflow::FieldPath,
-    ) -> Option<&WorkflowValue> {
-        self.artifacts
-            .get(child)
-            .and_then(|artifact| artifact.artifact.as_ref())
-            .and_then(|artifact| {
-                crate::domain::workflow::services::reference::resolve_value_at_path(artifact, path)
-            })
-    }
-
     /// 子の開始を記録し、その attempt（スコープ内 1 始まり）を返す。
     /// loop_guard のカウント範囲もこの値で決まる。fanout の子の attempt は
     /// slot が所有するため、このカウントは sequence スコープ専用。
@@ -151,16 +138,18 @@ impl ExecutionTree {
 
     /// 子の定義 `completed_child` が終わった後の、合成子スコープの前進を決める。
     ///
-    /// Sequence では、終わった子の定義を実行した最新の子の Artifact で行き先の定義を決める。
-    /// Fanout では、全 slot の子が完了したときに完了とする。
+    /// Sequence では、終わった子の定義を実行した最新の子の Artifact で、行き先を決める
+    /// （`ResolvedSequenceSpec::route`）。
+    /// Fanout では、`slot_count` の数の子が展開されていて、その全部が完了したときに完了とする。
+    /// `slot_count` は、その Fanout の実行が決めた座標の数（`FanoutExpansion::slot_count`）である。
+    /// まだ決めていないときは None を渡す。
     pub(super) fn advance_composite(
         &self,
         scope_id: &NodeExecutionId,
-        workflow: &ResolvedWorkflowDefinition,
         node: &ResolvedNodeDefinition,
         completed_child: &NodeDefinitionId,
         counts: &HashMap<NodeDefinitionId, u32>,
-        item_count: Option<usize>,
+        slot_count: Option<usize>,
     ) -> Result<Option<RouteDecision>, WorkflowError> {
         let children = self.scope_children(scope_id);
         match &node.kind {
@@ -170,19 +159,11 @@ impl ExecutionTree {
                     .rev()
                     .find(|child| &child.definition_id == completed_child)
                     .and_then(|child| child.artifact.as_ref());
-                crate::domain::workflow::services::routing::route_in_scope(
-                    workflow,
-                    sequence,
-                    completed_child,
-                    artifact,
-                    counts,
-                )
-                .map(Some)
-                .map_err(Into::into)
+                sequence.route(completed_child, artifact, counts).map(Some)
             }
-            crate::domain::workflow::ResolvedNodeKind::Fanout(fanout) => Ok(item_count
+            crate::domain::workflow::ResolvedNodeKind::Fanout(_) => Ok(slot_count
                 .filter(|count| {
-                    children.len() >= count * fanout.children.len()
+                    children.len() >= *count
                         && children
                             .iter()
                             .all(|child| child.status == NodeExecutionStatus::Completed)
@@ -194,23 +175,25 @@ impl ExecutionTree {
 
     /// 合成子の終わり方（完了か承認待ちか）と、子の Artifact を集めた Artifact を決める。
     ///
-    /// Sequence の Artifact のキーは、子の定義を指す children エントリ名である。
-    /// Fanout の Artifact のキーは、slot の座標から決める。
+    /// 定義が `approval: true` で、まだ承認されていなければ、承認待ちにして Artifact を作らない。
+    /// Sequence の Artifact は、子の名前をキーにして、その子の最新の完了した実行の Artifact を持つ。
+    /// Fanout の Artifact は、`FanoutArtifactKeys::assemble` が、slot の座標から作る。
+    /// Fanout で、`slot_count` の数の子がまだ展開されていないときは None を返す。
     pub(super) fn finish_composite(
         &self,
         scope_id: &NodeExecutionId,
         node: &ResolvedNodeDefinition,
         status: NodeExecutionStatus,
         approved: bool,
-        item_count: Option<usize>,
+        slot_count: Option<usize>,
     ) -> Result<Option<(NodeExecutionStatus, Option<WorkflowValue>)>, WorkflowError> {
         let children = self.scope_children(scope_id);
         use NodeExecutionStatus as S;
         if status == S::WaitingApproval && !approved {
             return Ok(None);
         }
-        if let crate::domain::workflow::ResolvedNodeKind::Fanout(fanout) = &node.kind {
-            if item_count.is_none_or(|count| children.len() < count * fanout.children.len()) {
+        if let crate::domain::workflow::ResolvedNodeKind::Fanout(_) = &node.kind {
+            if slot_count.is_none_or(|count| children.len() < count) {
                 return Ok(None);
             }
         }
@@ -222,56 +205,39 @@ impl ExecutionTree {
         if status == S::WaitingApproval {
             return Ok(Some((status, None)));
         }
-        let mut artifacts = std::collections::BTreeMap::new();
-        for child in children {
-            let key = match &node.kind {
-                crate::domain::workflow::ResolvedNodeKind::Sequence(sequence) => sequence
-                    .children
-                    .iter()
-                    .find(|entry| entry.node == child.definition_id)
-                    .map(|entry| entry.name.clone()),
-                crate::domain::workflow::ResolvedNodeKind::Fanout(fanout) => child
-                    .parent
-                    .as_ref()
-                    .and_then(|parent| parent.fanout_slot())
-                    .and_then(|slot| fanout.artifact_keys().key(slot)),
-                _ => None,
-            };
-            let Some(key) = key else {
-                if matches!(
-                    node.kind,
-                    crate::domain::workflow::ResolvedNodeKind::Sequence(_)
-                ) {
+        let artifact = if let Some(spec) = node.fanout() {
+            let slots = children
+                .iter()
+                .map(|child| {
+                    Some((
+                        child.parent.as_ref()?.fanout_slot()?,
+                        child.artifact.clone(),
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| WorkflowError::invalid_state("missing fanout slot"))?;
+            spec.artifact_keys()
+                .assemble(slots.into_iter())
+                .ok_or_else(|| WorkflowError::invalid_state("invalid fanout slot"))?
+        } else if let Some(sequence) = node.sequence() {
+            let mut artifacts = std::collections::BTreeMap::new();
+            for child in children {
+                if child.status != S::Completed {
                     continue;
                 }
-                return Err(WorkflowError::invalid_state(match node.kind {
-                    crate::domain::workflow::ResolvedNodeKind::Fanout(_) => {
-                        format!("fanout child '{}' has no valid slot coordinates", child.id)
+                if let Some(entry) = sequence.child(&child.definition_id) {
+                    if let Some(value) = &child.artifact {
+                        artifacts.insert(entry.name.clone(), value.clone());
+                    } else {
+                        artifacts.remove(&entry.name);
                     }
-                    _ => format!("sequence child '{}' is undefined", child.id),
-                }));
-            };
-            match &node.kind {
-                crate::domain::workflow::ResolvedNodeKind::Sequence(_) => {
-                    artifacts.remove(&key);
-                    if child.status == S::Completed {
-                        if let Some(value) = &child.artifact {
-                            artifacts.insert(key, value.clone());
-                        }
-                    }
-                }
-                crate::domain::workflow::ResolvedNodeKind::Fanout(_) => {
-                    artifacts.insert(key, child.artifact.clone().unwrap_or(WorkflowValue::Null));
-                }
-                _ => {
-                    return Err(WorkflowError::invalid_state(format!(
-                        "node '{}' is not composite",
-                        node.name
-                    )))
                 }
             }
-        }
-        Ok(Some((status, Some(WorkflowValue::Object(artifacts)))))
+            WorkflowValue::Object(artifacts)
+        } else {
+            return Err(WorkflowError::invalid_state("expected composite node"));
+        };
+        Ok(Some((status, Some(artifact))))
     }
 }
 

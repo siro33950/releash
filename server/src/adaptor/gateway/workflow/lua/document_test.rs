@@ -1,7 +1,5 @@
 use super::*;
-use crate::domain::workflow::value_objects::diagnostic::{
-    DiagnosticSpan, DiagnosticStage, Severity,
-};
+use crate::domain::workflow::value_objects::diagnostic::DiagnosticSpan;
 
 #[test]
 fn test_無名契約_ハッシュ値が重なっても異なる契約を残し同じ契約だけを再利用する() {
@@ -56,10 +54,7 @@ fn test_診断位置_複数の診断に座標ごとの子を割り当て位置�
         node_locations: BTreeMap::new(),
     };
     let item = |line: Option<usize>| {
-        DiagnosticItem::new(
-            "WFS006",
-            Severity::Error,
-            DiagnosticStage::ParseShape,
+        DiagnosticItem::new(DefinitionErrorKind::UnknownField.into(), "invalid command").span(
             line.map(|line| DiagnosticSpan {
                 source: None,
                 start_line: line,
@@ -67,7 +62,6 @@ fn test_診断位置_複数の診断に座標ごとの子を割り当て位置�
                 end_line: line,
                 end_col: 18,
             }),
-            "invalid command",
         )
     };
     let unlocated = item(None).node("main");
@@ -100,8 +94,8 @@ fn test_lua容量制限_子の展開が上限ちょうどなら許し一件超�
         kind,
         artifact: None,
         input: Vec::new(),
-        completion: NodeCompletion::default(),
-        worktree: None,
+        approval: false,
+        isolated: false,
         location: location.clone(),
     };
     let graph = |entries: usize| {
@@ -113,21 +107,22 @@ fn test_lua容量制限_子の展開が上限ちょうどなら許し一件超�
         host.children.push(ChildDraft {
             node: 1,
             inputs,
-            rules: None,
+            next: None,
+            guard: None,
+            each: None,
             location: location.clone(),
         });
         host.children.push(ChildDraft {
             node: 1,
             inputs: Vec::new(),
-            rules: None,
+            next: None,
+            guard: None,
+            each: None,
             location: location.clone(),
         });
         let mut children = vec![0; entries / entries_per_child];
         children.extend(std::iter::repeat_n(1, entries % entries_per_child));
-        host.nodes.push(node(NodeDraftKind::Sequence {
-            children,
-            entry: None,
-        }));
+        host.nodes.push(node(NodeDraftKind::Sequence { children }));
         host.nodes.push(node(NodeDraftKind::Command {
             command: "true".into(),
             env: Vec::new(),
@@ -152,12 +147,12 @@ fn test_lua容量制限_子の展開が上限ちょうどなら許し一件超�
 fn test_診断位置_名前付きnodeと無名の子のpathが重なっても他のnodeの名前で上書きしない() {
     // Given
     let source = r#"local r = require("releash")
-local named = r.command{ name = "main.sequence.children[0]", command = "named" }
+local named = r.command{ name = "main.sequence.children[0]", run = "named" }
 return r.workflow{
   description = "path collision",
   main = r.sequence{ children = {
-    r.child{ node = r.command{ command = "inline" } },
-    r.child{ node = named },
+    r.child{ node = r.command{ run = "inline" },next=named },
+    r.child{ node = named,next=r.exit },
   } },
 }
 "#;
@@ -221,24 +216,23 @@ fn test_lua容量制限_ruleの参照文字列も合計が上限ちょうどな�
             location: location.clone(),
         });
         let source = host.sources.len() - 1;
-        (WorkflowGraphBuilder::new(host, limit), source)
+        let mut graph = WorkflowGraphBuilder::new(host, limit);
+        graph.names.insert(0, "judge".into());
+        (graph, source)
     };
-    let (at_limit, source) = builder("status".len() * 2);
-    let (over_limit, _) = builder("status".len() * 2 - 1);
+    let (at_limit, source) = builder("judge.status".len() * 2);
+    let (over_limit, _) = builder("judge.status".len() * 2 - 1);
 
     // When
-    let accepted = [
-        at_limit.rule_field(source, 0, &location),
-        at_limit.rule_field(source, 0, &location),
-    ];
-    let rejected = [
-        over_limit.rule_field(source, 0, &location),
-        over_limit.rule_field(source, 0, &location),
-    ];
+    let accepted = [at_limit.source(source), at_limit.source(source)];
+    let rejected = [over_limit.source(source), over_limit.source(source)];
 
     // Then
-    assert_eq!(accepted, [Ok("status".into()), Ok("status".into())]);
-    assert_eq!(rejected[0], Ok("status".into()));
+    assert_eq!(
+        accepted,
+        [Ok("judge.status".into()), Ok("judge.status".into())]
+    );
+    assert_eq!(rejected[0], Ok("judge.status".into()));
     let error = rejected[1].clone().unwrap_err();
     assert_eq!(error.code, "WFS010");
     assert_eq!(error.message, "source expansion limit exceeded");

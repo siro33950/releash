@@ -33,7 +33,7 @@ pub async fn test_command起動_起動済みの記録か登録があれば同じ
         // Given
         let fixture = Fixture::new(0);
         let snapshot = fixture
-            .persist_started("  main: {command: true}", "/missing/worktree")
+            .persist_started("  main: {command: {run: 'true'}}", "/missing/worktree")
             .await;
         let node = &snapshot.node_executions[0];
         let input = TestCommand::new(node, "/missing/worktree", "must-not-start");
@@ -96,7 +96,7 @@ pub async fn test_command起動_起動済みの記録か登録があれば同じ
 
 #[tokio::test]
 pub async fn test_終了処理_commandの終了結果も次回起動での喪失も記録しない() {
-    for completion in ["", "\n    completion:\n      require: approval"] {
+    for completion in ["", "\n    approval: true"] {
         for output in [
             Ok(CommandRunOutput {
                 exit_code: 0,
@@ -120,8 +120,11 @@ pub async fn test_終了処理_commandの終了結果も次回起動での喪失
         ] {
             // Given
             let fixture = Fixture::new(0);
-            let input =
-                started_command(&fixture, &format!("  main:\n    command: true{completion}")).await;
+            let input = started_command(
+                &fixture,
+                &format!("  main:\n    command: {{run: 'true'}}{completion}"),
+            )
+            .await;
             let execution_id = input.launch.execution_tree_id.as_str().to_owned();
             let before = releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
@@ -220,7 +223,7 @@ pub async fn test_終了処理_commandの保存待ちを終了し結果も後続
     ] {
         // Given
         let fixture = Fixture::new(0);
-        let input = started_command(&fixture, "  main: {sequence: {children: [work, next]}}\n  work: {command: true}\n  next: {command: true}").await;
+        let input = started_command(&fixture, "  main: {sequence: {children: [{work: {next: next}}, {next: {next: exit}}]}}\n  work: {command: {run: 'true'}}\n  next: {command: {run: 'true'}}").await;
         let execution_id = input.launch.execution_tree_id.as_str().to_owned();
         let node_execution_id = input.launch.node_execution_id.clone();
         let commit_lock = fixture.host.progress.test_commit_lock(&execution_id).await;
@@ -294,7 +297,7 @@ pub async fn test_終了処理_commandの起動待ちを終了し停止後は起
     let fixture = Fixture::new(0);
     let cwd = fixture._directory.path().to_str().unwrap();
     let snapshot = fixture
-        .persist_started("  main:\n    command: true", cwd)
+        .persist_started("  main:\n    command: {run: 'true'}", cwd)
         .await;
     let node = snapshot
         .node_executions
@@ -406,7 +409,7 @@ pub async fn test_command起動_別executionのobserver登録を待たずプロ�
         std::fs::create_dir(&directory).unwrap();
         let cwd = directory.to_str().unwrap();
         let snapshot = fixture
-            .persist_started("  main:\n    command: true", cwd)
+            .persist_started("  main:\n    command: {run: 'true'}", cwd)
             .await;
         let node = snapshot
             .node_executions

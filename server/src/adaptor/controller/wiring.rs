@@ -10,7 +10,7 @@
 
 use crate::adaptor::gateway::workflow::{
     execution_projection_repository::WorkflowExecutionProjectionLogRepository,
-    facet_repository::WorkflowFacetFileRepository, WorkflowDefinitionFileRepository,
+    prompt_file_repository::WorkflowPromptFileRepository, WorkflowDefinitionFileRepository,
 };
 use crate::adaptor::gateway::workspace_tree::execution_reads::ExecutionReads;
 use std::sync::Arc;
@@ -270,7 +270,7 @@ pub fn build_workflow_services_with_gateways(
         .expect("new workspace query service")
         .processes = processes.clone();
     let definitions = Arc::new(WorkflowDefinitionFileRepository);
-    let facets = Arc::new(WorkflowFacetFileRepository);
+    let prompts = Arc::new(WorkflowPromptFileRepository);
     let execution_projection =
         Arc::new(WorkflowExecutionProjectionLogRepository::new(store.clone()));
     let trees = Arc::new(
@@ -282,7 +282,7 @@ pub fn build_workflow_services_with_gateways(
         trees,
         processes,
         definitions,
-        facets,
+        prompts,
         origins,
         worktrees.clone(),
         editor_settings,
@@ -366,7 +366,7 @@ pub(crate) fn build_workflow_runtime_with_worktrees(
     use crate::usecase::workflow::startup::WorkflowStartupUsecase;
     let operations = deps.git_usecase.worktree_operations();
     let origins = definition_origins(&workflows_dir, builtin_dir);
-    let facets = Arc::new(WorkflowFacetFileRepository);
+    let prompts = Arc::new(WorkflowPromptFileRepository);
     let definitions = Arc::new(WorkflowDefinitionFileRepository);
     let store = app.store.clone().ok_or_else(|| {
         crate::domain::workflow::WorkflowError::technical("fact store unavailable")
@@ -415,7 +415,7 @@ pub(crate) fn build_workflow_runtime_with_worktrees(
             operations,
             deps.session_tabs,
             deps.provider_availability,
-            facets,
+            prompts,
             origins,
             definitions,
             worktrees,

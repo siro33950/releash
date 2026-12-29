@@ -2,44 +2,7 @@ use crate::domain::workflow::NodeExecutionId;
 use std::collections::BTreeMap;
 
 use crate::domain::workflow::services::contract as workflow_contract;
-use crate::domain::workflow::services::reference;
-use crate::domain::workflow::{FacetContents, ResolvedNodeDefinition, SchemaDef, WorkflowValue};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ComposedPrompt {
-    pub system_prompt: Option<String>,
-    pub user_message: String,
-}
-
-pub fn empty_facet_contents() -> &'static FacetContents<'static> {
-    static EMPTY: std::sync::OnceLock<FacetContents> = std::sync::OnceLock::new();
-    EMPTY.get_or_init(FacetContents::default)
-}
-
-pub fn compose_facets(resolved: Option<&FacetContents>) -> ComposedPrompt {
-    let resolved = match resolved {
-        Some(resolved) => resolved,
-        None => empty_facet_contents(),
-    };
-    let mut user_parts = resolved.knowledge.clone();
-    if let Some(content) = resolved.instruction {
-        user_parts.push(content);
-    }
-    ComposedPrompt {
-        system_prompt: resolved.policy.map(str::to_owned),
-        user_message: user_parts.join("\n\n"),
-    }
-}
-
-pub fn provider_tui_initial_instruction(system_prompt: Option<&str>, user_message: &str) -> String {
-    match system_prompt.filter(|value| !value.trim().is_empty()) {
-        Some(system_prompt) if !user_message.trim().is_empty() => {
-            format!("{system_prompt}\n\n{user_message}")
-        }
-        Some(system_prompt) => system_prompt.to_string(),
-        None => user_message.to_string(),
-    }
-}
+use crate::domain::workflow::{ResolvedNodeDefinition, SchemaDef, WorkflowValue};
 
 pub fn artifact_completion_action(key: &str, node_execution_id: &NodeExecutionId) -> String {
     let quoted_key = crate::domain::shell::quote_path_for_shell(key);
@@ -75,46 +38,6 @@ releash workflow output submit \\\n  --node-execution {node_execution_id}\n\
     )
 }
 
-/// Session の起動のプロンプトを作れない理由。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LeafPromptRejection {
-    /// Node が Facet を参照していない。
-    NoFacetRefs { node_name: String },
-    /// Node が参照する Facet の内容が読み込まれていない。
-    UnresolvedFacetRefs { node_name: String },
-}
-
-impl std::fmt::Display for LeafPromptRejection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NoFacetRefs { node_name } => write!(f, "Node '{node_name}' has no facet refs."),
-            Self::UnresolvedFacetRefs { node_name } => write!(
-                f,
-                "Node '{node_name}' has unresolved facet refs (workflow must go through load pipeline)"
-            ),
-        }
-    }
-}
-
-fn binding_values(
-    bindings: &[(String, WorkflowValue)],
-) -> std::collections::HashMap<String, WorkflowValue> {
-    bindings.iter().cloned().collect()
-}
-
-/// `{{ <パラメータ>(.field...) }}` を束縛済みパラメータ値で置換する。
-///
-/// 値は `WorkflowValue::to_reference_text` の形で埋め込む。解決できない参照と、
-/// 閉じていない `{{` はそのまま残す。
-pub fn render_parameter_references(content: &str, bindings: &[(String, WorkflowValue)]) -> String {
-    let values = binding_values(bindings);
-    replace_template_refs(content, |inner| {
-        let (root, field_path) = reference::split_reference(inner)?;
-        reference::resolve_template_value(root, &field_path, &values)
-            .map(WorkflowValue::to_reference_text)
-    })
-}
-
 /// 束縛済みパラメータを `## input: <パラメータ>` ブロックとして本文末尾へ足す。
 ///
 /// 値は `WorkflowValue::to_pretty_json_text` の形で ```` ```json ```` のブロックに入れる。
@@ -147,35 +70,6 @@ pub fn inject_input_parameters(
     }
 }
 
-fn replace_template_refs(content: &str, mut resolve: impl FnMut(&str) -> Option<String>) -> String {
-    let mut result = String::with_capacity(content.len());
-    let mut rest = content;
-    while !rest.is_empty() {
-        let Some(open_idx) = rest.find("{{") else {
-            result.push_str(rest);
-            break;
-        };
-        result.push_str(&rest[..open_idx]);
-        let after_open = &rest[open_idx + 2..];
-        let Some(close_idx) = after_open.find("}}") else {
-            result.push_str("{{");
-            result.push_str(after_open);
-            break;
-        };
-        let raw_inner = &after_open[..close_idx];
-        match resolve(raw_inner.trim()) {
-            Some(value) => result.push_str(&value),
-            None => {
-                result.push_str("{{");
-                result.push_str(raw_inner);
-                result.push_str("}}");
-            }
-        }
-        rest = &after_open[close_idx + 2..];
-    }
-    result
-}
-
 /// 完了時の必須アクションを本文の末尾に足す。
 ///
 /// Artifact の Contract があれば、その Contract の案内と Artifact の提出のアクションを、
@@ -205,43 +99,13 @@ pub fn append_completion_action(
     prompt.push_str(&action);
 }
 
-/// Session の Node の起動のプロンプトを、system prompt と user message の組で作る。
-///
-/// Facet の内容を `compose_facets` で組み、束縛済みパラメータの参照を描画し、
-/// 今回の呼び出しの分を [`call_instruction`] で足す。
-/// Node が Facet を参照していないとき、Facet の内容が無いか空のときは失敗する。
-pub fn leaf_prompt(
-    node: &ResolvedNodeDefinition,
-    facet_contents: Option<&FacetContents>,
-    node_execution_id: &NodeExecutionId,
-    bindings: &[(String, WorkflowValue)],
-    schemas: &BTreeMap<String, SchemaDef>,
-) -> Result<(Option<String>, String), LeafPromptRejection> {
-    if !node.has_facet_refs() {
-        return Err(LeafPromptRejection::NoFacetRefs {
-            node_name: node.name.clone(),
-        });
-    }
-    if facet_contents.is_none_or(FacetContents::is_empty) {
-        return Err(LeafPromptRejection::UnresolvedFacetRefs {
-            node_name: node.name.clone(),
-        });
-    }
-    let composed = compose_facets(facet_contents);
-    let system_prompt = composed
-        .system_prompt
-        .map(|content| render_parameter_references(&content, bindings));
-    let rendered_user = render_parameter_references(&composed.user_message, bindings);
-    let prompt = call_instruction(&rendered_user, node, node_execution_id, bindings, schemas);
-    Ok((system_prompt, prompt))
-}
-
 /// 本文 `body` に、今回の呼び出しの分を足して、Session に届く指示を作る。
 ///
 /// 足すのは、束縛済みパラメータのブロックと、NodeExecution `node_execution_id` への完了時の必須アクションである。
 /// 足す順と区切りは、ここだけが決める。
-/// 前に本文があるときだけ、空行で区切る。最初の呼び出しの指示（[`leaf_prompt`]）も、会話を引き継いだ
-/// 呼び出しの指示（[`session_continuation_instruction`]）も、ここを通す。
+/// 前に本文があるときだけ、空行で区切る。最初の呼び出しの指示（[`session_initial_instruction`]）も、
+/// 会話を引き継いだ呼び出しの指示（[`session_continuation_instruction`]）も、ここを通す。
+/// 本文の中の `{{ }}` は、値に置き換えない。
 fn call_instruction(
     body: &str,
     node: &ResolvedNodeDefinition,
@@ -259,29 +123,33 @@ fn call_instruction(
     prompt
 }
 
-/// Session の Node に最初に渡す指示を作る。
+/// Session の Node に、新しい会話の最初に渡す指示を作る。
 ///
-/// `leaf_prompt` のプロンプトを `provider_tui_initial_instruction` で 1 つの指示にする。
-/// 失敗は `leaf_prompt` の失敗である。
+/// `user_body` は、`prompts` の `user` のファイルの本文をつないだもの（`PromptContents::user_body`）である。
+/// 指示は、その本文、input の値、提出の手順の順になる（[`call_instruction`]）。`user` のファイルが無い
+/// Session では、input の値と提出の手順だけになる。
+/// `system` のファイルの本文は含めない。その本文は、provider の system prompt に入る
+/// （`PromptContents::system_prompt`）。
 pub fn session_initial_instruction(
     node: &ResolvedNodeDefinition,
-    facet_contents: Option<&FacetContents>,
+    user_body: Option<&str>,
     node_execution_id: &NodeExecutionId,
     bindings: &[(String, WorkflowValue)],
     schemas: &BTreeMap<String, SchemaDef>,
-) -> Result<String, LeafPromptRejection> {
-    let (system_prompt, user_message) =
-        leaf_prompt(node, facet_contents, node_execution_id, bindings, schemas)?;
-    Ok(provider_tui_initial_instruction(
-        system_prompt.as_deref(),
-        &user_message,
-    ))
+) -> String {
+    call_instruction(
+        user_body.unwrap_or_default(),
+        node,
+        node_execution_id,
+        bindings,
+        schemas,
+    )
 }
 
 /// 会話を引き継いだ Session の Node に、今回の呼び出しで渡す指示を作る。
 ///
-/// 本文を持たない指示を [`call_instruction`] で作る。Facet の内容は含めない。Facet の指示は、
-/// その会話の最初の呼び出しで渡してある。
+/// 本文を持たない指示を [`call_instruction`] で作る。`prompts` の `user` のファイルの本文は含めない。
+/// その本文は、その会話の最初の呼び出しで渡してある。
 pub fn session_continuation_instruction(
     node: &ResolvedNodeDefinition,
     node_execution_id: &NodeExecutionId,

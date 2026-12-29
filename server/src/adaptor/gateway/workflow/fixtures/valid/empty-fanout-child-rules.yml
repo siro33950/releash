@@ -1,20 +1,46 @@
-description: empty items complete without invoking any child and the parent sequence routes past the fanout
+---
+description: empty items complete without invoking any child and the parent sequence
+  routes past the fanout
 schemas:
   item-text: string
+  batch:
+    type: object
+    properties:
+      values:
+        type: array
+        items: item-text
+    required:
+    - values
 nodes:
   main:
     sequence:
       children:
-      - dispatch
-      - done
+      - seed:
+          next: dispatch
+      - dispatch:
+          next: done
+          inputs:
+            values: seed.values
+      - done:
+          next: exit
   dispatch:
     fanout:
       children:
-      - worker
-      items: []
-  worker:
-    command: "printf '%s' '{{ item }}'"
+      - worker:
+          each: values
+          inputs:
+            task: item
     input:
-    - item: item-text
+    - values
+  worker:
+    command:
+      run: printf '%s' '{{ item }}'
+    input:
+    - task: item-text
   done:
-    command: printf done
+    command:
+      run: printf done
+  seed:
+    command:
+      run: printf '%s' '{"values":[]}'
+    artifact: batch

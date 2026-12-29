@@ -1,12 +1,16 @@
+---
 description: a sequence can reference another sequence as a child
 nodes:
   main:
     sequence:
       children:
-      - inner
+      - inner:
+          next: exit
   inner:
     sequence:
       children:
-      - worker
+      - worker:
+          next: exit
   worker:
-    command: echo work
+    command:
+      run: echo work

@@ -53,7 +53,7 @@ pub fn test_スキーマ検査_v9の新規storeと再起動で用途を失った
 
 fn downgrade_to_v8(db: &rusqlite::Connection) {
     db.execute_batch("DROP TABLE started_facets;
-        UPDATE node_events SET detail = json_remove(detail, '$.root.definition.facets_fixed') WHERE seq = 1;
+        UPDATE node_events SET detail = json_remove(detail, '$.root.definition.prompts_fixed') WHERE seq = 1;
         ALTER TABLE store_metadata RENAME TO newer;
         CREATE TABLE store_metadata (
             id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -152,9 +152,10 @@ async fn test_スキーマ移行_v8の移行後も既存の実行と識別子を
     // Given
     let root = tempfile::tempdir().unwrap();
     let old_store = open_store(root.path());
-    let command =
-        wf::parse_workflow_yaml("name: old\ndescription: test\nnodes:\n  main: {command: echo}")
-            .unwrap();
+    let command = wf::parse_workflow_yaml(
+        "name: old\ndescription: test\nnodes:\n  main: {command: {run: echo}}",
+    )
+    .unwrap();
     let old = wf::persist_started_workflow(&old_store, command, "/repo", "/repo".into()).await;
     let old_id = wf::ExecutionTreeId::new(&old.id).unwrap();
     append_event(&old_store, "before-migration").await;
@@ -168,7 +169,7 @@ async fn test_スキーマ移行_v8の移行後も既存の実行と識別子を
         .unwrap();
     drop(db);
     let path = "facets/instructions/policy-confirmation.md";
-    let workflow = wf::parse_workflow_yaml(&format!("name: review\ndescription: test\nnodes:\n  main: {{session: {{provider: codex, facets: {{instruction: {path}}}}}}}")).unwrap();
+    let workflow = wf::parse_workflow_yaml(&format!("name: review\ndescription: test\nnodes:\n  main: {{session: {{provider: codex, prompts: {{user: [{path}]}}}}}}")).unwrap();
 
     // When
     let store = open_store(root.path());
@@ -176,14 +177,14 @@ async fn test_スキーマ移行_v8の移行後も既存の実行と識別子を
     append_event(&store, "after-migration").await;
     drop(store);
     let repo = wf::ExecutionTreeFactRepository::new(Some(open_store(root.path())));
-    let facets = repo.find_started_facets(&started).await.unwrap();
+    let prompts = repo.find_started_prompts(&started).await.unwrap();
     let (restored, _) = repo.find(&old_id).await.unwrap().unwrap();
 
     // Then
     assert!(restored.is_active());
     assert_eq!(restored.node_executions[0].id, old.node_executions[0].id);
     assert_eq!(
-        facets.contents()[&wf::FacetPath::new(path).unwrap()],
+        prompts.contents()[&wf::PromptPath::new(path).unwrap()],
         std::fs::read_to_string(wf::builtin_directory().join(path)).unwrap()
     );
     let db = rusqlite::Connection::open(database_path(root.path())).unwrap();

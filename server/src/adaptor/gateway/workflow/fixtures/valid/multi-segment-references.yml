@@ -1,3 +1,4 @@
+---
 description: valid multi-segment references across workflow surfaces
 schemas:
   text: string
@@ -25,8 +26,11 @@ schemas:
             type: boolean
           status:
             type: string
-            enum: [ready]
-        required: [flag, status]
+            enum:
+            - ready
+        required:
+        - flag
+        - status
       batch:
         type: object
         properties:
@@ -38,43 +42,55 @@ nodes:
     sequence:
       children:
       - source:
-          rules:
-          - when:
-              on: route.flag
-              then: target
-            next: target
+          next:
+            check: source.route.flag
+            pass: target
+            fail: target
       - target:
           inputs:
+            opaque: source.payload
             doc: source.payload
             title: source.payload.nested.title
+          next: classifier
       - classifier:
-          rules:
-          - switch:
-              on: route.status
-              cases:
-                ready: spread
-            next: spread
-      - spread
+          next:
+            match: classifier.route.status
+            cases:
+              ready: spread
+            default: spread
+      - spread:
+          next: exit
+          inputs:
+            values: source.batch.values
   source:
-    command: source
+    command:
+      run: source
     artifact: source-output
   target:
-    command: echo {{ doc.nested.title }} {{ opaque.any.depth }}
+    command:
+      run: echo {{ doc.nested.title }} {{ opaque.any.depth }}
+      env:
+        TITLE: doc.nested.title
+        OPAQUE: opaque.any.depth
     input:
     - doc: document
     - title: text
     - opaque
-    env:
-      TITLE: doc.nested.title
-      OPAQUE: opaque.any.depth
   classifier:
-    command: classify
+    command:
+      run: classify
     artifact: source-output
   spread:
     fanout:
-      items: source.batch.values
-      children: [worker]
-  worker:
-    command: worker
+      children:
+      - worker:
+          each: values
+          inputs:
+            task: item
     input:
-    - item: text
+    - values
+  worker:
+    command:
+      run: worker
+    input:
+    - task: text

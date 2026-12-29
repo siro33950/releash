@@ -42,18 +42,17 @@ pub(crate) mod workflow_error_tests {
 
 #[test]
 fn test_診断失敗_複数のcodeとmessageを従来の形式で表示する() {
-    use crate::domain::workflow::value_objects::diagnostic::{
-        DiagnosticItem, DiagnosticStage, Severity,
-    };
+    use crate::domain::workflow::value_objects::diagnostic::DiagnosticItem;
     // Given
-    let items = [("WFS001", "invalid"), ("FAC002", "missing")]
+    let items = [("WFS001", "invalid"), ("WFR001", "missing")]
         .into_iter()
         .map(|(code, message)| {
             DiagnosticItem::new(
-                code,
-                Severity::Error,
-                DiagnosticStage::ParseShape,
-                None,
+                if code == "WFS001" {
+                    crate::domain::workflow::DiagnosticKind::Syntax
+                } else {
+                    crate::domain::workflow::DefinitionErrorKind::UnresolvedReference.into()
+                },
                 message,
             )
         })
@@ -61,7 +60,7 @@ fn test_診断失敗_複数のcodeとmessageを従来の形式で表示する() 
     // When / Then
     assert_eq!(
         WorkflowError::Diagnostics(items).to_string(),
-        "workflow_diagnostics: WFS001: invalid; FAC002: missing"
+        "workflow_diagnostics: WFS001: invalid; WFR001: missing"
     );
 }
 
@@ -113,7 +112,7 @@ mod runtime_failure_classification {
     #[test]
     fn workflow_failure_kind_only_uses_crash_for_storage_or_process_loss() {
         let validation_errors = [
-            WorkflowError::Validation("missing facet".to_string()),
+            WorkflowError::Validation("missing prompt".to_string()),
             WorkflowError::Validation("bad output".to_string()),
             WorkflowError::InvalidState("not accepting output".to_string()),
             WorkflowError::UnauthorizedApprovalTarget("wrong execution".to_string()),

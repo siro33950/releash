@@ -212,6 +212,20 @@ impl ProviderLaunchSpec {
 
     pub(crate) fn launch_arguments(&self, launch: ProviderSessionLaunch) -> Vec<String> {
         let mut arguments = self.arguments.clone();
+        if let Some(prompt) = launch.options().system_prompt.as_deref() {
+            match self.provider {
+                ProviderKind::Claude => {
+                    arguments.extend(["--append-system-prompt".into(), prompt.into()])
+                }
+                ProviderKind::Codex => arguments.extend([
+                    "-c".into(),
+                    format!(
+                        "developer_instructions={}",
+                        toml::Value::String(prompt.into())
+                    ),
+                ]),
+            }
+        }
         if let Some(model) = launch.options().model.as_deref() {
             arguments.extend(["--model".to_string(), model.to_string()]);
         }

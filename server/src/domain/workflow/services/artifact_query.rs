@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use crate::domain::workflow::entities::workflow_execution::{ExecutionTree, RuntimeNodeExecution};
@@ -6,8 +7,8 @@ use crate::domain::workflow::{
     ResolvedWorkflowDefinition, TreeRootFact, WorkflowError,
 };
 
-use super::{fact_replay, reference};
-use crate::domain::workflow::{NodeFact, ResolvedItemsSource, WorkflowValue};
+use super::fact_replay;
+use crate::domain::workflow::{NodeFact, WorkflowValue};
 
 fn definition_id(record: &NodeFactRecord) -> Option<&NodeDefinitionId> {
     match &record.fact {
@@ -516,16 +517,16 @@ impl<'a> ArtifactQuery<'a> {
         );
         observations.sort_by_key(Observation::order);
         observations.dedup_by_key(|observation| observation.order());
-        let items = definition
+        let parameters = definition
             .fanout()
-            .map(|spec| self.fanout_items(start, spec))
+            .map(|spec| self.fanout_each_parameters(start, spec))
             .transpose()?
-            .flatten();
+            .unwrap_or_default();
         let mut aggregate =
             fact_replay::restore_artifact_scope(self.root, start, &definition.id, &self.workflow)
                 .map_err(WorkflowError::CorruptStoredState)?;
         aggregate
-            .replay_artifact_scope(start, items)
+            .replay_artifact_scope(start, parameters)
             .map_err(WorkflowError::CorruptStoredState)?;
         let mut settled_seq = start.seq;
         for (index, observation) in observations.iter().enumerate() {
@@ -585,49 +586,159 @@ impl<'a> ArtifactQuery<'a> {
             .map(|node| NodeArtifact { node, settled_seq }))
     }
 
-    /// Fanout の展開に使う items を決める。
+    /// Fanout の実行 `start` の input の値のうち、子の `each` が指すものを導く。
     ///
-    /// `items` が Artifact の field なら、同じ親スコープの中で `start` より前に始まった、
-    /// 供給元の定義を実行した NodeExecution の Artifact から取る。
-    /// 供給元の Artifact を導けないときは、その理由を文言に持つ `WorkflowError::CorruptStoredState` で失敗する。
-    fn fanout_items(
+    /// 返すのは、input のパラメータ名と値の組である。`each` を書いた子が無ければ空である。
+    /// 子ごとの動く回数と、子が受け取る要素は、この値から `FanoutExpansion::resolve` と
+    /// `ResolvedFanoutSpec::item` が決める。
+    /// input の値は、親が `inputs` に書いた配線の供給元から、`start` より前の事実で導く。
+    /// - `<Node>.<field>`: 同じ親スコープの中で `start` より前に始まった、その定義を実行した最新の
+    ///   NodeExecution の Artifact
+    /// - `request.<field>`: 実行木の request
+    /// - `input.<パラメータ>`: 親の NodeExecution の input の値。親の開始から、同じ規則で導く
+    /// - `item`: 親が Fanout のとき、親の実行の input の値から引いた、この実行の座標の要素
+    ///
+    /// 供給元の値を導けないときは、その理由を文言に持つ `WorkflowError::CorruptStoredState` で失敗する。
+    fn fanout_each_parameters(
         &self,
         start: &NodeFactRecord,
         spec: &ResolvedFanoutSpec,
-    ) -> Result<Option<Vec<crate::domain::workflow::WorkflowValue>>, WorkflowError> {
-        match &spec.items {
-            None => Ok(None),
-            Some(ResolvedItemsSource::Literal(items)) => Ok(Some(items.clone())),
-            Some(ResolvedItemsSource::ArtifactField { node, field_path }) => {
-                let source = start
-                    .meta
-                    .parent_id
-                    .as_ref()
-                    .and_then(|parent| self.children.get(parent.as_str()))
-                    .and_then(|children| {
-                        children.iter().rev().find(|candidate| {
-                            candidate.seq < start.seq && definition_id(candidate) == Some(node)
-                        })
-                    });
-                let value = source
-                    .map(|source| self.node_artifact(source, start.seq))
-                    .transpose()?
-                    .flatten()
-                    .and_then(|output| output.node.artifact);
-                value
-                    .as_ref()
-                    .and_then(|value| reference::resolve_value_at_path(value, field_path))
-                    .and_then(WorkflowValue::as_list)
-                    .map(<[_]>::to_vec)
-                    .map(Some)
-                    .ok_or_else(|| {
-                        WorkflowError::CorruptStoredState(format!(
-                            "fanout items source '{node}.{}' is unavailable or not an array",
-                            field_path.as_string()
-                        ))
-                    })
+    ) -> Result<Vec<(String, WorkflowValue)>, WorkflowError> {
+        self.parameters(
+            start,
+            spec.children
+                .iter()
+                .filter_map(|c| c.each.as_ref().map(|source| source.parameter()))
+                .collect(),
+        )
+    }
+
+    fn parameters(
+        &self,
+        start: &NodeFactRecord,
+        names: HashSet<&str>,
+    ) -> Result<Vec<(String, WorkflowValue)>, WorkflowError> {
+        use crate::domain::workflow::ResolvedInputSource as Source;
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let unavailable = |name: &str| {
+            WorkflowError::CorruptStoredState(format!(
+                "input '{name}' unavailable for {}",
+                start.meta.node_execution_id
+            ))
+        };
+        let missing = || {
+            let mut keys = names.iter().copied().collect::<Vec<_>>();
+            keys.sort_unstable();
+            unavailable(&keys.join("', '"))
+        };
+        let NodeFact::Started(fact) = &start.fact else {
+            return Err(missing());
+        };
+        let parent = fact.parent.as_ref().ok_or_else(missing)?;
+        let key = parent.parent_id.as_str();
+        let parent_start = *self
+            .by_node
+            .get(key)
+            .and_then(|rows| rows.first())
+            .filter(|row| row.seq < start.seq)
+            .ok_or_else(missing)?;
+        let node = definition_id(parent_start)
+            .and_then(|id| self.workflow.node(id))
+            .ok_or_else(missing)?;
+        let sequence = node
+            .sequence()
+            .and_then(|seq| seq.child(&fact.definition_id));
+        let fanout = node
+            .fanout()
+            .and_then(|spec| spec.children.get(parent.fanout_slot()?.child_index));
+        let inputs = sequence
+            .map(|child| &child.inputs)
+            .or_else(|| fanout.map(|child| &child.inputs))
+            .ok_or_else(missing)?;
+        let mut dependencies = HashSet::new();
+        let mut artifacts = HashMap::new();
+        let mut needs_item = false;
+        let selected = || {
+            inputs
+                .iter()
+                .filter(|(name, _)| names.contains(name.as_str()))
+        };
+        for (name, source) in selected() {
+            let missing = || unavailable(name);
+            match source {
+                Source::Request { .. } => {}
+                Source::ParentParameter { parameter, .. } => {
+                    dependencies.insert(parameter.as_str());
+                }
+                Source::Item { .. } => {
+                    needs_item = true;
+                    dependencies.insert(
+                        fanout
+                            .and_then(|child| child.each.as_ref())
+                            .ok_or_else(missing)?
+                            .parameter(),
+                    );
+                }
+                Source::NodeArtifact { node, .. } => {
+                    if let Entry::Vacant(entry) = artifacts.entry(node) {
+                        let prior =
+                            self.children
+                                .get(key)
+                                .and_then(|children| {
+                                    children.iter().rev().find(|r| {
+                                        r.seq < start.seq && definition_id(r) == Some(node)
+                                    })
+                                })
+                                .ok_or_else(missing)?;
+                        entry.insert(
+                            self.node_artifact(prior, start.seq)?
+                                .and_then(|a| a.node.artifact)
+                                .ok_or_else(missing)?,
+                        );
+                    }
+                }
             }
         }
+        let parent_values = self.parameters(parent_start, dependencies)?;
+        let request = WorkflowValue::String(self.root.request.clone());
+        let values = if sequence.is_some() {
+            super::reference::sequence_bindings(
+                selected(),
+                &request,
+                &parent_values.into_iter().collect(),
+                |node| artifacts.get(node),
+            )
+        } else {
+            let item = if needs_item {
+                Some(
+                    node.fanout()
+                        .ok_or_else(missing)?
+                        .item(parent.fanout_slot().ok_or_else(missing)?, &parent_values)
+                        .ok_or_else(missing)?,
+                )
+            } else {
+                None
+            };
+            let parameters: HashMap<_, _> = parent_values
+                .iter()
+                .map(|(key, value)| (key.as_str(), value))
+                .collect();
+            super::reference::fanout_bindings(
+                selected(),
+                |name| parameters.get(name).copied(),
+                Some(&request),
+                item,
+            )
+        };
+        if values.len() != names.len() {
+            let resolved: HashSet<_> = values.iter().map(|(name, _)| name.as_str()).collect();
+            if let Some(name) = names.difference(&resolved).min() {
+                return Err(unavailable(name));
+            }
+        }
+        Ok(values)
     }
 }
 

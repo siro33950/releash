@@ -370,18 +370,18 @@ impl WorkspaceStateReads {
                         .map_err(error)?,
                 ))
             }
-            T::Facets(worktree, kind) => {
-                return Ok(StateValue::Facets(
+            T::Prompts(worktree, kind) => {
+                return Ok(StateValue::Prompts(
                     self.workflow
-                        .list_facets(worktree.as_deref(), *kind)
+                        .list_prompts(worktree.as_deref(), *kind)
                         .await
                         .map_err(error)?,
                 ))
             }
-            T::Facet(worktree, kind, path) => {
-                return Ok(StateValue::Facet(
+            T::PromptFile(worktree, kind, path) => {
+                return Ok(StateValue::PromptFile(
                     self.workflow
-                        .get_facet(worktree.as_deref(), *kind, path)
+                        .get_prompt(worktree.as_deref(), *kind, path)
                         .await
                         .map_err(error)?,
                 ))
@@ -600,8 +600,8 @@ impl WorkspaceStateReads {
             | T::Workflows(_)
             | T::WorkflowNames(_)
             | T::Workflow(..)
-            | T::Facets(..)
-            | T::Facet(..)
+            | T::Prompts(..)
+            | T::PromptFile(..)
             | T::Diagnostics(_)
             | T::RepositoryLayer(_)
             | T::SessionTab(_)
@@ -654,7 +654,7 @@ impl WorkspaceStateReads {
 pub trait StateSubscriptionRead: Send + Sync {
     /// path `path` が、登録した Repository の worktree かを確かめる。そうでなければ失敗する。
     ///
-    /// worktree を対象に定義と Facet の層から読む購読の、初回の読み取りが失敗したときに、購読の開始が呼ぶ。
+    /// worktree を対象に定義と PromptFile の層から読む購読の、初回の読み取りが失敗したときに、購読の開始が呼ぶ。
     /// 失敗したときは、購読も監視も始めない。成功したときは、初回の失敗を配信して購読を始め、
     /// 層の変化で読み直す。
     async fn ensure_managed_worktree(&self, _path: &str) -> Result<(), StateReadError> {

@@ -2280,7 +2280,7 @@ pub async fn test_agent_session_repository_workflow子sessionの事実は元node
                         provider: ProviderKind::Codex,
                         model: None,
                         permission: None,
-                        facets: Default::default(),
+                        prompts: Default::default(),
                     },
                 ),
                 ..Default::default()
@@ -2749,15 +2749,13 @@ nodes:
   main:
     sequence:
       children:
-        - seed
-        - cycle:
-            rules:
-              - next: cycle
+        - seed: {next: cycle}
+        - cycle: {next: cycle}
   seed:
     session: {provider: codex}
   cycle:
     sequence:
-      children: [work]
+      children: [{work: {next: exit}}]
   work:
     session: {provider: codex, lifetime: singleton}
 ",

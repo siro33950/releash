@@ -11,9 +11,9 @@ use crate::adaptor::gateway::workflow::WorkflowRuntimeCommandGateway;
 use crate::domain::agent_session::aggregates::AgentSessionLifecycle;
 use crate::domain::provider_lifecycle::{ProviderKind, ProviderLifecycleScope};
 use crate::domain::workflow::{
-    ChildEntry, ExecutionStatus, FacetRefs, FanoutSpec, NodeCompletion, NodeCompletionSignalState,
-    NodeDefinition, NodeExecutionStatus, NodeKind, NodeKindName, SchemaDef, SequenceSpec,
-    SessionSpec, WorkflowDefinitionContent, WorkflowError,
+    ExecutionStatus, FanoutChild, FanoutSpec, Next, NodeCompletionSignalState, NodeDefinition,
+    NodeExecutionStatus, NodeKind, NodeKindName, SchemaDef, SequenceChild, SequenceSpec,
+    SessionPrompts, SessionSpec, Target, WorkflowDefinitionContent, WorkflowError,
 };
 use crate::domain::workflow::{
     ManagedWorktreeService, WorkflowDefinition, WorkflowDefinitionName,
@@ -167,11 +167,7 @@ enum NodeExecutionStatusResponse {
 
 struct AcceptanceWorkflowDefinitionResolver;
 
-fn acceptance_session_node(
-    name: &str,
-    provider: ProviderKind,
-    completion: NodeCompletion,
-) -> NodeDefinition {
+fn acceptance_session_node(name: &str, provider: ProviderKind, completion: bool) -> NodeDefinition {
     NodeDefinition {
         name: name.to_string(),
         kind: NodeKind::Session(SessionSpec {
@@ -179,15 +175,15 @@ fn acceptance_session_node(
             provider,
             model: None,
             permission: None,
-            facets: FacetRefs {
-                instruction: Some("facets/instructions/policy-confirmation.md".to_string()),
-                ..FacetRefs::default()
+            prompts: SessionPrompts {
+                user: vec!["facets/instructions/policy-confirmation.md".to_string()],
+                ..SessionPrompts::default()
             },
         }),
         artifact: None,
         input: Vec::new(),
-        completion,
-        worktree: None,
+        approval: completion,
+        isolated: false,
     }
 }
 
@@ -249,33 +245,36 @@ impl AcceptanceWorkflowDefinitionResolver {
             "singleton-loop" | "retry-agent" | "isolated-retry-agent"
         ) {
             use crate::domain::workflow::{
-                value_objects::{InputSourceRef, SessionLifetime},
-                InputParam, Rule, SequenceSpec,
+                value_objects::{SessionLifetime, ValueRef},
+                InputParam, SequenceSpec,
             };
-            let mut agent =
-                acceptance_session_node("agent", ProviderKind::Claude, NodeCompletion::default());
+            let mut agent = acceptance_session_node("agent", ProviderKind::Claude, false);
             if workflow_name == "isolated-retry-agent" {
-                agent.worktree = Some(crate::domain::workflow::WorktreeMode::Isolated);
+                agent.isolated = true;
             }
             agent.input.push(InputParam {
                 name: "context".into(),
                 contract: None,
             });
-            let mut child = ChildEntry::reference("agent");
+            let mut child = SequenceChild {
+                name: "agent".into(),
+                inputs: vec![],
+                loop_guard: None,
+                next: Next::To(Target::Exit),
+            };
             child
                 .inputs
-                .push(("context".into(), InputSourceRef::new("request")));
+                .push(("context".into(), ValueRef::new("request")));
             if workflow_name == "singleton-loop" {
                 let NodeKind::Session(session) = &mut agent.kind else {
                     unreachable!()
                 };
                 session.lifetime = SessionLifetime::Singleton;
-                child.rules = Some(vec![Rule::Next("agent".into())]);
+                child.next = Next::To(Target::Node("agent".into()));
             }
             let main = NodeDefinition {
                 name: "main".into(),
                 kind: NodeKind::Sequence(SequenceSpec {
-                    entry: None,
                     children: vec![child],
                 }),
                 ..Default::default()
@@ -295,21 +294,18 @@ impl AcceptanceWorkflowDefinitionResolver {
             let mut nodes = vec![NodeDefinition {
                 name: "fanout".to_string(),
                 kind: NodeKind::Fanout(FanoutSpec {
-                    children: child_names.iter().map(ChildEntry::reference).collect(),
-                    items: None,
+                    children: child_names.iter().map(FanoutChild::reference).collect(),
                 }),
                 artifact: None,
                 input: Vec::new(),
-                completion: NodeCompletion::default(),
-                worktree: None,
+                approval: false,
+                isolated: false,
             }];
-            nodes.extend(child_names.iter().map(|name| {
-                acceptance_session_node(
-                    name,
-                    ProviderKind::Claude,
-                    NodeCompletion::require_approval(),
-                )
-            }));
+            nodes.extend(
+                child_names
+                    .iter()
+                    .map(|name| acceptance_session_node(name, ProviderKind::Claude, true)),
+            );
             return Ok(WorkflowDefinitionContent {
                 name: workflow_name.to_string(),
                 description: "Workflow control-plane product acceptance".to_string(),
@@ -333,26 +329,17 @@ impl AcceptanceWorkflowDefinitionResolver {
                         name: "fanout".to_string(),
                         kind: NodeKind::Fanout(FanoutSpec {
                             children: vec![
-                                ChildEntry::reference("review-a"),
-                                ChildEntry::reference("review-b"),
+                                FanoutChild::reference("review-a"),
+                                FanoutChild::reference("review-b"),
                             ],
-                            items: None,
                         }),
                         artifact: None,
                         input: Vec::new(),
-                        completion: NodeCompletion::default(),
-                        worktree: None,
+                        approval: false,
+                        isolated: false,
                     },
-                    acceptance_session_node(
-                        "review-a",
-                        provider,
-                        NodeCompletion::require_approval(),
-                    ),
-                    acceptance_session_node(
-                        "review-b",
-                        provider,
-                        NodeCompletion::require_approval(),
-                    ),
+                    acceptance_session_node("review-a", provider, true),
+                    acceptance_session_node("review-b", provider, true),
                 ],
                 entry: "fanout".to_string(),
             });
@@ -365,14 +352,10 @@ impl AcceptanceWorkflowDefinitionResolver {
             _ => None,
         };
         if let Some(provider) = artifact_provider {
-            let completion = if matches!(
+            let completion = matches!(
                 workflow_name,
                 APPROVAL_ARTIFACT_CLAUDE_WORKFLOW | APPROVAL_ARTIFACT_CODEX_WORKFLOW
-            ) {
-                NodeCompletion::require_approval()
-            } else {
-                NodeCompletion::default()
-            };
+            );
             let mut node = acceptance_session_node("agent", provider, completion);
             node.artifact = Some("acceptance-result".to_string());
             return Ok(WorkflowDefinitionContent {
@@ -394,20 +377,12 @@ impl AcceptanceWorkflowDefinitionResolver {
             });
         }
         let (provider, completion, chained) = match workflow_name {
-            AUTO_CLAUDE_WORKFLOW => (ProviderKind::Claude, NodeCompletion::default(), false),
-            AUTO_CODEX_WORKFLOW => (ProviderKind::Codex, NodeCompletion::default(), false),
-            AUTO_CHAIN_CLAUDE_WORKFLOW => (ProviderKind::Claude, NodeCompletion::default(), true),
-            AUTO_CHAIN_CODEX_WORKFLOW => (ProviderKind::Codex, NodeCompletion::default(), true),
-            APPROVAL_CLAUDE_WORKFLOW => (
-                ProviderKind::Claude,
-                NodeCompletion::require_approval(),
-                false,
-            ),
-            APPROVAL_CODEX_WORKFLOW => (
-                ProviderKind::Codex,
-                NodeCompletion::require_approval(),
-                false,
-            ),
+            AUTO_CLAUDE_WORKFLOW => (ProviderKind::Claude, false, false),
+            AUTO_CODEX_WORKFLOW => (ProviderKind::Codex, false, false),
+            AUTO_CHAIN_CLAUDE_WORKFLOW => (ProviderKind::Claude, false, true),
+            AUTO_CHAIN_CODEX_WORKFLOW => (ProviderKind::Codex, false, true),
+            APPROVAL_CLAUDE_WORKFLOW => (ProviderKind::Claude, true, false),
+            APPROVAL_CODEX_WORKFLOW => (ProviderKind::Codex, true, false),
             _ => {
                 return Err(WorkflowError::Validation(format!(
                     "unknown acceptance workflow '{workflow_name}'"
@@ -420,18 +395,27 @@ impl AcceptanceWorkflowDefinitionResolver {
                 NodeDefinition {
                     name: "main".to_string(),
                     kind: NodeKind::Sequence(SequenceSpec {
-                        entry: None,
                         children: vec![
-                            ChildEntry::reference("agent-first"),
-                            ChildEntry::reference("agent-second"),
+                            SequenceChild {
+                                name: "agent-first".into(),
+                                inputs: vec![],
+                                loop_guard: None,
+                                next: Next::To(Target::Node("agent-second".into())),
+                            },
+                            SequenceChild {
+                                name: "agent-second".into(),
+                                inputs: vec![],
+                                loop_guard: None,
+                                next: Next::To(Target::Exit),
+                            },
                         ],
                     }),
                     artifact: None,
                     input: Vec::new(),
-                    completion: NodeCompletion::default(),
-                    worktree: None,
+                    approval: false,
+                    isolated: false,
                 },
-                acceptance_session_node("agent-first", provider, completion.clone()),
+                acceptance_session_node("agent-first", provider, completion),
                 acceptance_session_node("agent-second", provider, completion),
             ]
         } else {
@@ -575,7 +559,7 @@ impl WorkflowControlPlaneAcceptanceHost {
         let workflows = data_dir.join("acceptance-workflows");
         std::fs::create_dir_all(&workflows).map_err(|e| e.to_string())?;
         std::fs::write(workflows.join(format!("{AUTO_CODEX_WORKFLOW}.yml")),
-            "description: Codex session\nnodes:\n  main:\n    session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}\n"
+            "description: Codex session\nnodes:\n  main:\n    session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}\n"
         ).map_err(|e| e.to_string())?;
         let mut config = ReleashConfig::default();
         config
@@ -687,7 +671,7 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
                 state_changes: crate::acceptance_test_support::state_subscriptions(),
             };
         use crate::adaptor::gateway::workflow::{
-            facet_repository::WorkflowFacetFileRepository,
+            prompt_file_repository::WorkflowPromptFileRepository,
             runtime_command_gateway::{
                 ExecutionTreeFactRepository, NodeDefinitionIds, NodeExecutionIds,
             },
@@ -696,7 +680,7 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
         use crate::usecase::workflow::execution_progress::{
             ExecutionProgressDependencies, ExecutionProgressUsecase,
         };
-        let facets = Arc::new(WorkflowFacetFileRepository);
+        let prompts = Arc::new(WorkflowPromptFileRepository);
         let gateway = Arc::new(WorkflowRuntimeCommandGateway::new(
             dependencies.clone(),
             work.retrying.clone(),
@@ -734,7 +718,7 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             Arc::new(crate::adaptor::gateway::app_config::AppConfig::new(Default::default(), config.data_dir.clone())),
             Arc::new(crate::adaptor::gateway::workflow::ExecutionTreeArchiveFactRepository::new(store.clone())),
             Arc::new(crate::usecase::worktree_operation::WorktreeOperations::new(Arc::new(crate::adaptor::gateway::repository::worktree_operation::FileWorktreeOperationLocks::new(&config.data_dir)))),
-            session_tabs, composition.availability_reader.clone(), facets, crate::domain::workflow::DefinitionOrigins::new(
+            session_tabs, composition.availability_reader.clone(), prompts, crate::domain::workflow::DefinitionOrigins::new(
                 crate::domain::workflow::WorkflowDirectory::new(workflows_dir.clone()),
                 crate::test_support::integration::workflow::builtin_directory(),
             ),

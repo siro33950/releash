@@ -23,9 +23,9 @@ pub async fn seed_workflow_session_facts(
     seed: WorkflowSessionFactSeed<'_>,
 ) -> Result<(), String> {
     use crate::domain::workflow::{
-        ChildEntry, ExecutionParentRef, ExecutionTreeLaunch, NodeDefinition, NodeFact,
-        NodeFactMeta, NodeKind, NodeKindName, SequenceSpec, SessionAttachedFact, SessionSpec,
-        StartedFact, TreeRootFact, WorkflowDefinitionContent,
+        ExecutionParentRef, ExecutionTreeLaunch, Next, NodeDefinition, NodeFact, NodeFactMeta,
+        NodeKind, NodeKindName, SequenceChild, SequenceSpec, SessionAttachedFact, SessionSpec,
+        StartedFact, Target, TreeRootFact, WorkflowDefinitionContent,
     };
 
     if !super::fact_log::read_tree_records(store, seed.workflow_execution_id)
@@ -43,13 +43,17 @@ pub async fn seed_workflow_session_facts(
             NodeDefinition {
                 name: "main".to_string(),
                 kind: NodeKind::Sequence(SequenceSpec {
-                    entry: None,
-                    children: vec![ChildEntry::reference("impl")],
+                    children: vec![SequenceChild {
+                        name: "impl".into(),
+                        inputs: vec![],
+                        loop_guard: None,
+                        next: Next::To(Target::Exit),
+                    }],
                 }),
                 artifact: None,
                 input: Vec::new(),
-                completion: crate::domain::workflow::NodeCompletion::default(),
-                worktree: None,
+                approval: false,
+                isolated: false,
             },
             NodeDefinition {
                 name: "impl".to_string(),
@@ -58,12 +62,12 @@ pub async fn seed_workflow_session_facts(
                     provider: seed.provider,
                     model: None,
                     permission: None,
-                    facets: Default::default(),
+                    prompts: Default::default(),
                 }),
                 artifact: None,
                 input: Vec::new(),
-                completion: crate::domain::workflow::NodeCompletion::default(),
-                worktree: None,
+                approval: false,
+                isolated: false,
             },
         ],
         entry: "main".to_string(),
@@ -256,7 +260,7 @@ pub async fn seed_unavailable_definition(
     use crate::adaptor::gateway::local_event_store::node_events::NewNodeEventRow;
     use crate::domain::workflow::*;
     let content = super::test_helpers::parse_workflow_yaml(
-        "name: stored-workflow\ndescription: test\nnodes:\n  main: {sequence: {children: [command, session]}}\n  command: {command: printf kept}\n  session: {session: {provider: codex}}\n  unused: {command: 'true'}",
+        "name: stored-workflow\ndescription: test\nnodes:\n  main: {sequence: {children: [{command: {next: session}}, {session: {next: exit}}]}}\n  command: {command: {run: printf kept}}\n  session: {session: {provider: codex}}\n  unused: {command: {run: 'true'}}",
     ).unwrap();
     let mut next = 0;
     let definition = content
@@ -290,7 +294,7 @@ pub async fn seed_unavailable_definition(
         .iter_mut()
         .find(|node| node["id"] == unavailable_id.as_str())
         .unwrap();
-    node["completion"] = serde_json::json!("unsupported");
+    node["approval"] = serde_json::json!("unsupported");
     store
         .append_node_event(
             NewNodeEventRow {

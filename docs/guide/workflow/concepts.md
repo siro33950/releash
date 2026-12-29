@@ -73,35 +73,34 @@ Sequence の Artifact は、通った子の Artifact を、子の名前をキー
 
 ### Fanout の Artifact
 
-Fanout の Artifact は、子の Artifact を集めた object です。キーの付け方は、要素ごとに展開するかどうかで変わります。
-
-- 要素ごとに展開しない場合、キーは子の名前です。
+Fanout の Artifact は、子の Artifact を、子の名前をキーにして集めた object です。
 
 ```json
 { "lint": { "ok": true, "exit_code": 0, "stdout": "", "stderr": "", "duration": 900 }, "test": { "ok": false, "exit_code": 1, "stdout": "", "stderr": "...", "duration": 4200 } }
 ```
 
-- 要素ごとに展開する場合、キーは 0 から始まる展開順の番号です。
+- 配列の要素ごとに動かす子のキーの値は、0 から始まる要素の番号をキーにして、回ごとの Artifact を集めた object です。
 
 ```json
-{ "0": { "approved": true }, "1": { "approved": false } }
+{ "review_one": { "0": { "approved": true }, "1": { "approved": false } } }
 ```
 
 - Artifact を持たない子のキーは残り、値が `null` になります。
+- 配列が空で一度も動かなかった子のキーの値は、空の object になります。
 
 ## Contract
 
 Contract は Artifact と input の型です。JSON の object・array・string・boolean・integer・number を、必須の field と string の列挙値付きで表します。
 
 - Session と Command の Artifact の Contract は object にします。
-- 分岐の条件に使う field は、Contract の必須 field にします。
+- 分岐の条件に使う field は、Contract に宣言します。必須の field でなくてもかまいません。
 - `worktree` と、Command の標準の結果 field（`ok` など）は Releash が加える field なので、Contract に宣言できません。
 
 ## input と配線
 
 Node は、受け取るパラメータを input として宣言します。値は、その Node を子に持つ Sequence / Fanout の側で、どこから渡すかを配線します。
 
-- Node の本文（Session の facet、Command の command）は、パラメータ名だけを参照します。値の出どころは配線にだけ書きます。同じ Node を別の場所で使っても、本文を変える必要はありません。
+- Session に渡すファイルの本文と、Command の環境変数の指定は、パラメータ名だけを参照します。値の出どころは配線にだけ書きます。同じ Node を別の場所で使っても、これらを変える必要はありません。
 - input には型を付けられます。型を付けると、渡す値と参照する field が、定義を読み込むときに検査されます。
 
 配線で値の出どころにできるもの（供給元）は次のとおりです。
@@ -112,28 +111,27 @@ Node は、受け取るパラメータを input として宣言します。値�
 | 兄弟の Node | 同じ Sequence の中で先に実行された Node の Artifact |
 | 兄弟の Node の field | その Artifact の field。`.` で区切って何段でも辿れる |
 | 親のパラメータ | 親の Sequence / Fanout 自身が受け取った input |
-| items | Fanout が展開している要素（Fanout の子だけ） |
+| item | その回の要素（配列の要素ごとに動かす Fanout の子だけ） |
 
 - Fanout の子は並列に動くので、兄弟の Artifact を受け取れません。外の値は親の input を経由して渡します。
-- Sequence や Fanout の Artifact の中も、`<Sequence>.<子>.<field>` や `<Fanout>.<キー>.<field>` のように辿れます。
+- Sequence や Fanout の Artifact の中も、`<Sequence>.<子>.<field>` や `<Fanout>.<子>.<field>` のように辿れます。配列の要素ごとに動かす子の Artifact は、`<Fanout>.<子>.<要素の番号>.<field>` で辿ります。
 
 ## 進行と分岐
 
-Sequence は、子を並べた順に進みます。
+Sequence は、先頭の子から始まり、子ごとに書いた行き先へ進みます。
 
-- 分岐の指定が無い子の後は、次の子へ進みます。最後の子の後で Sequence は終わります。
-- 開始する子を指定できます。指定しなければ先頭から始まります。
-- 子ごとに、次にどこへ進むかを指定できます。
+- 子ごとに、次にどこへ進むかを必ず書きます。並べた順に次の子へ進む場合も、行き先を書きます。
+- 行き先には、同じ Sequence の子か、Sequence の終了を書きます。
 
 | 指定 | 振る舞い |
 | --- | --- |
 | 無条件 | 常に指定した Node へ進む |
-| 真偽 | Artifact の boolean field が true なら一方、false ならもう一方へ進む。複数の field を and / or で組み合わせられる |
-| 列挙 | Artifact の string field の値ごとに進む先を決める |
-| 回数制限 | この子へ進もうとしたとき、すでに上限の回数だけ実行していたら、代わりに指定した Node へ進む |
-| 終了 | どこにも進まず、Sequence を終える |
+| 真偽 | その子の Artifact の boolean field が true なら一方、false ならもう一方へ進む |
+| 列挙 | その子の Artifact の string field の値ごとに進む先を決める。どの値にも当たらないときの行き先も書く |
+| 回数制限 | この子へ進もうとしたとき、すでに上限の回数だけ実行していたら、代わりに指定した行き先へ進む |
+| 終了 | Sequence を終える |
 
-- 条件に使う field が Artifact に無い場合、真偽の条件は false として扱います。列挙の条件は、どの値にも当たりません。
+- 条件に使う field が Artifact に無い場合、真偽の条件は false のときの行き先へ進みます。列挙の条件は、どの値にも当たらないときの行き先へ進みます。
 - 前の子へ戻ってループを作る場合は、ループのどこかに回数制限が必要です。
 - 比較や計算の式は書けません。分岐に使う boolean や列挙値は、Session か Command の Artifact として作ります。
 
@@ -142,15 +140,15 @@ Sequence は、子を並べた順に進みます。
 Fanout は、子を並列に実行します。
 
 - 子を並べるだけの場合、並べた Node がそれぞれ一度ずつ動きます。
-- 配列を要素ごとに展開する場合、要素の数だけ子を動かし、各要素を子の input に渡します。配列には、Artifact の配列 field か、配列の値を使います。
-- 要素ごとの展開と複数の子を組み合わせると、要素 × 子の数だけ動きます。
+- 子に配列を指定すると、その子は要素の数だけ動き、各要素を input に受け取ります。配列には、Fanout 自身が受け取った input か、その field を指定します。
+- 一つの Fanout に、一度だけ動く子と、要素ごとに動く子を混ぜられます。
 
 ## 完了
 
 Node の完了条件は種類ごとに決まっています（[Node](#node) の表）。Session の完了は次のとおりです。
 
 - agent は、作業を終えたら提出コマンドを実行して成果を提出し、応答を終えます。この2つが揃うと Session は完了します。順番は問いません。
-- 提出コマンドの使い方は、Releash が agent への指示の末尾に書き加えます。定義や facet に書く必要はありません。
+- 提出コマンドの使い方は、Releash が agent への指示の末尾に書き加えます。定義や Session に渡すファイルに書く必要はありません。
 - Contract を宣言した Session では、Contract に合う成果を含む提出だけが受け付けられます。
 
 完了には、承認を加えられます。
@@ -182,35 +180,33 @@ Node は、起動時に選んだ worktree で動きます。Node ごとに、別
 
 | 指定 | 振る舞い |
 | --- | --- |
-| 共有（既定） | 親の Node と同じ worktree で動く |
-| 隔離 | 実行のたびに、親の worktree の HEAD から新しい branch と worktree を作って動く |
+| 隔離しない（既定） | 親の Node と同じ worktree で動く |
+| 隔離する | 実行のたびに、親の worktree の HEAD から新しい branch と worktree を作って動く |
 
 - 隔離した Node の Artifact には、`worktree` として `branch` と `path` が入ります。後続の Node はこれを参照できます。
 - Sequence / Fanout を隔離すると、子はすべてその一つの worktree で動きます。Fanout の子を隔離すると、子ごとに別の worktree になります。
 - 隔離した worktree の成果を元の worktree へ統合する処理は、Releash は行いません。worktree と branch も削除しません。統合は人か後続の Node が git で行います。
 
-## facet と指示
+## Session に渡すファイルと指示
 
-facet は、Session の agent に渡す指示を組み立てる Markdown の部品です。定義からは、ファイルのパスで参照します。役割ごとに3種類あり、種類は Session のどの欄にパスを書いたかで決まります。
+Session の agent に渡す文章は、Markdown のファイルに書きます。定義からは、ファイルのパスで参照します。ファイルの扱いは、Session のどちらの欄にパスを書いたかで決まります。
 
-| 種類 | 役割 | 一つの Session で参照できる数 |
+| 欄 | 本文の扱い | 一つの Session に書ける数 |
 | --- | --- | --- |
-| policy | 振る舞いの方針 | 1つ |
-| knowledge | 作業に必要な知識 | 複数 |
-| instruction | この Node でする作業 | 1つ |
+| system | provider の system prompt に足す | 複数 |
+| user | 最初の指示の本文にする | 複数 |
 
 Session を起動すると、次の順に空行で区切って連結した一つの文章が、最初の指示として agent に渡ります。
 
-1. policy
-2. knowledge（参照した順）
-3. instruction
-4. input の値（パラメータごとの見出しと JSON）
-5. 提出する成果の形の説明（Contract を宣言した場合）
-6. 提出コマンドの使い方
+1. user のファイルの本文（書いた順）
+2. input の値（パラメータごとの見出しと JSON）
+3. 提出する成果の形の説明（Contract を宣言した場合）
+4. 提出コマンドの使い方
 
-- 4 以降は Releash が書き加えます。
-- policy も、system prompt としてではなく、この文章の先頭として渡ります。
-- facet の本文では、Session の input の値を `{{ パラメータ名 }}` で埋め込めます。埋め込まなくても、input の値は 4 として渡ります。
+- 2 以降は Releash が書き加えます。
+- system のファイルの本文は、書いた順に空行で区切って連結し、最初の指示とは別に provider の system prompt に足します。会話を引き継いで provider を起動し直すときも足します。
+- ファイルの本文は、書いたとおりに渡ります。本文は input をパラメータ名で指し、値は 2 として渡ります。
+- どちらの欄も書かない Session には、2 以降だけが渡ります。
 
 ## 次に読むもの
 

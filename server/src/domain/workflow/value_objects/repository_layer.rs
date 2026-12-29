@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-/// 利用者が、登録した Repository の層の定義と Facet を、サーバが読んで使うことを認めたか。
+/// 利用者が、登録した Repository の層の定義と PromptFile を、サーバが読んで使うことを認めたか。
 ///
 /// 単位は登録した Repository で、その worktree の全部に共通である。
 /// 記録は、アプリ全体の設定（`AppConfig`）が持つ。Repository の中には記録しない。
@@ -61,11 +61,11 @@ impl ManagedWorktree {
         Path::new(self.path()).join(".releash")
     }
 
-    /// この worktree のリポジトリの層を、定義と Facet を探す層の並びに入れるかを返す。
+    /// この worktree のリポジトリの層を、定義と PromptFile を探す層の並びに入れるかを返す。
     ///
     /// 信用が `Trusted` のときだけ真。層のディレクトリがあるかは見ない。ディレクトリが無いときは、
     /// ファイルが無い層として扱う。`Undecided` と `Declined` では偽で、層の中のファイルは、定義、部品、
-    /// Facet のどれとしても読まない。
+    /// PromptFile のどれとしても読まない。
     pub fn searches_repository_layer(&self) -> bool {
         self.trust == RepositoryTrust::Trusted
     }
@@ -81,7 +81,7 @@ impl ManagedWorktree {
 
 /// 対象の worktree のリポジトリの層と、サーバがそれを読むかを利用者に示す材料。
 ///
-/// 層のディレクトリがあるかを持つ。定義と Facet を探す層の並びは、これを使わず、
+/// 層のディレクトリがあるかを持つ。定義と PromptFile を探す層の並びは、これを使わず、
 /// `ManagedWorktree::searches_repository_layer` で決まる。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RepositoryLayer {

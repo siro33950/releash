@@ -20,6 +20,10 @@ impl FieldPath {
         }
     }
 
+    /// 参照 `reference`（`<名前>` か `<名前>.<field>...`）を、先頭の名前と field path に分ける。
+    ///
+    /// 配線、`env`、`each`、`check`、`match` のどの参照も、ここで分ける。段の規則は場所によらず同じで、
+    /// 識別子の規則（[`super::NameSite::FieldPathSegment`]）に合わない段があれば失敗する。
     pub fn from_reference(reference: &str) -> Result<(String, Self), FieldPathError> {
         if reference.is_empty() {
             return Err(FieldPathError::EmptyReference);
@@ -38,24 +42,6 @@ impl FieldPath {
         let root = parts[0].to_string();
         let field_path = Self::new(parts.into_iter().skip(1));
         Ok((root, field_path))
-    }
-
-    pub fn from_dotted(value: &str) -> Result<Self, FieldPathError> {
-        if value.is_empty() {
-            return Err(FieldPathError::EmptyReference);
-        }
-        let segments = value.split('.').collect::<Vec<_>>();
-        if let Some((position, value)) = segments
-            .iter()
-            .enumerate()
-            .find(|(_, segment)| segment.is_empty())
-        {
-            return Err(FieldPathError::InvalidSegment {
-                position,
-                value: (*value).to_string(),
-            });
-        }
-        Ok(Self::new(segments))
     }
 
     pub fn to_reference(&self, root: &str) -> Result<String, FieldPathError> {
@@ -89,10 +75,6 @@ impl FieldPath {
     pub fn as_string(&self) -> String {
         self.segments.join(".")
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.segments.is_empty()
-    }
 }
 
 impl std::fmt::Display for FieldPath {
@@ -101,15 +83,9 @@ impl std::fmt::Display for FieldPath {
     }
 }
 
+/// field path の 1 段に書ける名前かを返す。規則は `NameSite::FieldPathSegment` にある。
 pub(crate) fn is_valid_segment(value: &str) -> bool {
-    let mut chars = value.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    first.is_ascii_alphanumeric()
-        && chars.all(|character| {
-            character.is_ascii_alphanumeric() || character == '-' || character == '_'
-        })
+    super::NameSite::FieldPathSegment.check(value).is_ok()
 }
 
 #[cfg(test)]

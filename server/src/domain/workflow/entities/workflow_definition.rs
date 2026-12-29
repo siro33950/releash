@@ -1,14 +1,12 @@
 use crate::domain::workflow::{
-    services::facet_loading::{
-        facet_content_diagnostics, facet_diagnostic, facet_references, MissingFacetReference,
-    },
-    value_objects::diagnostic::{DiagnosticStage, Severity},
-    DefinitionOrigin, FacetPath,
+    services::prompt_loading::{prompt_diagnostic, prompt_references, MissingPromptReference},
+    value_objects::diagnostic::Severity,
+    DefinitionErrorKind, DefinitionOrigin, DiagnosticKind, PromptPath,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::domain::workflow::services::facet_loading::ResolvedFacets;
+use crate::domain::workflow::services::prompt_loading::ResolvedPrompts;
 use crate::domain::workflow::value_objects::diagnostic::{DiagnosticItem, DiagnosticSpan};
 use crate::domain::workflow::{
     CatalogEntry, DefinitionFile, WorkflowDefinitionContent, WorkflowError,
@@ -26,7 +24,7 @@ pub enum ParsedDefinition {
         node_spans: HashMap<String, DiagnosticSpan>,
     },
     /// ファイルを読めなかった、または解釈か検査で Error の Diagnostic が出た。
-    /// その Diagnostic を持つ。Facet の参照の Diagnostic は含まない。
+    /// その Diagnostic を持つ。`prompts` のファイルについての Diagnostic は含まない。
     Invalid(Vec<DiagnosticItem>),
 }
 
@@ -97,30 +95,28 @@ impl WorkflowDefinition {
     /// 次の順に並べる。どの Diagnostic も、対象の workflow 名と対象のファイルを持つ。
     ///
     /// 1. `CatalogEntry::diagnostics` の Diagnostic
-    /// 2. builtin の定義では、`WFI000` の Info（`ビルトインワークフロー '<名前>'`）
+    /// 2. builtin の定義では、`DiagnosticKind::BuiltinWorkflow` の知らせ（`ビルトインワークフロー '<名前>'`）
     /// 3. `ParsedDefinition::Invalid` の Diagnostic。ファイルを読めなかった定義では、Repository が作る
-    ///    `WFS001` の Error 1 件である
-    /// 4. Session の `facets` の指定ごとの Diagnostic。位置は、その Node の定義ファイルの中の位置である。
-    ///    - 書き方に合わない指定（`FacetPath::new` の失敗）は `FAC001` の Error
-    ///    - `facets` に使われるファイルが無いパスは `FAC002` の Error。message は `MissingFacetReference` が決める
-    ///    - 使われる Facet の本文が、その Node で解決できない値を参照しているときは、
-    ///      `facet_loading::facet_content_diagnostics` の Diagnostic
-    pub fn diagnostics(&self, facets: &ResolvedFacets) -> Vec<DiagnosticItem> {
+    ///    `DiagnosticKind::Syntax` の Error 1 件である
+    /// 4. Session の `prompts` の指定ごとの Diagnostic。位置は、その Node の定義ファイルの中の位置である。
+    ///    - 書き方に合わない指定（`PromptPath::new` の失敗）は、値の形の誤り（`DefinitionErrorKind::InvalidValue`）。
+    ///      message は `InvalidPromptPath` が決める。ファイルは探さない
+    ///    - 使われるファイルがどの層にも無いパスは、解決できない参照（`DefinitionErrorKind::UnresolvedReference`）。
+    ///      message は `MissingPromptReference` が決める
+    ///
+    ///    ファイルの本文は検査しない。`prompts` を書かない Session に、Diagnostic は無い。
+    pub fn diagnostics(&self, prompts: &ResolvedPrompts) -> Vec<DiagnosticItem> {
         let mut items = self.diagnostics.clone();
         let name = self.entry.name();
         let file = self.entry.files()[0].file();
         if self.entry.origin() == DefinitionOrigin::Builtin {
             let info = DiagnosticItem {
-                code: "WFI000".into(),
-                severity: Severity::Info,
-                stage: DiagnosticStage::for_code("WFI000"),
-                span: None,
-                message: format!("ビルトインワークフロー '{name}'"),
                 workflow_name: Some(name.into()),
-                node_name: None,
-                facet: None,
-                field: None,
                 file: Some(file.clone()),
+                ..DiagnosticItem::new(
+                    DiagnosticKind::BuiltinWorkflow,
+                    format!("ビルトインワークフロー '{name}'"),
+                )
             };
             items.insert(
                 if self.entry.readable_file().is_some() {
@@ -134,54 +130,40 @@ impl WorkflowDefinition {
         let Ok(content) = self.content() else {
             return items;
         };
-        for (node, kind, spec) in facet_references(content) {
+        for (node, kind, spec) in prompt_references(content) {
             let mut add = |mut item: DiagnosticItem| {
                 item.span = self.node_spans.get(node).cloned();
                 item.file = Some(file.clone());
                 items.push(item);
             };
-            let path = match FacetPath::new(spec) {
+            let path = match PromptPath::new(spec) {
                 Ok(path) => path,
                 Err(error) => {
-                    add(facet_diagnostic(
+                    add(prompt_diagnostic(
                         name,
                         node,
                         kind,
                         spec,
-                        error.diagnostic_code(),
+                        DefinitionErrorKind::InvalidValue.into(),
                         error.to_string(),
                     ));
                     continue;
                 }
             };
-            let Some(facet) = facets.used(&path) else {
-                let error = MissingFacetReference {
+            if prompts.used(&path).is_none() {
+                let error = MissingPromptReference {
                     node: node.into(),
                     kind,
                     path,
                 };
-                add(facet_diagnostic(
+                add(prompt_diagnostic(
                     name,
                     node,
                     kind,
                     spec,
-                    error.diagnostic_code(),
+                    DefinitionErrorKind::UnresolvedReference.into(),
                     error.to_string(),
                 ));
-                continue;
-            };
-            if let Some(definition) = content.nodes.iter().find(|n| n.name == node) {
-                for item in facet_content_diagnostics(
-                    name,
-                    node,
-                    &definition.input,
-                    &content.schemas,
-                    kind,
-                    spec,
-                    facet.content(),
-                ) {
-                    add(item);
-                }
             }
         }
         items
@@ -190,16 +172,16 @@ impl WorkflowDefinition {
     /// 起動に使う内容を返す。
     ///
     /// [`Self::diagnostics`] に Error が 1 件でもあれば、その Error の Diagnostic を全件持つ
-    /// `WorkflowError::Diagnostics` で失敗する。ファイルを読めなかった定義の `WFS001` も、この Error に入る。
+    /// `WorkflowError::Diagnostics` で失敗する。ファイルを読めなかった定義の Error も、この Error に入る。
     pub fn startable_content(
         &self,
-        facets: &ResolvedFacets,
+        prompts: &ResolvedPrompts,
     ) -> Result<&WorkflowDefinitionContent, WorkflowError> {
         let content = self.content().map_err(Clone::clone)?;
         let errors: Vec<_> = self
-            .diagnostics(facets)
+            .diagnostics(prompts)
             .into_iter()
-            .filter(|item| item.severity == Severity::Error)
+            .filter(|item| item.severity() == Severity::Error)
             .collect();
         if errors.is_empty() {
             Ok(content)

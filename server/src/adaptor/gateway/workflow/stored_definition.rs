@@ -42,6 +42,28 @@ impl TreeRootContext {
             .iter()
             .find(|node| node["id"].as_str() == Some(id))
     }
+
+    pub(super) fn system_prompts(
+        &self,
+        id: &str,
+    ) -> Result<crate::domain::workflow::SessionPrompts, String> {
+        use crate::domain::workflow::{PromptPath, SessionPrompts};
+        let Some(system) = self
+            .node(id)
+            .and_then(|node| node["kind"]["session"]["prompts"].get("system"))
+        else {
+            return Ok(SessionPrompts::default());
+        };
+        let system: Vec<String> = serde_json::from_value(system.clone())
+            .map_err(|error| format!("invalid prompts.system: {error}"))?;
+        for path in &system {
+            PromptPath::new(path).map_err(|error| error.to_string())?;
+        }
+        Ok(SessionPrompts {
+            system,
+            ..Default::default()
+        })
+    }
 }
 
 pub(crate) fn session_definition_ids(

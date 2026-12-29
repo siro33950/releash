@@ -42,20 +42,19 @@ impl IsolatedWorktree {
     }
 }
 
+/// Node が、親の worktree を使うか、新しい worktree で動くか。定義の `isolated` の値から作る。
 #[derive(Debug, Clone, Copy)]
 pub struct WorktreeInheritance {
-    mode: super::WorktreeMode,
+    isolated: bool,
 }
 
 impl WorktreeInheritance {
-    pub fn new(mode: Option<super::WorktreeMode>) -> Self {
-        Self {
-            mode: mode.unwrap_or_default(),
-        }
+    pub fn new(isolated: bool) -> Self {
+        Self { isolated }
     }
 
     pub fn is_isolated(self) -> bool {
-        self.mode.is_isolated()
+        self.isolated
     }
 
     pub fn for_attempt(

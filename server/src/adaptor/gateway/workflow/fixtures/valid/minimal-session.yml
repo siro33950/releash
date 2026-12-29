@@ -1,7 +1,9 @@
+---
 description: valid single node workflow
 nodes:
   main:
     session:
       provider: claude
-      facets:
-        instruction: implement
+      prompts:
+        user:
+        - implement

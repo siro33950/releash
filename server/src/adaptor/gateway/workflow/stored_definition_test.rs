@@ -3,7 +3,7 @@ use super::*;
 const ENTRY: &str = "00000000-0000-4000-8000-000000000001";
 
 fn command_nodes() -> Value {
-    serde_json::json!([{"id":ENTRY,"name":"main","kind":{"command":{"command":"true"}},"input":[],"completion":{}}])
+    serde_json::json!([{"id":ENTRY,"name":"main","kind":{"command":{"run":"true"}},"input":[],"approval":false,"isolated":false}])
 }
 
 fn started_detail(nodes: Value) -> String {
@@ -145,4 +145,23 @@ fn test_保存定義_同じ表示名のsessionも定義idで読み分ける() {
         "codex"
     );
     assert!(root.node("report").is_none());
+}
+
+#[test]
+fn test_起動時の本文_保存された指定の型とパスの誤りを区別する() {
+    for (system, reason) in [
+        (serde_json::json!(42), "invalid type"),
+        (serde_json::json!(["../a.md"]), "../a.md"),
+    ] {
+        // Given
+        let detail = started_detail(
+            serde_json::json!([{"id":ENTRY,"kind":{"session":{"prompts":{"system":system}}}}]),
+        );
+        let record: Value = serde_json::from_str(&detail).unwrap();
+        let root: TreeRootContext = serde_json::from_value(record["root"].clone()).unwrap();
+        // When
+        let error = root.system_prompts(ENTRY).unwrap_err();
+        // Then
+        assert!(error.contains(reason), "{error}");
+    }
 }

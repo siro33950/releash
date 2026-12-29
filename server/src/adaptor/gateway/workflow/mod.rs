@@ -1,11 +1,9 @@
 //! Workflow gateway implementations for the clean architecture ports.
 //!
-//! Workflow definitions, diagnostics, and facets remain file-backed. Runtime
+//! Workflow definitions, diagnostics, and prompts remain file-backed. Runtime
 //! execution state and events use the fixed SQLite local event store.
 
-mod completion_wire;
 mod execution_parent_wire;
-mod predicate_wire;
 
 pub(crate) mod definition_repository;
 pub(crate) mod diagnostics;
@@ -14,12 +12,12 @@ pub(crate) mod event_log_writer;
 pub(crate) mod execution_archive_repository;
 pub(crate) mod execution_projection_repository;
 
-pub(crate) mod facet_repository;
 pub(crate) mod fact_codec;
 pub(crate) mod fact_log;
 pub(crate) mod failure_wire;
 pub(crate) mod lua;
 pub(crate) mod node_process;
+pub(crate) mod prompt_file_repository;
 pub(crate) mod runtime_command_gateway;
 
 pub(crate) mod schema;

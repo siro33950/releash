@@ -3,8 +3,8 @@ pub(crate) use shared::register_shared;
 
 pub(crate) mod definition;
 pub(crate) mod diagnostics;
-pub(crate) mod facet;
 pub(crate) mod output;
+pub(crate) mod prompt;
 pub(crate) mod runtime;
 
 // ---- [05] read-only execution 観測 API ----

@@ -106,13 +106,85 @@ impl ExecutionParentRef {
     }
 }
 
-/// fanout 展開の座標（宣言順上の位置）。
+/// Fanout の展開の座標。子の位置と、`each` を書いた子の要素の番号である。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FanoutSlot {
+    /// `each` を書いた子の、0 から始まる要素の番号。`each` を書かない子では無い。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub item_index: Option<usize>,
+    /// children の中の、子の位置。
     pub child_index: usize,
+}
+
+/// Fanout の 1 回の実行が決めた、子ごとの動く回数。
+///
+/// children の順に、`each` を書いた子の要素の数を持つ。`each` を書かない子は数を持たず、1 回動く。
+/// 要素の値は持たない。値は、Fanout 自身の input の値から `ResolvedFanoutSpec::item` で引く。
+/// 作るのは [`Self::resolve`] だけである。決めた後は変わらない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FanoutExpansion {
+    item_counts: Vec<Option<usize>>,
+}
+
+impl FanoutExpansion {
+    /// Fanout の定義 `spec` と、Fanout 自身の input の値 `parameters` から、子ごとの動く回数を決める。
+    ///
+    /// `each` を書いた子の回数は、`each` の指す input の値（field path があれば、その先の値）の配列の
+    /// 要素の数である。その値が無いとき、配列でないときは、`WorkflowError::Validation`
+    /// （`fanout each source '<参照>' is unavailable or not an array`）で失敗する。
+    /// 要素が 0 個の配列は失敗ではない。その子は 1 回も動かない。
+    pub fn resolve(
+        spec: &super::ResolvedFanoutSpec,
+        parameters: &[(String, super::WorkflowValue)],
+    ) -> Result<Self, crate::domain::workflow::WorkflowError> {
+        let mut item_counts = Vec::with_capacity(spec.children.len());
+        for child in &spec.children {
+            item_counts.push(
+                child
+                    .each
+                    .as_ref()
+                    .map(|each| {
+                        each.array(parameters).map(<[_]>::len).ok_or_else(|| {
+                            crate::domain::workflow::WorkflowError::validation(format!(
+                                "fanout each source '{}' is unavailable or not an array",
+                                each.as_string()
+                            ))
+                        })
+                    })
+                    .transpose()?,
+            );
+        }
+        Ok(Self { item_counts })
+    }
+
+    /// 子ごとの要素の数を、children の順に返す。`each` を書かない子は None である。
+    pub fn item_counts(&self) -> &[Option<usize>] {
+        &self.item_counts
+    }
+
+    /// 動かす座標を全件返す。順序は children の順で、同じ子の中では要素の番号の昇順である。
+    ///
+    /// `each` を書かない子は、要素の番号を持たない座標 1 つである。`each` を書いた子は、要素ごとに
+    /// 座標 1 つである。
+    pub fn slots(&self) -> Vec<FanoutSlot> {
+        let mut slots = Vec::with_capacity(self.slot_count());
+        for (child_index, count) in self.item_counts.iter().enumerate() {
+            for i in 0..count.unwrap_or(1) {
+                slots.push(FanoutSlot {
+                    child_index,
+                    item_index: count.map(|_| i),
+                });
+            }
+        }
+        slots
+    }
+
+    /// 動かす座標の数を返す。Fanout は、この数の子の実行が全部完了したときに、本来の完了条件を満たす。
+    /// 0 のとき、Fanout は子を動かさずに完了条件を満たす。
+    pub fn slot_count(&self) -> usize {
+        self.item_counts.iter().map(|n| n.unwrap_or(1)).sum()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

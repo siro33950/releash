@@ -144,24 +144,20 @@ impl TryFrom<crate::usecase::repository_dto::BranchDto> for wire::BranchDto {
     }
 }
 
-impl TryFrom<crate::domain::workflow::ChildEntry> for wire::ChildEntryDto {
+impl TryFrom<crate::domain::workflow::SequenceChild> for wire::ChildEntryDto {
     type Error = String;
-    fn try_from(value: crate::domain::workflow::ChildEntry) -> Result<Self, String> {
+    fn try_from(value: crate::domain::workflow::SequenceChild) -> Result<Self, String> {
         Ok(Self {
             name: Some(cv(value.name)?),
         })
     }
 }
 
-impl TryFrom<crate::domain::workflow::CompletionRequirement> for wire::CompletionRequirementDto {
+impl TryFrom<crate::domain::workflow::FanoutChild> for wire::ChildEntryDto {
     type Error = String;
-    fn try_from(value: crate::domain::workflow::CompletionRequirement) -> Result<Self, String> {
+    fn try_from(value: crate::domain::workflow::FanoutChild) -> Result<Self, String> {
         Ok(Self {
-            value: Some(match value {
-                crate::domain::workflow::CompletionRequirement::Approval => {
-                    wire::completion_requirement_dto::Value::Approval as i32
-                }
-            }),
+            name: Some(cv(value.name)?),
         })
     }
 }
@@ -171,20 +167,23 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::DiagnosticItem> for wire:
     fn try_from(
         value: crate::adaptor::presenter::workflow_wire::DiagnosticItem,
     ) -> Result<Self, String> {
-        let (facet_path, facet_kind) = value
-            .facet
-            .map(|facet| (facet.path, facet.kind.canonical_name().to_owned()))
+        let code = value.code().to_owned();
+        let severity = value.severity();
+        let stage = value.stage();
+        let (prompt_path, prompt_kind) = value
+            .prompt
+            .map(|prompt| (prompt.path, prompt.kind.canonical_name().to_owned()))
             .unzip();
         Ok(Self {
-            code: Some(cv(value.code)?),
-            severity: Some(cv(value.severity)?),
-            stage: Some(cv(value.stage)?),
+            code: Some(cv(code)?),
+            severity: Some(cv(severity)?),
+            stage: Some(cv(stage)?),
             span: value.span.map(cv).transpose()?,
             message: Some(cv(value.message)?),
             workflow_name: value.workflow_name.map(cv).transpose()?,
             node_name: value.node_name.map(cv).transpose()?,
-            facet_path,
-            facet_kind,
+            prompt_path,
+            prompt_kind,
             file: value.file.as_ref().map(origin_file),
             field: value.field.map(cv).transpose()?,
         })
@@ -214,11 +213,11 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::DiagnosticReport>
                     })
                 })
                 .collect::<Result<_, String>>()?,
-            facets: value
-                .facets
+            prompts: value
+                .prompts
                 .into_iter()
                 .map(|f| {
-                    Ok(wire::DiagnosedFacet {
+                    Ok(wire::DiagnosedPrompt {
                         path: f.path.as_str().into(),
                         kind: f.kind.canonical_name().into(),
                         origin: origin(f.file.origin()),
@@ -259,11 +258,8 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::DiagnosticStage> for wire
                 crate::adaptor::presenter::workflow_wire::DiagnosticStage::Resolve => {
                     wire::diagnostic_stage::Value::Resolve as i32
                 }
-                crate::adaptor::presenter::workflow_wire::DiagnosticStage::Typecheck => {
-                    wire::diagnostic_stage::Value::Typecheck as i32
-                }
-                crate::adaptor::presenter::workflow_wire::DiagnosticStage::ControlFlow => {
-                    wire::diagnostic_stage::Value::ControlFlow as i32
+                crate::adaptor::presenter::workflow_wire::DiagnosticStage::Name => {
+                    wire::diagnostic_stage::Value::Name as i32
                 }
             }),
         })
@@ -334,25 +330,24 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::ExecutionStatusView>
     }
 }
 
-impl TryFrom<crate::domain::workflow::FacetRefs> for wire::FacetRefsDto {
+impl TryFrom<crate::domain::workflow::SessionPrompts> for wire::SessionPromptsDto {
     type Error = String;
-    fn try_from(value: crate::domain::workflow::FacetRefs) -> Result<Self, String> {
+    fn try_from(value: crate::domain::workflow::SessionPrompts) -> Result<Self, String> {
         Ok(Self {
-            policy: value.policy.map(cv).transpose()?,
-            knowledge: Some(cv(value.knowledge)?),
-            instruction: value.instruction.map(cv).transpose()?,
+            system: Some(cv(value.system)?),
+            user: Some(cv(value.user)?),
         })
     }
 }
 
-impl TryFrom<crate::domain::workflow::services::facet_loading::ReferencedFacet>
-    for wire::FacetSummaryDto
+impl TryFrom<crate::domain::workflow::services::prompt_loading::ReferencedPrompt>
+    for wire::PromptSummaryDto
 {
     type Error = String;
     fn try_from(
-        value: crate::domain::workflow::services::facet_loading::ReferencedFacet,
+        value: crate::domain::workflow::services::prompt_loading::ReferencedPrompt,
     ) -> Result<Self, String> {
-        let file = value.facet.file();
+        let file = value.prompt.file();
         Ok(Self {
             kind: Some(value.kind.canonical_name().into()),
             origin: origin(file.origin()),
@@ -362,27 +357,31 @@ impl TryFrom<crate::domain::workflow::services::facet_loading::ReferencedFacet>
     }
 }
 
-impl TryFrom<crate::domain::workflow::services::facet_loading::ReferencedFacet> for wire::FacetDto {
+impl TryFrom<crate::domain::workflow::services::prompt_loading::ReferencedPrompt>
+    for wire::PromptDto
+{
     type Error = String;
     fn try_from(
-        value: crate::domain::workflow::services::facet_loading::ReferencedFacet,
+        value: crate::domain::workflow::services::prompt_loading::ReferencedPrompt,
     ) -> Result<Self, String> {
-        let file = value.facet.file();
+        let file = value.prompt.file();
         Ok(Self {
             kind: value.kind.canonical_name().into(),
             origin: origin(file.origin()),
             path: file.relative_path().into(),
-            content: value.facet.content().into(),
+            content: value.prompt.content().into(),
             usage: value.usage.into_iter().map(cv).collect::<Result<_, _>>()?,
-            can_open_in_editor: value.facet.editor_paths().is_ok(),
+            can_open_in_editor: value.prompt.editor_paths().is_ok(),
         })
     }
 }
 
-impl TryFrom<crate::adaptor::presenter::workflow_wire::FacetUsageEntry> for wire::FacetUsageEntry {
+impl TryFrom<crate::adaptor::presenter::workflow_wire::PromptUsageEntry>
+    for wire::PromptUsageEntry
+{
     type Error = String;
     fn try_from(
-        value: crate::adaptor::presenter::workflow_wire::FacetUsageEntry,
+        value: crate::adaptor::presenter::workflow_wire::PromptUsageEntry,
     ) -> Result<Self, String> {
         Ok(Self {
             workflow_name: Some(cv(value.workflow_name)?),
@@ -396,7 +395,6 @@ impl TryFrom<crate::domain::workflow::FanoutSpec> for wire::FanoutSpecDto {
     fn try_from(value: crate::domain::workflow::FanoutSpec) -> Result<Self, String> {
         Ok(Self {
             children: Some(cv(value.children)?),
-            items: value.items.map(cv).transpose()?,
         })
     }
 }
@@ -468,25 +466,6 @@ impl TryFrom<crate::usecase::git_host::dto::IssueLabelDto> for wire::IssueLabelD
     }
 }
 
-impl TryFrom<crate::domain::workflow::ItemsSource> for wire::ItemsSourceDto {
-    type Error = String;
-    fn try_from(value: crate::domain::workflow::ItemsSource) -> Result<Self, String> {
-        Ok(Self {
-            variant: Some(match value {
-                crate::domain::workflow::ItemsSource::Literal(value) => {
-                    wire::items_source_dto::Variant::Literal(cv(value)?)
-                }
-                crate::domain::workflow::ItemsSource::ArtifactField { node, field_path } => {
-                    wire::items_source_dto::Variant::ArtifactField(cv(format!(
-                        "{node}.{}",
-                        field_path.as_string()
-                    ))?)
-                }
-            }),
-        })
-    }
-}
-
 impl TryFrom<crate::adaptor::presenter::notion::LabelPropertyView> for wire::LabelPropertyView {
     type Error = String;
     fn try_from(
@@ -505,15 +484,6 @@ impl TryFrom<wire::LabelPropertyView> for crate::adaptor::presenter::notion::Lab
         Ok(Self {
             name: cv(req(value.name, "name")?)?,
             property_type: cv(req(value.property_type, "property_type")?)?,
-        })
-    }
-}
-
-impl TryFrom<crate::domain::workflow::NodeCompletion> for wire::NodeCompletionDto {
-    type Error = String;
-    fn try_from(value: crate::domain::workflow::NodeCompletion) -> Result<Self, String> {
-        Ok(Self {
-            require: value.require.map(cv).transpose()?,
         })
     }
 }
@@ -545,26 +515,20 @@ impl TryFrom<crate::domain::workflow::NodeDefinition> for wire::NodeDefinitionDt
             name: Some(cv(value.name.clone())?),
             kind: Some(cv(value.kind_name())?),
             command: value
-                .command()
-                .map(|command| cv(command.to_string()))
+                .run()
+                .map(|run| {
+                    Ok::<_, String>(wire::CommandSpecDto {
+                        run: Some(cv(run.to_string())?),
+                    })
+                })
                 .transpose()?,
             session: value.session().cloned().map(cv).transpose()?,
             fanout: value.fanout().cloned().map(cv).transpose()?,
             sequence: value.sequence().cloned().map(cv).transpose()?,
             artifact: value.artifact.clone().map(cv).transpose()?,
             input: Some(cv(value.input.clone())?),
-            completion: (!value.completion.is_empty())
-                .then(|| cv(value.completion.clone()))
-                .transpose()?,
-            worktree: value
-                .worktree
-                .map(|mode| {
-                    cv(match mode {
-                        crate::domain::workflow::WorktreeMode::Shared => "shared",
-                        crate::domain::workflow::WorktreeMode::Isolated => "isolated",
-                    })
-                })
-                .transpose()?,
+            approval: value.approval,
+            isolated: value.isolated,
         })
     }
 }
@@ -1112,7 +1076,6 @@ impl TryFrom<crate::domain::workflow::SequenceSpec> for wire::SequenceSpecDto {
     type Error = String;
     fn try_from(value: crate::domain::workflow::SequenceSpec) -> Result<Self, String> {
         Ok(Self {
-            entry: value.entry.map(cv).transpose()?,
             children: Some(cv(value.children)?),
         })
     }
@@ -1148,7 +1111,7 @@ impl TryFrom<crate::domain::workflow::SessionSpec> for wire::SessionSpecDto {
                 .permission
                 .map(|permission| cv(permission.to_string()))
                 .transpose()?,
-            facets: Some(cv(value.facets)?),
+            prompts: Some(cv(value.prompts)?),
         })
     }
 }
@@ -1686,22 +1649,6 @@ impl TryFrom<wire::WorkspaceTabsStateDto>
     fn try_from(value: wire::WorkspaceTabsStateDto) -> Result<Self, String> {
         Ok(Self {
             editors: cv(req(value.editors, "editors")?)?,
-        })
-    }
-}
-
-impl TryFrom<crate::domain::workflow::WorktreeMode> for wire::WorktreeMode {
-    type Error = String;
-    fn try_from(value: crate::domain::workflow::WorktreeMode) -> Result<Self, String> {
-        Ok(Self {
-            value: Some(match value {
-                crate::domain::workflow::WorktreeMode::Shared => {
-                    wire::worktree_mode::Value::Shared as i32
-                }
-                crate::domain::workflow::WorktreeMode::Isolated => {
-                    wire::worktree_mode::Value::Isolated as i32
-                }
-            }),
         })
     }
 }

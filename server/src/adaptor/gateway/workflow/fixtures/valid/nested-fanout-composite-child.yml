@@ -1,3 +1,4 @@
+---
 description: fanout can reference a composite as its child
 nodes:
   main:
@@ -9,4 +10,5 @@ nodes:
       children:
       - worker
   worker:
-    command: echo work
+    command:
+      run: echo work

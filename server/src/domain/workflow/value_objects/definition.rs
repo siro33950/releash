@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::provider_lifecycle::ProviderKind;
 
-use super::{FanoutSlot, FieldPath, Predicate, WorkflowValue};
+use super::prompt::PromptKind;
+use super::{FanoutSlot, FieldPath};
 
 pub const MAX_NODES_PER_WORKFLOW: usize = 256;
 pub const MAX_FANOUT_CHILDREN: usize = 64;
@@ -10,26 +11,84 @@ pub const MAX_FANOUT_CHILDREN: usize = 64;
 /// root node の規約名。YAML に entry フィールドは持たず、loader が設定する。
 pub const MAIN_ENTRY_NODE_NAME: &str = "main";
 
-/// node 名として使用禁止の予約語（kind 名とフィールド名）。
-pub const RESERVED_NODE_NAMES: [&str; 14] = [
-    "command",
-    "session",
-    "fanout",
-    "sequence",
-    "input",
-    "artifact",
-    "completion",
-    "env",
-    "worktree",
-    "inputs",
-    "rules",
-    "items",
-    "entry",
-    "children",
-];
+/// 定義の中で名前を書く場所。場所ごとに、使えない語が違う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameSite {
+    /// workflow 名。定義ファイルの、拡張子を除いたファイル名である。
+    Workflow,
+    /// `nodes` の直下に書く Node 名。
+    Node,
+    /// Node の `input` に書くパラメータ名。
+    InputParameter,
+    /// `schemas` の直下に書く Contract 名。
+    Contract,
+    /// Contract の object に書く property 名。
+    ContractProperty,
+    /// 参照（配線、`env`、`each`、`check`、`match`）の field path の 1 段。
+    FieldPathSegment,
+}
 
-pub fn is_reserved_node_name(name: &str) -> bool {
-    RESERVED_NODE_NAMES.contains(&name)
+/// 名前が、書いた場所の規則に合わない理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameViolation {
+    /// 識別子の規則（先頭が ASCII 英数字、以降が ASCII 英数字・`-`・`_`）に合わない。
+    NotIdentifier,
+    /// その場所で使えない語である。
+    Reserved,
+}
+
+impl NameSite {
+    /// 名前 `name` をこの場所に書けるかを決める。
+    ///
+    /// どの場所でも、識別子の規則に合わない名前は [`NameViolation::NotIdentifier`] で失敗する。
+    /// 規則に合う名前のうち、次の語は [`NameViolation::Reserved`] で失敗する。
+    /// - `Node`: kind の名前（`command`、`session`、`fanout`、`sequence`）、Node の共通 field の名前
+    ///   （`input`、`artifact`、`approval`、`isolated`）、`children` と children の要素の field の名前
+    ///   （`inputs`、`next`、`loop_guard`、`each`）、engine が用意する名前（`exit`、`worktree`）。
+    ///   `worktree` は隔離した Node の Artifact の予約キーで、Sequence と Fanout の Artifact では
+    ///   子の名前と同じ階層に入る。kind block の中と、`next`、`loop_guard`、`prompts` の中にだけ書く
+    ///   field の名前（`run`、`env`、`check`、`default`、`system` など）は、予約語ではない。
+    /// - `InputParameter`: `request`、`item`。
+    /// - `Contract`: `request`。
+    /// - `Workflow`、`ContractProperty`、`FieldPathSegment`: 予約語は無い。
+    ///
+    /// 定義の中の名前の規則は、ここだけが決める。
+    pub fn check(self, name: &str) -> Result<(), NameViolation> {
+        let mut chars = name.bytes();
+        if !chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+            || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        {
+            return Err(NameViolation::NotIdentifier);
+        }
+        let reserved = match self {
+            Self::Node => matches!(
+                name,
+                "command"
+                    | "session"
+                    | "fanout"
+                    | "sequence"
+                    | "input"
+                    | "artifact"
+                    | "approval"
+                    | "isolated"
+                    | "children"
+                    | "inputs"
+                    | "next"
+                    | "loop_guard"
+                    | "each"
+                    | "exit"
+                    | "worktree"
+            ),
+            Self::InputParameter => matches!(name, "request" | "item"),
+            Self::Contract => name == "request",
+            _ => false,
+        };
+        if reserved {
+            Err(NameViolation::Reserved)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +146,17 @@ pub struct InputParameterRef {
 }
 
 impl InputParameterRef {
+    pub(super) fn array<'a>(
+        &self,
+        parameters: &'a [(String, super::WorkflowValue)],
+    ) -> Option<&'a [super::WorkflowValue]> {
+        let (_, value) = parameters.iter().find(|(key, _)| key == self.parameter())?;
+        crate::domain::workflow::services::reference::resolve_value_at_path(
+            value,
+            self.field_path(),
+        )?
+        .as_list()
+    }
     pub fn new(reference: impl AsRef<str>) -> Result<Self, String> {
         let reference = reference.as_ref();
         let Ok((parameter, field_path)) = FieldPath::from_reference(reference) else {
@@ -115,21 +185,7 @@ impl InputParameterRef {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NodeNamespaceError {
-    Duplicate(String),
-    Reserved(String),
-}
-
-impl std::fmt::Display for NodeNamespaceError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Duplicate(name) => write!(formatter, "node name '{name}' is duplicated"),
-            Self::Reserved(name) => write!(formatter, "node name '{name}' is reserved"),
-        }
-    }
-}
-
+/// 1 つの定義の中で、Node に割り当て済みの名前。Lua の定義の Node に、重ならない名前を割り当てる。
 #[derive(Debug, Clone, Default)]
 pub struct NodeNamespace {
     names: BTreeSet<String>,
@@ -137,38 +193,6 @@ pub struct NodeNamespace {
 }
 
 impl NodeNamespace {
-    const SYNTHESIZED_SEPARATOR: char = '#';
-
-    pub fn register(&mut self, name: impl Into<String>) -> Result<String, NodeNamespaceError> {
-        let name = name.into();
-        if !self.names.insert(name.clone()) {
-            return Err(NodeNamespaceError::Duplicate(name));
-        }
-        Ok(name)
-    }
-
-    pub fn register_explicit(
-        &mut self,
-        name: impl Into<String>,
-    ) -> Result<String, NodeNamespaceError> {
-        let name = name.into();
-        if is_reserved_node_name(&name) {
-            return Err(NodeNamespaceError::Reserved(name));
-        }
-        self.register(name)
-    }
-
-    pub fn register_synthesized(
-        &mut self,
-        owner: &str,
-        child_index: usize,
-    ) -> Result<String, NodeNamespaceError> {
-        self.register(format!(
-            "{owner}{}{child_index}",
-            Self::SYNTHESIZED_SEPARATOR
-        ))
-    }
-
     /// ラベルを Node の名前として登録し、登録した名前を返す。
     /// 同じ名前が登録済みなら、登録済みのどの名前とも違う名前を割り当てて登録する。
     /// ラベルが Node の名前に使える形なら、割り当てる名前も使える形にする。
@@ -242,14 +266,13 @@ impl WorkflowDefinitionContent {
         self.entry_node().and_then(NodeDefinition::sequence)
     }
 
-    /// 実行開始 node。root が sequence なら実効 entry（entry 指定 or children
-    /// 先頭）の子、それ以外は root 自身。
+    /// 実行開始 node。root が sequence なら children の先頭の子、それ以外は root 自身。
     #[cfg(any(test, feature = "test-support"))]
     pub fn initial_execution_node_index(&self) -> Option<usize> {
         let entry_index = self.entry_index()?;
         match self.nodes[entry_index].sequence() {
             Some(sequence) => {
-                let name = sequence.entry_child_name()?;
+                let name = sequence.first_child_name()?;
                 self.nodes.iter().position(|node| node.name == name)
             }
             None => Some(entry_index),
@@ -331,78 +354,50 @@ impl NodeKind {
     }
 }
 
+/// Command の設定。YAML の kind block `command` に書く内容である。
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommandSpec {
-    pub command: String,
+    /// shell で実行する文字列。書いたとおりに渡り、値の埋め込みは行わない。
+    pub run: String,
+    /// 環境変数の名前と、その値にする input の参照。
     pub env: BTreeMap<EnvironmentVariableName, InputParameterRef>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompletionRequirement {
-    Approval,
-}
-
-impl CompletionRequirement {
-    /// 完了に対する要求 `require` が、承認を要するかを決める。
-    pub fn requires_approval(require: Option<Self>) -> bool {
-        require == Some(Self::Approval)
-    }
-}
-
+/// Session に渡すファイルのパス。定義の `prompts` に書いたとおりの値を、種類ごとに書いた順で持つ。
+///
+/// どちらも空にできる。どちらも空の Session は誤りではない。
+/// パスの書き方（[`super::prompt::PromptPath`]）は、ここでは確かめない。検査が確かめる。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct NodeCompletion {
-    pub require: Option<CompletionRequirement>,
+pub struct SessionPrompts {
+    /// 本文を provider の system prompt に足すファイル。
+    pub system: Vec<String>,
+    /// 本文を最初の指示の本文にするファイル。
+    pub user: Vec<String>,
 }
 
-impl NodeCompletion {
-    pub fn require_approval() -> Self {
-        Self {
-            require: Some(CompletionRequirement::Approval),
+impl SessionPrompts {
+    /// パスを 1 つも書いていないか。
+    pub fn is_empty(&self) -> bool {
+        self.system.is_empty() && self.user.is_empty()
+    }
+
+    /// 種類 `kind` に書いたパスを、書いた順に返す。
+    pub fn of_kind(&self, kind: PromptKind) -> &[String] {
+        match kind {
+            PromptKind::System => &self.system,
+            PromptKind::User => &self.user,
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.require.is_none()
-    }
-
-    pub fn requires_approval(&self) -> bool {
-        CompletionRequirement::requires_approval(self.require)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct FacetRefs {
-    pub policy: Option<String>,
-    pub knowledge: Vec<String>,
-    pub instruction: Option<String>,
-}
-
-impl FacetRefs {
-    pub fn is_empty(&self) -> bool {
-        self.policy.is_none() && self.knowledge.is_empty() && self.instruction.is_none()
-    }
-
-    /// 欄に書いた指定を、種類と指定の組で全件返す。
+    /// 書いたパスを、種類とパスの組で全件返す。
     ///
-    /// 種類は、指定を書いた欄で決まる。指定は、書かれていたとおりの値である。
-    /// 順序は policy、knowledge、instruction の順にし、knowledge の中では書いた順にする。
-    pub(in crate::domain::workflow) fn specs(
-        &self,
-    ) -> impl Iterator<Item = (super::facet::FacetKind, &str)> {
-        use super::facet::FacetKind;
-        self.policy
-            .iter()
-            .map(|spec| (FacetKind::Policy, spec.as_str()))
-            .chain(
-                self.knowledge
-                    .iter()
-                    .map(|spec| (FacetKind::Knowledge, spec.as_str())),
-            )
-            .chain(
-                self.instruction
-                    .iter()
-                    .map(|spec| (FacetKind::Instruction, spec.as_str())),
-            )
+    /// 順序は `system`、`user` の順にし、それぞれの中では書いた順にする。
+    pub(in crate::domain::workflow) fn specs(&self) -> impl Iterator<Item = (PromptKind, &str)> {
+        PromptKind::ALL.into_iter().flat_map(move |kind| {
+            self.of_kind(kind)
+                .iter()
+                .map(move |spec| (kind, spec.as_str()))
+        })
     }
 }
 
@@ -516,14 +511,7 @@ pub struct SessionSpec {
     pub permission: Option<SessionPermission>,
     /// 会話を呼び出しの間で再利用するかどうか。定義に書かれていなければ `Transient` である。
     pub lifetime: SessionLifetime,
-    pub facets: FacetRefs,
-}
-
-impl SessionSpec {
-    /// Facet を参照しているか。
-    pub fn has_facet_refs(&self) -> bool {
-        !self.facets.is_empty()
-    }
+    pub prompts: SessionPrompts,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -534,165 +522,240 @@ impl Default for SessionSpec {
             model: None,
             permission: None,
             lifetime: SessionLifetime::default(),
-            facets: FacetRefs::default(),
+            prompts: SessionPrompts::default(),
         }
     }
 }
 
-/// fanout 合成子。children は sequence と同形式の children エントリのリスト。
+/// Fanout の設定。kind block に書くのは `children` だけである。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FanoutSpec {
-    pub children: Vec<ChildEntry>,
-    pub items: Option<ItemsSource>,
+    pub children: Vec<FanoutChild>,
 }
 
 impl FanoutSpec {
     /// この Fanout の Artifact のキーの規則。
     pub fn artifact_keys(&self) -> FanoutArtifactKeys<'_> {
         FanoutArtifactKeys::new(
-            self.children.iter().map(|child| child.name.as_str()),
-            self.items.is_some(),
+            self.children
+                .iter()
+                .map(|child| (child.name.as_str(), child.each.is_some())),
         )
+    }
+
+    pub fn child(&self, name: &str) -> Option<&FanoutChild> {
+        self.children.iter().find(|child| child.name == name)
     }
 }
 
 /// Fanout の Artifact のキーの規則。
 ///
-/// `items` のある Fanout のキーは、`item_index * children の数 + child_index` を 10 進で書いた
-/// 文字列である。`items` の無い Fanout のキーは、children エントリ名である。
+/// Fanout の Artifact は、子の Artifact を、`each` の有無によらず子の名前をキーにして持つ。
+/// `each` を書いた子は、その下に、0 から始まる要素の番号を 10 進で書いた文字列をキーにして、
+/// 回ごとの Artifact を持つ。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FanoutArtifactKeys<'a> {
-    entry_names: Vec<&'a str>,
-    has_items: bool,
+    children: Vec<(&'a str, bool)>,
 }
 
 impl<'a> FanoutArtifactKeys<'a> {
-    pub fn new(entry_names: impl Iterator<Item = &'a str>, has_items: bool) -> Self {
+    /// 子の名前と、その子が `each` を書いたかの組を、children の順に受け取る。
+    pub fn new(children: impl Iterator<Item = (&'a str, bool)>) -> Self {
         Self {
-            entry_names: entry_names.collect(),
-            has_items,
+            children: children.collect(),
         }
     }
 
-    /// 展開の座標から、キーを決める。
-    pub fn key(&self, slot: FanoutSlot) -> Option<String> {
-        let name = self.entry_names.get(slot.child_index)?;
-        if self.has_items {
-            slot.item_index?
-                .checked_mul(self.entry_names.len())?
-                .checked_add(slot.child_index)
-                .map(|index| index.to_string())
-        } else {
-            Some((*name).to_string())
-        }
-    }
-
-    /// キーから、children エントリの位置を決める。
-    pub fn child_index(&self, key: &str) -> Option<usize> {
-        if self.has_items {
-            let index = key.parse::<usize>().ok()?;
-            if index.to_string() != key {
-                return None;
+    /// 子の実行ごとの Artifact `artifacts` を集めて、Fanout の Artifact を作る。
+    ///
+    /// `artifacts` は、展開の座標と、その座標の実行の Artifact の組である。Artifact を出さなかった実行は
+    /// None を渡し、その場所には null を置く。
+    /// - `each` を書かない子は、子の名前のキーに、その子の Artifact を置く。
+    /// - `each` を書いた子は、子の名前のキーに object を置き、その中に、要素の番号のキーで回ごとの
+    ///   Artifact を置く。要素が 0 個の子は、空の object になる。
+    ///
+    /// children に無い位置の座標、`each` を書いた子の要素の番号を持たない座標、`each` を書かない子の
+    /// 要素の番号を持つ座標が 1 つでもあれば None を返す。
+    /// 予約キー `worktree` は、ここでは足さない。
+    pub fn assemble(
+        &self,
+        artifacts: impl Iterator<Item = (FanoutSlot, Option<super::WorkflowValue>)>,
+    ) -> Option<super::WorkflowValue> {
+        use super::WorkflowValue as V;
+        let mut fields = BTreeMap::new();
+        for &(name, each) in &self.children {
+            if each {
+                fields.insert(name.to_owned(), V::Object(BTreeMap::new()));
             }
-            index.checked_rem(self.entry_names.len())
-        } else {
-            self.entry_names.iter().position(|name| *name == key)
         }
-    }
-}
-
-/// sequence 合成子。children エントリの並びが隣接辺（rules 省略時の既定辺）を定める。
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct SequenceSpec {
-    /// 開始 node（children のエントリ名）。省略時はリスト先頭。
-    pub entry: Option<String>,
-    pub children: Vec<ChildEntry>,
-}
-
-/// children エントリの実効辺。
-#[derive(Debug, Clone, PartialEq)]
-pub enum EffectiveRules<'a> {
-    /// エントリに明示された rules（空スライス = 明示終端）。
-    Rules(&'a [Rule]),
-    /// rules 省略時の隣接辺（リストの次のエントリへ）。
-    AdjacentNext(&'a str),
-    /// リスト末尾（隣接辺なし）、または children に載らない node。
-    Terminal,
-}
-
-impl SequenceSpec {
-    /// 実効 entry（entry 指定 or children 先頭）。
-    pub fn entry_child_name(&self) -> Option<&str> {
-        self.entry
-            .as_deref()
-            .or_else(|| self.children.first().map(|child| child.name.as_str()))
-    }
-
-    pub fn child_entry(&self, name: &str) -> Option<&ChildEntry> {
-        self.children.iter().find(|child| child.name == name)
-    }
-
-    /// エントリの実効辺。rules 明示があればそれ（空 = 終端）、無ければ隣接辺、
-    /// 末尾・children 外は終端。
-    pub fn effective_rules(&self, name: &str) -> EffectiveRules<'_> {
-        let Some(index) = self.children.iter().position(|child| child.name == name) else {
-            return EffectiveRules::Terminal;
-        };
-        match &self.children[index].rules {
-            Some(rules) => EffectiveRules::Rules(rules),
-            None => match self.children.get(index + 1) {
-                Some(next) => EffectiveRules::AdjacentNext(next.name.as_str()),
-                None => EffectiveRules::Terminal,
-            },
+        for (slot, value) in artifacts {
+            let each = self.expands(slot.child_index)?;
+            let name = self.children[slot.child_index].0;
+            let value = value.unwrap_or(V::Null);
+            match (each, slot.item_index) {
+                (false, None) => {
+                    fields.insert(name.to_owned(), value);
+                }
+                (true, Some(i)) => {
+                    let V::Object(items) = fields.get_mut(name)? else {
+                        return None;
+                    };
+                    items.insert(i.to_string(), value);
+                }
+                _ => return None,
+            }
         }
+        Some(V::Object(fields))
+    }
+
+    /// 子の名前のキー `key` から、children の中の位置を決める。子の名前でないキーは None を返す。
+    pub fn child_index(&self, key: &str) -> Option<usize> {
+        self.children.iter().position(|(name, _)| *name == key)
+    }
+
+    /// 位置 `child_index` の子が `each` を書いたかを返す。children に無い位置は None を返す。
+    pub fn expands(&self, child_index: usize) -> Option<bool> {
+        self.children.get(child_index).map(|(_, each)| *each)
     }
 }
 
-/// 合成子（sequence / fanout）の children エントリ（正規化後）。
-/// インライン宣言・無名エントリは load 時にカタログへ登録され、エントリは常に
-/// カタログ参照名を持つ。
+/// Fanout の子。`nodes` の Node への参照に、配線と要素ごとの指定を付けたものである。
 #[derive(Debug, Clone, PartialEq)]
-pub struct ChildEntry {
-    /// カタログ参照名。無名エントリは合成内部名（`<合成子名>#<index>`）。
+pub struct FanoutChild {
+    /// 子にする Node の名前。
     pub name: String,
-    /// `<パラメータ名>: <供給元>`。YAML の記述順を保持する。
-    pub inputs: Vec<(String, InputSourceRef)>,
-    /// None = 隣接辺 auto（リストの次へ、末尾は終端）。Some(空) = 明示終端。
-    pub rules: Option<Vec<Rule>>,
+    /// `<パラメータ名>: <供給元>`。書いた順を保つ。
+    pub inputs: Vec<(String, ValueRef)>,
+    /// 要素ごとに動かす配列の参照。Fanout 自身の input か、その field を指す。
+    /// 書いた子は配列の要素の数だけ動き、書かない子は 1 回動く。
+    pub each: Option<ValueRef>,
 }
 
-impl ChildEntry {
+impl FanoutChild {
+    /// 配線も `each` も持たない子を作る。
     pub fn reference(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             inputs: Vec::new(),
-            rules: None,
+            each: None,
         }
-    }
-
-    /// inputs か rules を持つかを返す。
-    pub fn has_treatment(&self) -> bool {
-        !self.inputs.is_empty() || self.rules.is_some()
     }
 }
 
-/// children エントリの inputs 供給元。分類（request / items / 兄弟 / 自パラメータ）
-/// はスコープ文脈が要るため検証・束縛時に行う。
+/// Sequence の設定。常に children の先頭の子から始まる。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SequenceSpec {
+    pub children: Vec<SequenceChild>,
+}
+
+impl SequenceSpec {
+    /// 最初に動く子の名前。children の先頭である。
+    pub fn first_child_name(&self) -> Option<&str> {
+        self.children.first().map(|child| child.name.as_str())
+    }
+
+    pub fn child(&self, name: &str) -> Option<&SequenceChild> {
+        self.children.iter().find(|child| child.name == name)
+    }
+}
+
+/// Sequence の子。`nodes` の Node への参照に、配線、辺、ループの上限を付けたものである。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SequenceChild {
+    /// 子にする Node の名前。
+    pub name: String,
+    /// `<パラメータ名>: <供給元>`。書いた順を保つ。
+    pub inputs: Vec<(String, ValueRef)>,
+    /// この子が完了した後の行き先の決め方。
+    pub next: Next,
+    /// この子を始められる回数の上限。
+    pub loop_guard: Option<LoopGuard>,
+}
+
+/// 辺の行き先。同じ Sequence の子か、Sequence の終わりである。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InputSourceRef {
+pub enum Target {
+    /// 同じ Sequence の子の名前。
+    Node(String),
+    /// `exit`。Sequence を終え、その Sequence の Node を完了させる。
+    Exit,
+}
+
+impl Target {
+    /// 行き先が Node なら、その名前を返す。
+    pub fn node(&self) -> Option<&str> {
+        match self {
+            Self::Node(name) => Some(name),
+            Self::Exit => None,
+        }
+    }
+}
+
+/// Sequence の子が完了した後の行き先の決め方。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    /// 決まった行き先へ進む。
+    To(Target),
+    /// boolean の分岐。`check` の指す値が true なら `pass`、false か値が無ければ `fail` へ進む。
+    Check {
+        /// `<Node>.<field>` の参照。その子の Node の Artifact の boolean の field を指す。
+        check: ValueRef,
+        pass: Target,
+        fail: Target,
+    },
+    /// enum の分岐。`on` の指す値に合う case があればその行き先、無いか値が無ければ `default` へ進む。
+    Match {
+        /// `match` に書いた `<Node>.<field>` の参照。その子の Node の Artifact の enum の field を指す。
+        on: ValueRef,
+        cases: BTreeMap<String, Target>,
+        default: Target,
+    },
+}
+
+impl Next {
+    /// この辺が選びうる行き先を全件返す。順序は、`To` はその 1 つ、`Check` は `pass`、`fail`、
+    /// `Match` は `cases` のキーの昇順の後に `default` である。
+    pub fn targets(&self) -> Vec<&Target> {
+        match self {
+            Self::To(target) => vec![target],
+            Self::Check { pass, fail, .. } => vec![pass, fail],
+            Self::Match { cases, default, .. } => {
+                cases.values().chain(std::iter::once(default)).collect()
+            }
+        }
+    }
+}
+
+/// Sequence の子を始められる回数の上限と、上限に達したときの行き先。
+///
+/// その Sequence の 1 回の実行の中で、子の開始の回数が `max_iterations` に達していると、進行は
+/// その子の代わりに `on_exhausted` へ進む。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopGuard {
+    pub max_iterations: std::num::NonZeroU32,
+    pub on_exhausted: Target,
+}
+
+/// 定義に書いた、値への参照。`<名前>` か `<名前>.<field>...` の形の文字列を、書いたとおりに持つ。
+///
+/// 配線の供給元、`each`、`check`、`match` に使う。何を指すか（`request`、`item`、兄弟の Node の
+/// Artifact、親のパラメータ）は、書いた場所で決まるので、検査と束縛のときに決める。
+/// field path の段が識別子の規則に合うかも、検査のときに確かめる。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValueRef {
     raw: String,
 }
 
-impl InputSourceRef {
+impl ValueRef {
     pub fn new(raw: impl Into<String>) -> Self {
         Self { raw: raw.into() }
     }
 
-    /// 定義に書かれた供給元を受け付ける。空の供給元は受け付けない。
+    /// 定義に書かれた参照を受け付ける。空の参照は受け付けない。
     pub fn parse(raw: impl Into<String>) -> Result<Self, String> {
         let raw = raw.into();
         if raw.trim().is_empty() {
-            return Err("inputs source must not be empty".to_string());
+            return Err("reference must not be empty".to_string());
         }
         Ok(Self::new(raw))
     }
@@ -713,39 +776,11 @@ impl InputSourceRef {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum ItemsSource {
-    Literal(Vec<WorkflowValue>),
-    ArtifactField { node: String, field_path: FieldPath },
-}
-
-impl ItemsSource {
-    /// `<node>.<field>` の Artifact 参照から供給元を作る。field の無い参照は受け付けない。
-    pub fn artifact_field(reference: &str) -> Result<Self, String> {
-        match FieldPath::from_reference(reference) {
-            Ok((node, field_path)) if !field_path.is_empty() => {
-                Ok(Self::ArtifactField { node, field_path })
-            }
-            _ => Err(
-                "fanout.items must be a literal array or a <node>.<field> Artifact reference"
-                    .to_string(),
-            ),
-        }
-    }
-}
-
 /// Node の Interface パラメータ。文字列（型なし）または `名前: Contract`（型あり）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputParam {
     pub name: String,
     pub contract: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum WorktreeMode {
-    #[default]
-    Shared,
-    Isolated,
 }
 
 /// 名前で書いた Node の定義。
@@ -758,26 +793,13 @@ pub struct NodeDefinition {
     pub kind: NodeKind,
     pub artifact: Option<String>,
     pub input: Vec<InputParam>,
-    pub completion: NodeCompletion,
-    pub worktree: Option<WorktreeMode>,
-}
-
-impl WorktreeMode {
-    pub fn is_isolated(self) -> bool {
-        self == Self::Isolated
-    }
+    /// 本来の完了条件を満たした後に、人の承認を待つか。
+    pub approval: bool,
+    /// 親の worktree の HEAD から作った新しい worktree で動くか。
+    pub isolated: bool,
 }
 
 impl NodeDefinition {
-    /// Node が専用の worktree で実行されるか。規則は `WorktreeMode::is_isolated` にある。
-    pub fn is_isolated(&self) -> bool {
-        super::WorktreeInheritance::new(self.worktree).is_isolated()
-    }
-
-    pub fn has_facet_refs(&self) -> bool {
-        self.session().is_some_and(SessionSpec::has_facet_refs)
-    }
-
     pub fn kind_name(&self) -> NodeKindName {
         self.kind.name()
     }
@@ -803,8 +825,9 @@ impl NodeDefinition {
         self.kind_name().is_composite_kind()
     }
 
-    pub fn command(&self) -> Option<&str> {
-        self.command_spec().map(|spec| spec.command.as_str())
+    /// Command が shell で実行する文字列。
+    pub fn run(&self) -> Option<&str> {
+        self.command_spec().map(|spec| spec.run.as_str())
     }
 
     pub fn command_spec(&self) -> Option<&CommandSpec> {
@@ -851,25 +874,6 @@ impl NodeDefinition {
     pub fn input_parameter(&self, name: &str) -> Option<&InputParam> {
         self.input.iter().find(|param| param.name == name)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Rule {
-    When {
-        on: Predicate<String>,
-        then: String,
-        next: String,
-    },
-    Switch {
-        on: String,
-        cases: BTreeMap<String, String>,
-        next: Option<String>,
-    },
-    LoopGuard {
-        max_iterations: u32,
-        on_exhausted: String,
-    },
-    Next(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

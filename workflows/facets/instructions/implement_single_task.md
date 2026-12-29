@@ -7,9 +7,9 @@
 ## 入力
 
 - `resolve_request` Artifactの`spec_dir`と`directives`
-- 担当Task: `{{ item }}`
+- input の `task` にある担当 Task
 
-`{{ spec }}/requirements.md`、`{{ spec }}/behavior.md`、`{{ spec }}/design.md`を全文読む。担当Taskの`files`に記載された既存実装を実際に読む。`directives`を原文どおり遵守する。
+input の `spec` が指すディレクトリの `requirements.md`、`behavior.md`、`design.md` を全文読む。担当Taskの`files`に記載された既存実装を実際に読む。`directives`を原文どおり遵守する。
 
 Taskの意味と各項目の扱いは`implement-task` Knowledgeに従う。
 

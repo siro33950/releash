@@ -11,9 +11,13 @@ use std::sync::Arc;
 
 const TREE: &str = "00000000-0000-4000-8000-000000001733";
 
-async fn seed(store: &Arc<LocalEventStore>, kind: &str, empty: bool) -> Option<NodeFactMeta> {
-    let items = if empty { "items: [], " } else { "" };
-    let source = parse_workflow_yaml(&format!("name: test\ndescription: test\nnodes:\n  main: {{worktree: isolated, {kind}: {{{items}children: [work]}}}}\n  work: {{worktree: isolated, session: {{provider: codex}}}}")).unwrap();
+async fn seed(store: &Arc<LocalEventStore>, kind: &str) -> NodeFactMeta {
+    let children = if kind == "sequence" {
+        "[{work: {next: exit}}]"
+    } else {
+        "[work]"
+    };
+    let source = parse_workflow_yaml(&format!("name: test\ndescription: test\nnodes:\n  main: {{isolated: true, {kind}: {{children: {children}}}}}\n  work: {{isolated: true, session: {{provider: codex}}}}")).unwrap();
     let kind_name = source.node_by_name("main").unwrap().kind_name();
     let definition = source.load(&mut new_definition_id).unwrap();
     let child_id = definition.ids_by_display_name("work")[0].clone();
@@ -52,9 +56,6 @@ async fn seed(store: &Arc<LocalEventStore>, kind: &str, empty: bool) -> Option<N
     )
     .await
     .unwrap();
-    if empty {
-        return None;
-    }
     let leaf = NodeFactMeta {
         tree_id: TREE.into(),
         node_name: "work".into(),
@@ -87,7 +88,7 @@ async fn seed(store: &Arc<LocalEventStore>, kind: &str, empty: bool) -> Option<N
     )
     .await
     .unwrap();
-    Some(leaf)
+    leaf
 }
 
 #[tokio::test]
@@ -99,7 +100,7 @@ async fn test_隔離合成子の出力取得_保存されない成果を一度�
             Arc::new(RetryLimiter::new()),
         ))
         .unwrap();
-        let leaf = seed(&store, kind, false).await.unwrap();
+        let leaf = seed(&store, kind).await;
         let reader = workflow_services(store.clone(), None);
         let before = store.query_count();
         assert!(without_tree_fold(reader.get_output(TREE, "main"))
@@ -160,28 +161,40 @@ async fn test_隔離合成子の出力取得_保存されない成果を一度�
 
 #[tokio::test]
 async fn test_空の隔離fanout出力_保存事実を一度だけ読みstatusと同じ完了成果を返す() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = LocalEventStore::open(LocalEventStoreConfig::production(
-        directory.path().into(),
-        Arc::new(RetryLimiter::new()),
-    ))
-    .unwrap();
-    seed(&store, "fanout", true).await;
+    // Given
+    let (fixture, root) =
+        crate::usecase_workflow_execution_progress_test_helpers::Fixture::with_repository();
+    let id = fixture.start_empty_isolated_fanout(&root, false).await;
+    let store = &fixture.store;
     let reader = workflow_services(store.clone(), None);
     let before = store.query_count();
-    let output = without_tree_fold(reader.get_output(TREE, "main"))
+    // When
+    let output = without_tree_fold(reader.get_output(&id, "empty"))
         .await
         .unwrap()
         .unwrap();
+    // Then
     assert_eq!(store.query_count() - before, 1);
-    let records = read_tree_records(&store, TREE).await.unwrap();
-    let tree = fold_execution_tree(TREE, &records)
+    let records = read_tree_records(store, &id).await.unwrap();
+    let tree = fold_execution_tree(&id, &records)
         .unwrap()
         .unwrap()
         .aggregate
         .read_model();
     assert_eq!(tree.status, ExecutionStatus::Completed);
-    let artifact = tree.node_executions[0].artifact.as_ref().unwrap();
+    let empty = tree
+        .node_executions
+        .iter()
+        .find(|node| node.node_name == "empty")
+        .unwrap();
+    let started = records
+        .iter()
+        .find(|record| {
+            record.meta.node_execution_id == empty.id && matches!(record.fact, NodeFact::Started(_))
+        })
+        .unwrap();
+    assert_eq!(output.produced_at, started.timestamp_ms as f64 / 1000.0);
+    let artifact = empty.artifact.as_ref().unwrap();
     assert_eq!(output.value, artifact.value);
     assert_eq!(
         (
@@ -190,9 +203,17 @@ async fn test_空の隔離fanout出力_保存事実を一度だけ読みstatus�
             output.submitted_at,
             output.produced_at
         ),
-        (None, None, None, 1.0)
+        (None, None, None, artifact.produced_at)
     );
-    assert_eq!(artifact.value.as_object().unwrap().len(), 1);
+    assert_eq!(artifact.value.as_object().unwrap().len(), 2);
+    assert!(artifact
+        .value
+        .get("work")
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .is_empty());
+    let worktree = IsolatedWorktree::for_attempt(&root, &empty.id, 1);
     assert_eq!(
         artifact
             .value
@@ -201,7 +222,7 @@ async fn test_空の隔離fanout出力_保存事実を一度だけ読みstatus�
             .get("branch")
             .unwrap()
             .as_str(),
-        Some("releash/isolated/main-id-a1")
+        Some(worktree.branch.as_str())
     );
 }
 

@@ -8,7 +8,7 @@ pub struct WorkflowSubmitArtifactInput {
     pub value: crate::domain::workflow::WorkflowValue,
 }
 
-pub use crate::domain::workflow::services::facet_loading::FacetUsageEntry;
+pub use crate::domain::workflow::services::prompt_loading::PromptUsageEntry;
 pub use crate::domain::workflow::value_objects::diagnostic::{
     DiagnosticItem, DiagnosticReport, DiagnosticSpan, DiagnosticStage, DiagnosticSummary, Severity,
 };

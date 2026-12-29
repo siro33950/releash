@@ -4,13 +4,13 @@
 //! are provided by the canonical workspace query port.
 
 use crate::domain::workflow::entities::workflow_execution::{
-    ExecutionTree, ExecutionTreeStart, StartedFacets,
+    ExecutionTree, ExecutionTreeStart, StartedPrompts,
 };
 use crate::domain::workflow::value_objects::{
     ExecutionTreeId, ExecutionTreeRevision, NodeExecutionId,
 };
 use crate::domain::workflow::{
-    CatalogEntry, DefinitionOrigins, Facet, FacetPath, OriginFile, PendingNodeFact,
+    CatalogEntry, DefinitionOrigins, OriginFile, PendingNodeFact, PromptFile, PromptPath,
     WorkflowCatalog, WorkflowDefinition, WorkflowError,
 };
 
@@ -30,7 +30,7 @@ pub struct ExecutionTreeArchiveCandidate {
 
 /// 実行木を保存する。
 ///
-/// 開始時の本文（`StartedFacets`）は、実行木の事実とは別に読む。読むのは `find_started_facets` だけである。
+/// 開始時の本文（`StartedPrompts`）は、実行木の事実とは別に読む。読むのは `find_started_prompts` だけである。
 /// `find` と `find_tree_id_of_node` は、開始時の本文を読まない。
 /// 実行木の事実を読むほかの読み取り（Workspace の一覧など）も、開始時の本文を読まない。
 #[async_trait::async_trait]
@@ -56,15 +56,15 @@ pub trait ExecutionTreeRepository: Send + Sync {
 
     /// 実行木 `tree` と、その開始時の本文の組を返す。
     ///
-    /// 記録から読んだ Facet のパスと本文の組を、`ExecutionTree::started_facets` に渡して作る。
+    /// 記録から読んだ PromptFile のパスと本文の組を、`ExecutionTree::started_prompts` に渡して作る。
     /// 開始時の本文を記録していない実行木では、空の組を渡す。
-    /// 記録が `tree` の定義と合わないときは、`ExecutionTree::started_facets` の失敗で失敗する。
-    /// 記録を読めないとき、記録先を使えないとき、記録された Facet のパスが Facet のパスの書き方に
+    /// 記録が `tree` の定義と合わないときは、`ExecutionTree::started_prompts` の失敗で失敗する。
+    /// 記録を読めないとき、記録先を使えないとき、記録された PromptFile のパスが PromptFile のパスの書き方に
     /// 合わない（記録が壊れている）ときは、技術的な失敗で失敗する。
-    async fn find_started_facets<'a>(
+    async fn find_started_prompts<'a>(
         &self,
         tree: &'a ExecutionTree,
-    ) -> Result<StartedFacets<'a>, WorkflowError>;
+    ) -> Result<StartedPrompts<'a>, WorkflowError>;
 
     /// 実行木 `id` を事実から導いて返す。実行木が無いときは None。
     ///
@@ -196,7 +196,7 @@ pub trait WorkflowDefinitionRepository: Send + Sync {
     /// `ParsedDefinition::Invalid` である。Diagnostic の stage は `ParseShape`、message は
     /// `ワークフロー '<名前>' の読み込みに失敗: <失敗>` である。
     /// 内容の `name` は `entry.name()` である。定義ファイルに書いた `name` と `builtin` は、
-    /// 未知の項目として扱う。Facet の参照は確かめない。
+    /// 未知の項目として扱う。PromptFile の参照は確かめない。
     async fn get(
         &self,
         origins: &DefinitionOrigins,
@@ -204,25 +204,25 @@ pub trait WorkflowDefinitionRepository: Send + Sync {
     ) -> Result<WorkflowDefinition, WorkflowError>;
 }
 
-/// Facet のファイルを探し、Facet を取得する。
+/// PromptFile のファイルを探し、PromptFile を取得する。
 #[async_trait::async_trait]
-pub trait FacetRepository: Send + Sync {
+pub trait PromptFileRepository: Send + Sync {
     /// 層の並び `origins` の各層（`origins.directories()`）に、パス `path` のファイルがあるかを確かめる。本文は読まない。
     ///
-    /// ファイルがある層を返す。確かめるファイルは `OriginDirectory::facet` が決める。
+    /// ファイルがある層を返す。確かめるファイルは `OriginDirectory::prompt` が決める。
     /// `origins.directories()` に無い層のディレクトリは確かめない。
     /// 種類別のフォルダの名前と拡張子は補わない。どの層にもファイルが無ければ、空の集合を返す。
     /// ファイルがあるかを確かめられないときは、技術的な失敗で失敗する。
     async fn locate(
         &self,
         origins: &DefinitionOrigins,
-        path: &FacetPath,
+        path: &PromptPath,
     ) -> Result<std::collections::BTreeSet<crate::domain::workflow::DefinitionOrigin>, WorkflowError>;
 
-    /// ファイル `file` の本文を読み、Facet を取得する。
+    /// ファイル `file` の本文を読み、PromptFile を取得する。
     ///
     /// ファイルが無いとき、読めないときは、技術的な失敗で失敗する。
-    async fn get(&self, file: &OriginFile) -> Result<Facet, WorkflowError>;
+    async fn get(&self, file: &OriginFile) -> Result<PromptFile, WorkflowError>;
 }
 
 /// 起動時に続きを進める実行木を列挙する。
