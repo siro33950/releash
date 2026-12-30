@@ -132,10 +132,10 @@ schemas:
             .runtime
             .commit_provider_stop(
                 ProviderExecutionTreeStopCommand {
-                    agent_session_id: execution
-                        .connected_session(&producer.id)
-                        .unwrap()
-                        .to_owned(),
+                    conversation_after_stop:
+                        releashd::test_support::integration::sessions::conversation_after_stop(
+                            execution.connected_session(&producer.id).unwrap(),
+                        ),
                     tree_id: id.clone(),
                     node_execution_id: producer.id.to_string(),
                     binding_id: "binding".into(),

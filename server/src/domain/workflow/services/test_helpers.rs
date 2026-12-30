@@ -251,6 +251,7 @@ fn scoped_dynamic_fanout_records() -> Vec<crate::domain::workflow::NodeFactRecor
             ),
         }),
         NodeFact::StopReceived(StopReceivedFact {
+            activity_after_stop: Default::default(),
             result_summary: None,
             token_usage: None,
         }),

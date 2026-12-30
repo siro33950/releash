@@ -2259,6 +2259,7 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                     ),
                 }),
                 NodeFact::StopReceived(StopReceivedFact {
+                    activity_after_stop: Default::default(),
                     result_summary: None,
                     token_usage: None,
                 }),
