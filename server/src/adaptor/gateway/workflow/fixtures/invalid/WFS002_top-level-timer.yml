@@ -1,0 +1,4 @@
+description: top level timer
+timer: main
+nodes:
+  main: {command: {run: echo}}

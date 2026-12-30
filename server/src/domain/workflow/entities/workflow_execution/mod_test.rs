@@ -2,6 +2,7 @@ use super::test_helpers::execution_from_definition as execution;
 use super::test_helpers::*;
 use super::*;
 use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
+use crate::domain::workflow::services::test_helpers::replay_fanout_progress;
 use crate::domain::workflow::{NodeDefinition, NodeKind, WorkflowDefinitionContent, WorkflowError};
 use crate::test_support::agent_session::conversation_after_stop;
 
@@ -732,16 +733,22 @@ fn named_node(name: &str, kind: NodeKind) -> NodeDefinition {
     }
 }
 fn codex_session() -> NodeKind {
-    NodeKind::Session(crate::domain::workflow::SessionSpec {
-        provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
-        ..Default::default()
-    })
+    NodeKind::Session {
+        spec: crate::domain::workflow::SessionSpec {
+            provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
+            ..Default::default()
+        },
+        artifact: None,
+    }
 }
 fn test_command(command: &str) -> NodeKind {
-    NodeKind::Command(crate::domain::workflow::CommandSpec {
-        run: command.into(),
-        env: Default::default(),
-    })
+    NodeKind::Command {
+        spec: crate::domain::workflow::CommandSpec {
+            run: command.into(),
+            env: Default::default(),
+        },
+        artifact: None,
+    }
 }
 fn fanout_execution(children: &[&str], items: Option<&[&str]>) -> ExecutionTree {
     use crate::domain::workflow::*;
@@ -1072,7 +1079,7 @@ fn test_fanoutの成果_解決不能な展開座標は集約エラーになる()
 
 #[test]
 
-fn test_承認対象検証_承認要求未宣言ならrequire形式で不足を示す() {
+fn test_承認対象検証_承認要求未宣言ならapprovalの不足を示す() {
     // Given
     let mut execution = execution(fixture::workflow(
         "missing-approval-requirement",
@@ -1099,7 +1106,7 @@ fn test_承認対象検証_承認要求未宣言ならrequire形式で不足を�
     assert_eq!(
         error,
         crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-            "node does not declare completion.require: approval".to_string()
+            "node does not declare approval: true".to_string()
         )
     );
 }
@@ -1110,7 +1117,10 @@ fn test_completion要求_全node種別で本来の完了条件後に承認を待
     // Given
     use crate::domain::workflow::*;
     for kind in [
-        NodeKind::Session(SessionSpec::default()),
+        NodeKind::Session {
+            spec: SessionSpec::default(),
+            artifact: None,
+        },
         test_command("true"),
         NodeKind::Fanout(FanoutSpec {
             children: vec![crate::domain::workflow::FanoutChild::reference("leaf")],
@@ -3034,10 +3044,13 @@ pub(crate) mod tests {
     fn tree_command_node(name: &str) -> NodeDefinition {
         NodeDefinition {
             name: name.to_string(),
-            kind: NodeKind::Command(CommandSpec {
-                run: format!("printf {name}"),
-                env: Default::default(),
-            }),
+            kind: NodeKind::Command {
+                spec: CommandSpec {
+                    run: format!("printf {name}"),
+                    env: Default::default(),
+                },
+                artifact: None,
+            },
             ..Default::default()
         }
     }
@@ -3077,10 +3090,13 @@ pub(crate) mod tests {
         // Given
         let mut execution = tree_execution(vec![NodeDefinition {
             name: "main".into(),
-            kind: NodeKind::Command(CommandSpec {
-                run: "echo hi".into(),
-                env: Default::default(),
-            }),
+            kind: NodeKind::Command {
+                spec: CommandSpec {
+                    run: "echo hi".into(),
+                    env: Default::default(),
+                },
+                artifact: None,
+            },
             ..Default::default()
         }]);
         let mut new_id = tree_id_source();
@@ -3112,7 +3128,10 @@ pub(crate) mod tests {
             name: "document".to_string(),
             contract: None,
         });
-        let NodeKind::Command(command_spec) = &mut command.kind else {
+        let NodeKind::Command {
+            spec: command_spec, ..
+        } = &mut command.kind
+        else {
             unreachable!();
         };
         command_spec.env = [(
@@ -4026,7 +4045,7 @@ fn test_command準備_実行環境を記録し終了済みattemptには上書き
 }
 
 #[test]
-fn test_順序合成の成果_children外への遷移を定義検証で拒否する() {
+fn test_順序合成の成果_子ではない行き先を実行して完了する() {
     // Given
     let source = {
         use crate::domain::workflow::*;
@@ -4035,32 +4054,151 @@ fn test_順序合成の成果_children外への遷移を定義検証で拒否す
             vec![
                 fixture::sequence(
                     "main",
-                    vec![SequenceChild {
-                        next: crate::domain::workflow::Next::To(
-                            crate::domain::workflow::Target::Node("target_only".into()),
-                        ),
-                        loop_guard: None,
-                        ..crate::domain::workflow::SequenceChild {
+                    vec![
+                        SequenceChild {
                             name: "first".into(),
                             inputs: vec![],
                             loop_guard: None,
-                            next: crate::domain::workflow::Next::To(
-                                crate::domain::workflow::Target::Exit,
-                            ),
-                        }
-                    }],
+                            next: Next::To(Target::Node("target_only".into())),
+                        },
+                        SequenceChild {
+                            name: "b".into(),
+                            inputs: vec![],
+                            loop_guard: None,
+                            next: Next::To(Target::Exit),
+                        },
+                    ],
                 ),
+                fixture::codex_session("b"),
                 fixture::codex_session("first"),
                 fixture::codex_session("target_only"),
             ],
         )
     };
+    assert!(crate::domain::workflow::validation::validate_all(&source).is_empty());
+    let mut tree = execution(source);
+    let mut ids = id_source();
+    let first = next_leaf(
+        tree.start_root(&mut ids, &mut definition_id_source(), 1.0)
+            .unwrap()
+            .decision,
+    );
     // When
-    let errors = crate::domain::workflow::validation::validate_all(&source);
+    let target = next_leaf(finish_leaf(&mut tree, &first, None, &mut ids).decision);
+    finish_leaf(&mut tree, &target, None, &mut ids);
     // Then
-    assert!(errors.iter().any(
-        |error| error.kind == crate::domain::workflow::DefinitionErrorKind::UnresolvedReference
-    ));
+    assert_eq!(target.node_name, "target_only");
+    assert!(!tree.node_executions().iter().any(|n| n.node_name == "b"));
+    assert_eq!(*tree.state(), RuntimeExecutionState::Completed);
+}
+
+#[test]
+fn test_順序合成_自身への辺で新しい実行を始め内側から順に終了する() {
+    use crate::domain::workflow::{Next, SequenceChild, Target, ValueRef};
+    // Given
+    for approval in [false, true] {
+        let mut main = fixture::sequence(
+            "main",
+            vec![SequenceChild {
+                name: "a".into(),
+                inputs: vec![],
+                loop_guard: None,
+                next: Next::Check {
+                    check: ValueRef::new("a.done"),
+                    pass: Target::Exit,
+                    fail: Target::Node("main".into()),
+                },
+            }],
+        );
+        main.approval = approval;
+        let mut tree = execution(fixture::workflow(
+            "recursive",
+            vec![main, fixture::codex_session("a")],
+        ));
+        let mut ids = id_source();
+        let first = next_leaf(
+            tree.start_root(&mut ids, &mut definition_id_source(), 1.0)
+                .unwrap()
+                .decision,
+        );
+        let result = |done| {
+            Some(WorkflowValue::Object(
+                [("done".into(), WorkflowValue::Boolean(done))].into(),
+            ))
+        };
+        // When
+        let second = next_leaf(finish_leaf(&mut tree, &first, result(false), &mut ids).decision);
+        let parent = |id: &NodeExecutionId| {
+            tree.node_execution(id)
+                .unwrap()
+                .parent
+                .as_ref()
+                .unwrap()
+                .parent_id
+                .clone()
+        };
+        let outer = parent(&first.node_execution_id);
+        let inner = parent(&second.node_execution_id);
+        assert_ne!(inner, outer);
+        assert_eq!(parent(&inner), outer);
+        assert_eq!(
+            tree.node_execution(&inner).unwrap().status,
+            RuntimeNodeExecutionStatus::Running
+        );
+        let completed = finish_leaf(&mut tree, &second, result(true), &mut ids);
+        // Then
+        let completed = if approval {
+            assert_eq!(
+                tree.node_execution(&inner).unwrap().status,
+                RuntimeNodeExecutionStatus::WaitingApproval
+            );
+            assert_eq!(
+                tree.node_execution(&outer).unwrap().status,
+                RuntimeNodeExecutionStatus::Running
+            );
+            let approved = tree
+                .apply_approval(&inner, None, &mut ids, &mut new_definition_id, 4.)
+                .unwrap();
+            assert_eq!(
+                tree.node_execution(&inner).unwrap().status,
+                RuntimeNodeExecutionStatus::Completed
+            );
+            assert_eq!(
+                tree.node_execution(&outer).unwrap().status,
+                RuntimeNodeExecutionStatus::WaitingApproval
+            );
+            assert!(!approved
+                .facts
+                .iter()
+                .any(|f| matches!(f.fact, NodeFact::ExecutionCompleted)));
+            tree.apply_approval(&outer, None, &mut ids, &mut new_definition_id, 5.)
+                .unwrap()
+        } else {
+            completed
+        };
+        assert_eq!(
+            tree.node_execution(&inner).unwrap().status,
+            RuntimeNodeExecutionStatus::Completed
+        );
+        assert_eq!(
+            tree.node_execution(&outer).unwrap().status,
+            RuntimeNodeExecutionStatus::Completed
+        );
+        assert!(matches!(
+            completed.facts.last().unwrap().fact,
+            NodeFact::ExecutionCompleted
+        ));
+        assert_eq!(second.node_name, "a");
+        assert_ne!(first.node_execution_id, second.node_execution_id);
+        assert_eq!(
+            tree.node_executions()
+                .iter()
+                .filter(|n| n.node_name == "main")
+                .count(),
+            2
+        );
+        assert_eq!(*tree.state(), RuntimeExecutionState::Completed);
+    }
 }
 
 #[test]
@@ -4174,7 +4312,7 @@ fn test_再実行_作業場所が無いときは専用の作業場所を作る�
 fn isolated_successor() -> (ExecutionTree, ExecutionTree, LeafStart, LeafStart) {
     use crate::domain::workflow::value_objects::SessionLifetime;
     let mut node = fixture::codex_session("main");
-    let NodeKind::Session(spec) = &mut node.kind else {
+    let NodeKind::Session { spec, .. } = &mut node.kind else {
         unreachable!()
     };
     spec.lifetime = SessionLifetime::Singleton;
@@ -4496,4 +4634,446 @@ fn test_再開_未接続の再試行を飛ばして先行会話を集め最新�
         tree.ensure_restarted_attempt_started(&test_execution_id("missing")),
         Err(WorkflowError::NotFound(_))
     ));
+}
+
+fn each_fanout(names: &[&str]) -> NodeDefinition {
+    use crate::domain::workflow::{FanoutChild, InputParam, ValueRef};
+    let mut fan = fixture::fanout(
+        "review_files",
+        names
+            .iter()
+            .map(|name| FanoutChild {
+                each: Some(ValueRef::new("list")),
+                ..FanoutChild::reference(*name)
+            })
+            .collect(),
+    );
+    fan.input.push(InputParam {
+        name: "list".into(),
+        contract: None,
+    });
+    fan
+}
+
+#[test]
+fn test_隔離した並列実行_呼び出しをまたいでも事実を再生しても千回で止まる() {
+    use crate::domain::workflow::{Next, Target};
+    // Given
+    let mut main = fixture::seeded_sequence("review_files");
+    let NodeKind::Sequence(seq) = &mut main.kind else {
+        unreachable!()
+    };
+    seq.children[1].next = Next::To(Target::Node("review_files".into()));
+    let mut fan = each_fanout(&["work"]);
+    fan.isolated = true;
+    let mut live = execution(fixture::workflow(
+        "empty",
+        vec![
+            main,
+            fixture::command("seed", "true"),
+            fan,
+            fixture::command("work", "true"),
+        ],
+    ));
+    live.runtime.repository_root = Some("/repo".into());
+    live.runtime.worktree_path = "/repo".into();
+    let mut ids = id_source();
+    let seed = next_leaf(
+        live.start_root(&mut ids, &mut new_definition_id, 1.)
+            .unwrap()
+            .decision,
+    );
+    live.record_pending_result(
+        &seed.node_execution_id,
+        None,
+        Some(fixture::values(0)),
+        None,
+        None,
+        1.1,
+    );
+    let mut replayed = live.clone();
+    let mut advance = live
+        .complete_test_leaf(&seed.node_execution_id, &mut ids, 2.)
+        .unwrap();
+    // When
+    for round in 0..=1000 {
+        replay_fanout_progress(&mut replayed, &advance.facts);
+        if round < 1000 {
+            let ExecutionAdvanceDecision::StartNodes(nodes) = advance.decision else {
+                panic!("expected isolated fanout")
+            };
+            advance = live
+                .start_prepared_composite(
+                    nodes[0].node_execution_id(),
+                    &mut ids,
+                    &mut new_definition_id,
+                    3.,
+                )
+                .unwrap();
+        }
+    }
+    replayed.derive_pending_empty_fanout(None).unwrap();
+    // Then
+    let ExecutionAdvanceDecision::StartNodes(nodes) = advance.decision else {
+        panic!("expected isolated fanout")
+    };
+    for tree in [&mut live, &mut replayed] {
+        assert_eq!(
+            tree.start_prepared_composite(
+                nodes[0].node_execution_id(),
+                &mut ids,
+                &mut new_definition_id,
+                4.
+            )
+            .unwrap_err(),
+            WorkflowError::validation(
+                "fanout without children to run completed 1000 times in a row"
+            )
+        );
+    }
+}
+
+#[test]
+fn test_空の並列実行_コマンドかセッションが始まると連続回数が戻る() {
+    use crate::domain::workflow::{LoopGuard, Next, Target};
+    // Given
+    for reset in [
+        fixture::command("reset", "true"),
+        fixture::codex_session("reset"),
+    ] {
+        let mut main = fixture::seeded_sequence("review_files");
+        let NodeKind::Sequence(seq) = &mut main.kind else {
+            unreachable!()
+        };
+        seq.children[1].next = Next::To(Target::Node("review_files".into()));
+        seq.children[1].loop_guard = Some(LoopGuard {
+            max_iterations: 1000u32.try_into().unwrap(),
+            on_exhausted: Target::Node("reset".into()),
+        });
+        let mut after = seq.children[1].clone();
+        after.name = "after".into();
+        after.next = Next::To(Target::Exit);
+        after.loop_guard = None;
+        seq.children.push(crate::domain::workflow::SequenceChild {
+            name: "reset".into(),
+            inputs: vec![],
+            next: Next::To(Target::Node("after".into())),
+            loop_guard: None,
+        });
+        seq.children.push(after);
+        let mut final_fan = each_fanout(&["final_work"]);
+        final_fan.name = "after".into();
+        let mut tree = execution(fixture::workflow(
+            "empty",
+            vec![
+                main,
+                fixture::command("seed", "true"),
+                reset,
+                final_fan,
+                fixture::command("final_work", "true"),
+                each_fanout(&["work"]),
+                fixture::command("work", "true"),
+            ],
+        ));
+        let mut ids = id_source();
+        let seed = next_leaf(
+            tree.start_root(&mut ids, &mut new_definition_id, 1.)
+                .unwrap()
+                .decision,
+        );
+        tree.record_pending_result(
+            &seed.node_execution_id,
+            None,
+            Some(fixture::values(0)),
+            None,
+            None,
+            1.1,
+        );
+        let mut replayed = tree.clone();
+        // When
+        let advance = tree
+            .complete_test_leaf(&seed.node_execution_id, &mut ids, 2.)
+            .unwrap();
+        replay_fanout_progress(&mut replayed, &advance.facts);
+        let next = next_leaf(advance.decision);
+        // Then
+        assert_eq!(next.node_name, "reset");
+        assert_eq!(
+            tree.node_executions()
+                .iter()
+                .filter(|n| n.node_name == "review_files")
+                .count(),
+            1000
+        );
+        assert_eq!(tree.consecutive_empty_fanouts, 0);
+        assert_eq!(replayed.consecutive_empty_fanouts, 0);
+        // When
+        finish_leaf(&mut tree, &next, None, &mut ids);
+        // Then
+        let after = execution_id_of(&tree, "after");
+        assert_eq!(
+            tree.node_execution(&after).unwrap().status,
+            RuntimeNodeExecutionStatus::Completed
+        );
+        assert_eq!(tree.consecutive_empty_fanouts, 1);
+    }
+}
+
+#[test]
+fn test_空の並列実行_連続千回で次の完了を拒み回数制限があれば終了する() {
+    use crate::domain::workflow::{LoopGuard, Next, Target};
+    for limit in [None, Some(3u32), Some(1000)] {
+        // Given
+        let mut main = fixture::seeded_sequence("review_files");
+        let NodeKind::Sequence(seq) = &mut main.kind else {
+            unreachable!()
+        };
+        seq.children[1].next = Next::To(Target::Node("review_files".into()));
+        seq.children[1].loop_guard = limit.map(|n| LoopGuard {
+            max_iterations: n.try_into().unwrap(),
+            on_exhausted: Target::Exit,
+        });
+        let mut tree = execution(fixture::workflow(
+            "empty",
+            vec![
+                main,
+                fixture::command("seed", "true"),
+                each_fanout(&["work"]),
+                fixture::command("work", "true"),
+            ],
+        ));
+        let mut ids = id_source();
+        let seed = next_leaf(
+            tree.start_root(&mut ids, &mut definition_id_source(), 1.)
+                .unwrap()
+                .decision,
+        );
+        tree.record_pending_result(
+            &seed.node_execution_id,
+            None,
+            Some(fixture::values(0)),
+            None,
+            None,
+            1.1,
+        );
+        // When
+        let result = tree.complete_test_leaf(&seed.node_execution_id, &mut ids, 2.);
+        // Then
+        assert_eq!(
+            tree.node_executions()
+                .iter()
+                .filter(|n| n.node_name == "review_files"
+                    && n.status == RuntimeNodeExecutionStatus::Completed)
+                .count(),
+            limit.unwrap_or(1000) as usize
+        );
+        if limit.is_some() {
+            result.unwrap();
+            assert_eq!(*tree.state(), RuntimeExecutionState::Completed);
+        } else {
+            assert_eq!(
+                result.unwrap_err(),
+                WorkflowError::validation(
+                    "fanout without children to run completed 1000 times in a row"
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn test_並列実行_共有する行き先を各子の実行の中で一度ずつ開始する() {
+    use crate::domain::workflow::{Next, SequenceChild, Target};
+    // Given
+    let seq = |name, child: &str| {
+        fixture::sequence(
+            name,
+            vec![SequenceChild {
+                name: child.into(),
+                inputs: vec![],
+                loop_guard: None,
+                next: Next::To(Target::Node("cleanup".into())),
+            }],
+        )
+    };
+    let mut tree = execution(fixture::workflow(
+        "shared",
+        vec![
+            fixture::seeded_sequence("review_files"),
+            fixture::command("seed", "true"),
+            each_fanout(&["review", "test"]),
+            seq("review", "a"),
+            seq("test", "b"),
+            fixture::command("a", "true"),
+            fixture::command("b", "true"),
+            fixture::command("cleanup", "true"),
+        ],
+    ));
+    let mut ids = id_source();
+    // When
+    let ExecutionAdvanceDecision::StartNodes(starts) = tree.start_seeded(1, &mut ids).decision
+    else {
+        panic!()
+    };
+    assert_eq!(starts.len(), 2);
+    for start in starts {
+        let NodeStart::Leaf(leaf) = start else {
+            panic!()
+        };
+        let cleanup = next_leaf(finish_leaf(&mut tree, &leaf, None, &mut ids).decision);
+        assert_eq!(cleanup.node_name, "cleanup#0");
+        assert_eq!(
+            tree.node_execution(&cleanup.node_execution_id)
+                .unwrap()
+                .parent,
+            tree.node_execution(&leaf.node_execution_id).unwrap().parent
+        );
+        finish_leaf(&mut tree, &cleanup, None, &mut ids);
+    }
+    // Then
+    let nodes = tree.node_executions();
+    let cleanups = nodes
+        .iter()
+        .filter(|n| n.node_name == "cleanup#0")
+        .collect::<Vec<_>>();
+    assert_eq!(cleanups.len(), 2);
+    assert_ne!(cleanups[0].definition_id, cleanups[1].definition_id);
+    for name in ["review#0", "test#0"] {
+        let id = execution_id_of(&tree, name);
+        assert_eq!(
+            cleanups
+                .iter()
+                .filter(|c| c.parent.as_ref().unwrap().parent_id == id)
+                .count(),
+            1
+        );
+    }
+    assert_eq!(*tree.state(), RuntimeExecutionState::Completed);
+}
+
+#[test]
+fn test_空の並列実行_承認を待つ完了は上限に達していても数えない() {
+    // Given
+    let mut fan = each_fanout(&["work"]);
+    fan.approval = true;
+    let mut tree = execution(fixture::workflow(
+        "approval",
+        vec![
+            fixture::seeded_sequence("review_files"),
+            fixture::command("seed", "true"),
+            fan,
+            fixture::command("work", "true"),
+        ],
+    ));
+    let mut ids = id_source();
+    let seed = next_leaf(
+        tree.start_root(&mut ids, &mut new_definition_id, 1.)
+            .unwrap()
+            .decision,
+    );
+    tree.record_pending_result(
+        &seed.node_execution_id,
+        None,
+        Some(fixture::values(0)),
+        None,
+        None,
+        1.1,
+    );
+    tree.consecutive_empty_fanouts = 1000;
+    let mut replayed = tree.clone();
+    // When
+    let advance = tree
+        .complete_test_leaf(&seed.node_execution_id, &mut ids, 2.)
+        .unwrap();
+    replay_fanout_progress(&mut replayed, &advance.facts);
+    // Then
+    let id = execution_id_of(&tree, "review_files");
+    assert_eq!(
+        replayed.node_execution(&id).unwrap().status,
+        RuntimeNodeExecutionStatus::WaitingApproval
+    );
+    assert_eq!(replayed.consecutive_empty_fanouts, 1000);
+    assert_eq!(
+        tree.node_execution(&id).unwrap().status,
+        RuntimeNodeExecutionStatus::WaitingApproval
+    );
+    // When
+    tree.apply_approval(&id, None, &mut ids, &mut new_definition_id, 3.)
+        .unwrap();
+    // Then
+    assert_eq!(
+        tree.node_execution(&id).unwrap().status,
+        RuntimeNodeExecutionStatus::Completed
+    );
+    assert_eq!(tree.consecutive_empty_fanouts, 1000);
+}
+
+#[test]
+fn test_空の並列実行_隔離準備の途中で別の子が始まってもその後の完了を数える() {
+    use crate::domain::workflow::{FanoutChild, ValueRef};
+    // Given
+    let mut fan = each_fanout(&["work"]);
+    fan.isolated = true;
+    let mut parallel = fixture::fanout(
+        "parallel",
+        vec![
+            FanoutChild {
+                inputs: vec![("list".into(), ValueRef::new("list"))],
+                ..FanoutChild::reference("review_files")
+            },
+            FanoutChild::reference("other"),
+        ],
+    );
+    parallel.input = fan.input.clone();
+    let mut live = execution(fixture::workflow(
+        "parallel",
+        vec![
+            fixture::seeded_sequence("parallel"),
+            fixture::command("seed", "true"),
+            parallel,
+            fan,
+            fixture::command("work", "true"),
+            fixture::command("other", "true"),
+        ],
+    ));
+    live.runtime.repository_root = Some("/repo".into());
+    live.runtime.worktree_path = "/repo".into();
+    let mut ids = id_source();
+    let seed = next_leaf(
+        live.start_root(&mut ids, &mut new_definition_id, 1.)
+            .unwrap()
+            .decision,
+    );
+    live.record_pending_result(
+        &seed.node_execution_id,
+        None,
+        Some(fixture::values(0)),
+        None,
+        None,
+        1.1,
+    );
+    let mut replayed = live.clone();
+    // When
+    let started = live
+        .complete_test_leaf(&seed.node_execution_id, &mut ids, 2.)
+        .unwrap();
+    replay_fanout_progress(&mut replayed, &started.facts);
+    let id = execution_id_of(&live, "review_files");
+    let prepared = live
+        .start_prepared_composite(&id, &mut ids, &mut new_definition_id, 3.)
+        .unwrap();
+    replay_fanout_progress(&mut replayed, &prepared.facts);
+
+    // Then
+    assert_eq!(
+        started_names(&started.facts),
+        ["parallel", "review_files", "other"]
+    );
+    for tree in [&live, &replayed] {
+        assert_eq!(
+            tree.node_execution(&id).unwrap().status,
+            RuntimeNodeExecutionStatus::Completed
+        );
+        assert_eq!(tree.consecutive_empty_fanouts, 1);
+    }
 }

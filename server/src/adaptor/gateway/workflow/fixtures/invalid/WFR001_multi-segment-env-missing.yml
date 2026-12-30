@@ -1,0 +1,4 @@
+description: multi segment env missing
+schemas: {data: {type: object, properties: {inner: {type: object, properties: {text: string, flag: {type: boolean}, choice: {type: string, enum: [go]}}}}}}
+nodes:
+  main: {input: [{x: data}], command: {run: echo, env: {DOC: x.missing.text}}}

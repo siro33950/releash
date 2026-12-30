@@ -612,15 +612,18 @@ nodes:
             description: String::new(),
             nodes: vec![domain::NodeDefinition {
                 name: "review".to_string(),
-                kind: domain::NodeKind::Session(domain::SessionSpec {
-                    provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
-                    permission: Some(domain::SessionPermission::ReadOnly),
-                    prompts: domain::SessionPrompts {
-                        user: vec!["knowledge-a".to_string(), "knowledge-b".to_string()],
+                kind: domain::NodeKind::Session {
+                    spec: domain::SessionSpec {
+                        provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
+                        permission: Some(domain::SessionPermission::ReadOnly),
+                        prompts: domain::SessionPrompts {
+                            user: vec!["knowledge-a".to_string(), "knowledge-b".to_string()],
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                }),
+                    artifact: None,
+                },
                 ..Default::default()
             }],
             entry: "review".to_string(),

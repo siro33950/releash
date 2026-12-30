@@ -90,7 +90,8 @@ pub fn validate_workflow_shape(workflow: &WorkflowDefinitionContent) -> Result<(
 ///
 /// 確かめるのは、定義の型（`WorkflowDefinitionContent`）で表せる値のうち、型では閉じていない規則である。
 /// 未知の field、必須の field の欠落、値の形の違いのうち、型で閉じてあるもの（`next` の無い Sequence の子、
-/// `default` の無い enum の分岐、boolean でない `approval`、1 未満の `max_iterations` など）は、
+/// `default` の無い enum の分岐、boolean でない `approval`、1 未満の `max_iterations`、Sequence と Fanout の
+/// `artifact` など）は、
 /// 定義を読む側が、この型を作れないことで検出する。ここには届かない。
 ///
 /// 名前の規則（どの名前も `NameSite::check` で確かめる）:
@@ -105,7 +106,8 @@ pub fn validate_workflow_shape(workflow: &WorkflowDefinitionContent) -> Result<(
 /// 参照の解決（`UnresolvedReference`）:
 /// - children の要素が、`nodes` に無い Node を指す。
 /// - 辺の行き先（`next`、`pass`、`fail`、`cases` の値、`default`、`loop_guard` の `on_exhausted`）が、
-///   同じ Sequence の子でも `exit` でもない。
+///   同じ Sequence の子でも、どの Sequence と Fanout の子でもない Node でも、`exit` でもない。`nodes` に無い
+///   名前と、別の Sequence か Fanout の子の Node が、これに当たる。
 /// - `check` と `match` が、その子の Node の Artifact 以外を指す。指す先が、`check` では boolean の field、
 ///   `match` では string の列挙の field でない。`cases` のキーが列挙の値に無い。`required` でない field は
 ///   指せる。値が無いときの行き先は、`fail` と `default` が決める。
@@ -119,16 +121,19 @@ pub fn validate_workflow_shape(workflow: &WorkflowDefinitionContent) -> Result<(
 ///   この誤りである。供給元の型が配線先の input の Contract と合うかは、`item` のほかは確かめない。
 /// - `env` が、Command が宣言した input か、その Contract から辿れる field を指さない。
 /// - `artifact` と `input` の Contract、Contract の array の要素が、`schemas` に無い名前を指す。
-/// - `main` から到達できない Node がある。同じ Node を複数の Sequence か Fanout の子にした。`main` を
-///   子にした。Sequence か Fanout が、children を通じて自分自身を含む。
+/// - `main` から、children と辺の行き先を辿って到達できない Node がある。同じ Node を複数の Sequence か
+///   Fanout の子にした。`main` を子にした。Sequence か Fanout が、children を通じて自分自身を含む。
+///   辺の行き先を通じて自分自身を含む Sequence（`main` の子が `main` を行き先にした定義など）は、誤りに
+///   しない。
 ///
 /// 配線の無い input（`UnwiredInput`）:
 /// - Sequence の子と Fanout の子が宣言した input のうち、children の要素の `inputs` に無いものがある。
 ///   input が 1 つだけの子にも、`each` を書いた子にも、例外は無い。
+/// - どの Sequence と Fanout の子でもない行き先の Node が、input を宣言した。この Node は children の要素を
+///   持たないので、配線を書けない。
 ///
 /// 型のうち、ここで確かめるもの:
-/// - `UnknownField`: Sequence か Fanout に `artifact` を書いた。
-/// - `MissingField`: `main` の Node が無い。Sequence の辺が作るループに、`loop_guard` を書いた子が無い。
+/// - `MissingField`: `main` の Node が無い。
 /// - `InvalidValue`: `nodes` が空である。Sequence か Fanout の `children` が空である。Command の `run` が
 ///   空である。Node の数が `MAX_NODES_PER_WORKFLOW` を超える。Fanout の children の数が
 ///   `MAX_FANOUT_CHILDREN` を超える。Session か Command の `artifact` の Contract が object でない。
@@ -137,6 +142,9 @@ pub fn validate_workflow_shape(workflow: &WorkflowDefinitionContent) -> Result<(
 /// workflow 名の誤り、`nodes` が空の誤り、`main` が無い誤り、Node 名の重複があるときは、後の検査の前提が
 /// 崩れるので、その誤りだけを返す。Contract の宣言と指定の誤りは、合わせて最初に見つけた 1 件だけを返す。
 /// `prompts` のパスとファイルは、ここでは確かめない（`WorkflowDefinition::diagnostics`）。
+///
+/// Sequence の辺の形は確かめない。先頭の子から `next` と `on_exhausted` を辿って届かない子と、
+/// `loop_guard` を書いた子が無いループは、誤りにしない。
 pub fn validate_all(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError> {
     if let Err(error) = validate_name(&workflow.name) {
         return vec![error];
@@ -196,7 +204,7 @@ pub fn validate_all(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError
             }
         }
         match &node.kind {
-            NodeKind::Command(cmd) => {
+            NodeKind::Command { spec: cmd, .. } => {
                 if cmd.run.trim().is_empty() {
                     report(
                         InvalidValue,
@@ -235,7 +243,7 @@ pub fn validate_all(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError
                 }
             }
             NodeKind::Sequence(spec) => {
-                if spec.children.is_empty() {
+                if spec.first_child_name().is_none() {
                     report(
                         InvalidValue,
                         "children".into(),
@@ -253,24 +261,41 @@ pub fn validate_all(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError
                         &mut report,
                     );
                 }
-                validate_edges(workflow, spec, &mut report);
             }
-            NodeKind::Session(_) => (),
-        }
-    }
-    let mut reachable = HashSet::from([workflow.entry.as_str()]);
-    for _ in 0..workflow.nodes.len() {
-        let count = reachable.len();
-        for (&child, &parent) in &owners {
-            if reachable.contains(parent) {
-                reachable.insert(child);
-            }
-        }
-        if reachable.len() == count {
-            break;
+            NodeKind::Session { .. } => (),
         }
     }
     for node in &workflow.nodes {
+        if let Some(seq) = node.sequence() {
+            validate_edges(workflow, seq, &owners, &mut |kind, field, message| {
+                errors.push(
+                    ValidationError::new(kind, message)
+                        .node(&node.name)
+                        .field(field),
+                )
+            });
+        }
+    }
+    let (links, destinations) = workflow_links(workflow, &owners);
+    let mut reachable = HashSet::new();
+    let mut pending = vec![workflow.entry.as_str()];
+    while let Some(name) = pending.pop() {
+        if reachable.insert(name) {
+            if let Some(children) = links.get(name) {
+                pending.extend(children);
+            }
+        }
+    }
+    for node in &workflow.nodes {
+        if destinations.contains(node.name.as_str()) {
+            for name in node.input_parameter_names() {
+                errors.push(
+                    ValidationError::new(UnwiredInput, format!("unwired input '{name}'"))
+                        .node(&node.name)
+                        .field("input"),
+                );
+            }
+        }
         if !reachable.contains(node.name.as_str()) {
             errors.push(
                 ValidationError::new(
@@ -348,14 +373,7 @@ fn validate_contracts(wf: &WorkflowDefinitionContent) -> Result<(), ValidationEr
         for name in node.input.iter().filter_map(|p| p.contract.as_deref()) {
             contract(wf, name).map_err(|e| e.node(&node.name).field("input"))?;
         }
-        if let Some(name) = &node.artifact {
-            if node.is_composite() {
-                return Err(
-                    ValidationError::new(UnknownField, "unknown field 'artifact'")
-                        .node(&node.name)
-                        .field("artifact"),
-                );
-            }
+        if let Some(name) = node.artifact() {
             let schema = contract(wf, name).map_err(|e| e.node(&node.name).field("artifact"))?;
             let SchemaDef::Object { properties, .. } = schema else {
                 return Err(
@@ -409,6 +427,14 @@ fn validate_child<'a>(
     report: &mut Report<'_>,
 ) {
     let field = format!("children.{name}");
+    if name == parent.name && name != wf.entry {
+        report(
+            UnresolvedReference,
+            field,
+            format!("child '{name}' contains itself"),
+        );
+        return;
+    }
     if let Some(owner) = owners.insert(name, &parent.name) {
         if owner == parent.name {
             report(
@@ -499,9 +525,45 @@ fn validate_child<'a>(
         }
     }
 }
-fn validate_edges(wf: &WorkflowDefinitionContent, spec: &SequenceSpec, report: &mut Report<'_>) {
-    let mut edges = HashMap::new();
-    let mut unguarded = HashMap::new();
+fn edge_targets(child: &crate::domain::workflow::SequenceChild) -> impl Iterator<Item = &str> {
+    child
+        .next
+        .targets()
+        .into_iter()
+        .chain(child.loop_guard.iter().map(|g| &g.on_exhausted))
+        .filter_map(|t| t.node())
+}
+
+fn workflow_links<'a>(
+    workflow: &'a WorkflowDefinitionContent,
+    owners: &HashMap<&str, &str>,
+) -> (HashMap<&'a str, Vec<&'a str>>, HashSet<&'a str>) {
+    let mut links = HashMap::new();
+    let mut destinations = HashSet::new();
+    for node in &workflow.nodes {
+        let mut targets = Vec::new();
+        if let Some(seq) = node.sequence() {
+            for child in &seq.children {
+                targets.push(child.name.as_str());
+                for target in edge_targets(child).filter(|name| !owners.contains_key(name)) {
+                    targets.push(target);
+                    destinations.insert(target);
+                }
+            }
+        } else if let Some(fan) = node.fanout() {
+            targets.extend(fan.children.iter().map(|c| c.name.as_str()));
+        }
+        links.insert(node.name.as_str(), targets);
+    }
+    (links, destinations)
+}
+
+fn validate_edges(
+    wf: &WorkflowDefinitionContent,
+    spec: &SequenceSpec,
+    owners: &HashMap<&str, &str>,
+    report: &mut Report<'_>,
+) {
     for c in &spec.children {
         let field = format!("children.{}.next", c.name);
         let source = match &c.next {
@@ -547,56 +609,14 @@ fn validate_edges(wf: &WorkflowDefinitionContent, spec: &SequenceSpec, report: &
                 )
             }
         }
-        let mut targets = Vec::new();
-        for t in c
-            .next
-            .targets()
-            .into_iter()
-            .chain(c.loop_guard.iter().map(|g| &g.on_exhausted))
-        {
-            if let Some(name) = t.node() {
-                if spec.child(name).is_none() {
-                    report(UnresolvedReference, field.clone(), unresolved(name))
-                } else {
-                    targets.push(name)
-                }
+
+        for name in edge_targets(c) {
+            if wf.node_by_name(name).is_none()
+                || (owners.contains_key(name) && spec.child(name).is_none())
+            {
+                report(UnresolvedReference, field.clone(), unresolved(name))
             }
         }
-        if c.loop_guard.is_none() {
-            unguarded.insert(c.name.as_str(), targets.clone());
-        }
-        edges.insert(c.name.as_str(), targets);
-    }
-    let mut pending = spec.first_child_name().into_iter().collect::<Vec<_>>();
-    let mut seen = HashSet::new();
-    while let Some(name) = pending.pop() {
-        if seen.insert(name) {
-            pending.extend(edges[name].iter().copied())
-        }
-    }
-    for c in &spec.children {
-        if !seen.contains(c.name.as_str()) {
-            report(
-                UnresolvedReference,
-                format!("children.{}", c.name),
-                format!("unreachable child '{}'", c.name),
-            )
-        }
-    }
-    while !unguarded.is_empty() {
-        let Some(leaf) = unguarded
-            .iter()
-            .find(|(_, targets)| targets.iter().all(|n| !unguarded.contains_key(n)))
-            .map(|(&n, _)| n)
-        else {
-            report(
-                MissingField,
-                "children".into(),
-                "missing required field 'loop_guard'".into(),
-            );
-            break;
-        };
-        unguarded.remove(leaf);
     }
 }
 

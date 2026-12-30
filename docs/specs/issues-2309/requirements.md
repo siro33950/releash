@@ -8,6 +8,7 @@
 - この文書の「builtin の定義」は、`workflows/*.yml` と `workflows/lua/*.lua` を指す。
 - この文書の「定義を書く人」は、workflow 定義を YAML か Lua で書く開発者を指す。
 - この文書の「provider」は、Session が起動する Claude と Codex の CLI を指す。
+- 単独の Session も、サーバが Session 1 つの定義を作って実行木として始め、その定義を最初の事実に保存する（`server/src/domain/workflow/value_objects/node_fact.rs:468-486`、`server/src/domain/workflow/value_objects/resolved_definition.rs:337-366`）。この定義は、利用者が書いたものではない。
 - Node、Session、Command、Sequence、Fanout、Artifact、Contract、Diagnostic、kind block、配線、供給元などの語は、`docs/glossary/WORKFLOW.md` と `docs/glossary/DOMAIN.md` の定義に従う。
 
 # Outcome
@@ -29,7 +30,7 @@
 - 辺、Fanout の要素ごとの子、Node の扱い（承認と隔離）、Command の設定、名前の規則、Session に渡すファイルが、それぞれ 1 つの書き方になる。
 - YAML と Lua は、同じ名前の同じ書き方になる。Lua の handle は参照にだけ使う。
 - 定義の誤りは、型、参照の解決、名前の規則の Diagnostic として報告される。
-- Session に渡すファイルは、provider の system prompt に足すものと、最初の指示の本文にするものに分かれる。
+- Session に渡すファイルは、利用者の指示とは別に provider へ渡すものと、最初の指示の本文にするものに分かれる。前者は、Claude では system prompt に足され、Codex では developer の役割のメッセージになる。
 - Session に渡すファイルの表示は、Diagnostic、`releash workflow diagnostics` の出力、Settings の画面のどれでも、構文の field 名（`prompts`、`system`、`user`）で出る。
 - builtin の定義、正本の例、`docs/glossary/WORKFLOW.md`、`docs/guide/workflow/`、`docs/glossary/DOMAIN.md` は、変更後の構文と語だけで書かれている。
 
@@ -65,6 +66,7 @@
 - 子は、要素を供給元 `items` で受け取る。子の input が 1 つだけなら、その `inputs` を省略できる（`validation.rs:802-838`）。
 - Fanout の Artifact のキーは、`items` が無ければ子の名前で、`items` があれば `item_index * children の数 + child_index` の 10 進の文字列である（`definition.rs:559-602`）。
 - 子が宣言した input に配線が無いことを報告する検査は無い。配線の誤りの種類（`validation.rs:50-64`）と配線の検査（`validation.rs:897-1071`）を読み、誤りの定義の fixture（`server/src/adaptor/gateway/workflow/fixtures/invalid/`）の名前を調べた。
+- 動かす子が 0 件の Fanout（`items` の配列が空の Fanout）は、展開の中でそのまま完了する（`server/src/domain/workflow/entities/workflow_execution/mod.rs:1291-1303`）。完了は親の Sequence を進め、次の Node を同じ呼び出しの中で始める（`mod.rs:1878`）。`max_iterations` に上限は無い（`definition.rs:869`）。
 - `items` を書いた Fanout は、正本の例に 4 つある（`workflows/examples/full-cycle-development.yml:574`、`full-cycle-development.yml:1017`、`full-cycle-development.yml:1062`、`full-cycle-development.yml:1110`）。どれも Artifact の参照で、子は 1 つである。builtin の定義には無い。builtin の YAML 5 ファイルと正本の例を Ruby の `YAML.load_file` で読み、kind block に `items` を持つ Fanout の `items` の値と children の数を出した。builtin の Lua は、`workflows/lua/` を `grep` で `items` を検索し、一致は 0 件だった。
 
 ## Node の扱いと Command の設定
@@ -104,8 +106,12 @@
 
 - 手元の `claude --help` には `--append-system-prompt <prompt>` があり、説明は「Add text to the end of the default system prompt」である。`--system-prompt-snapshot` の説明には、既定では、会話の最初の要求で system prompt を記録し、以後の要求と resume ではその記録を送ると書かれている。後の起動で別の文言を渡しても、会話が compact されるまでは記録のほうを送る、とも書かれている。
 - 手元の `codex --help` には `-c, --config <key=value>` があり、説明は「Deprecated. Override a legacy configuration key.」である。system prompt を足す専用の引数は、ヘルプに無い。
-- 手元の Codex の本体のバイナリを `strings` で調べ、`developer_instructions` と `base_instructions` の文字列があることを確かめた。この 2 つが `-c` で指定できる設定のキーかどうかは、確かめていない。
-- Claude と Codex のどちらも、対話の起動と、会話を引き継いだ起動で、指定した文言が system prompt に入ることを、実際に起動しては確かめていない。
+- 手元の Codex の本体のバイナリを `strings` で調べ、`developer_instructions` と `base_instructions` の文字列があることを確かめた。
+- openai/codex の main のソースでは、設定 `developer_instructions` の説明は「Developer instructions override injected as a separate message.」である（`codex-rs/core/src/config/mod.rs`）。Codex は、この文言を役割が `developer` のメッセージにする（`codex-rs/core/src/context/developer_instructions.rs`）。system prompt には入れない。
+- 同じソースで、Codex の system prompt を変える設定は `model_instructions_file` と `instructions` である。どちらも、組み込みの system prompt を丸ごと置き換える。system prompt に文言を足す設定は、`codex-rs/core/src/config/mod.rs` の system prompt の組み立てには無い。
+- 同じソースで、Codex は、会話を引き継ぐと、記録した履歴から会話を作り直す（`codex-rs/core/src/session/mod.rs`）。最初の起動で入れた developer のメッセージは、履歴に残る。会話を引き継ぐ起動で別の文言を渡したときに、その文言が反映されるかは、確かめていない。
+- 読んだ Codex のソースは main のもので、手元の codex-cli 0.180.0 のものではない。
+- Claude と Codex のどちらも、対話の起動と、会話を引き継いだ起動で、指定した文言が provider に届くことを、実際に起動しては確かめていない。
 
 # Scope / Non-goals
 
@@ -129,11 +135,13 @@
 
 - R-001: Sequence は、常に children の先頭の子から始まる。開始する子を指定する書き方は無い。
 - R-002: Sequence の子は、子の field `next` に書いた先へ進む。`next` は必須である。`next` に書けるのは、Node、`exit`、boolean の分岐、enum の分岐の 4 形である。
-- R-003: 行き先を書く所（`next`、`pass`、`fail`、`cases` の値、`default`、`loop_guard` の `on_exhausted`）には、同じ Sequence の子の Node か `exit` を書ける。Lua は `exit` を `r.exit` と書く。`exit` へ進むと Sequence は終わり、その Sequence の Node は完了する。
+- R-003: 行き先を書く所（`next`、`pass`、`fail`、`cases` の値、`default`、`loop_guard` の `on_exhausted`）には、同じ Sequence の子の Node、どの Sequence と Fanout の子でもない Node、`exit` を書ける。別の Sequence か Fanout の子の Node は書けない。Lua は `exit` を `r.exit` と書く。`exit` へ進むと Sequence は終わり、その Sequence の Node は完了する。
 - R-004: boolean の分岐は `{ check, pass, fail }` で書く。`check` の指す boolean が true なら `pass` へ進む。false か、値が無ければ `fail` へ進む。
 - R-005: enum の分岐は `{ match, cases, default }` で書く。`match` の指す enum の値に合う case があれば、その case の行き先へ進む。どの case にも当たらないか、値が無ければ `default` へ進む。`default` は、case が enum の値を網羅していても必須である。
 - R-006: `check` と `match` は、配線と同じ `<Node>.<field>` の形で書き、その子の Node の Artifact だけを指せる。`check` に書けるのは、boolean の field を 1 つ指す参照だけである。
-- R-007: `loop_guard` は、Sequence の子の field として `max_iterations` と `on_exhausted` を書く。子の開始の回数が `max_iterations` に達していると、その子の代わりに `on_exhausted` の行き先へ進む。
+- R-007: `loop_guard` は、Sequence の子の field として `max_iterations` と `on_exhausted` を書く。子の開始の回数が `max_iterations` に達していると、その子の代わりに `on_exhausted` の行き先へ進む。`loop_guard` は任意で、辺がループを作る Sequence でも書かなくてよい。
+- R-042: どの Sequence と Fanout の子でもない Node を行き先にすると、進行はその Node を、その Sequence の中で動かす。その Node は children の要素を持たないので、`inputs`、`next`、`loop_guard` を持たない。その Node が完了すると Sequence は終わり、その Sequence の Node は完了する。行き先が、その Sequence 自身か、その Sequence を含む Sequence のときは、その Sequence の中で、行き先の Sequence がもう一度始まる。`loop_guard` の回数は Sequence の実行ごとに数えるので、中で始まった実行は 0 から数える。この繰り返しを止めるのは、`exit` へ進む分岐である。同じ Node を、複数の Sequence から行き先にできる。`each` を書いた Fanout の子の下にある Sequence からも、行き先にできる。
+- R-044: 動かす子が 0 件の Fanout（`each` を書いた子しか無く、どの配列も空の Fanout）は、`approval: true` でなければ、Session も Command も人の承認も待たずに完了する。Session も Command も始まらないまま、この待たない完了が 1,000 回続いた後に、動かす子が 0 件の Fanout がもう 1 つ待たずに完了しようとすると、進行は失敗する。Session か Command が 1 つ始まると、回数は 0 に戻る。`approval: true` の Fanout は、承認を待って完了するので、この回数に数えない。`loop_guard` の無いループと、行き先による繰り返し（R-042）が、Session も Command も動かさずに回り続けるのを、サーバが止めるためである。この上限は定義の検査ではなく、こういうループを書いた定義は Error にならない。失敗した進行が始めた Node と完了は、保存されない。失敗の扱いは、進行のほかの失敗（`each` の指す値が配列でないとき など）と同じで、この変更で変えない。たとえば、進行のきっかけが Command の結果なら、その Command の Node が失敗になる。Session の提出なら、提出がエラーで拒まれ、Session は動いたまま残る。承認なら、承認がエラーで拒まれ、Node は承認待ちのまま残る。隔離した Fanout か Sequence の準備なら、その Node が失敗になる。
 
 ## children の要素
 
@@ -158,13 +166,13 @@
 ## 名前の規則
 
 - R-019: Contract の property 名は、Contract 名と同じ識別子の規則に従う。field path の各段も同じ規則に従う。規則に合う property 名は、配線、`env`、`each`、`check`、`match` のどこからも同じ書き方で引ける。
-- R-020: 次の語は、Node 名に使えない。kind の名前（`command`、`session`、`fanout`、`sequence`）、Node の共通 field の名前（`input`、`artifact`、`approval`、`isolated`）、`children` と children の要素の field の名前（`inputs`、`next`、`loop_guard`、`each`）、`exit`、`worktree`。`worktree` は、隔離した Node の Artifact の予約キーで、Sequence と Fanout の Artifact では子の名前と同じ階層に入るので、今と同じく Node 名に使えない。kind block の中と、`next`、`loop_guard`、`prompts` の中にだけ書く field の名前（`run`、`env`、`check`、`default`、`system` など）は、Node 名に使える。`request` と `item` は、input の名前に使えない。
+- R-020: 次の語は、Node 名に使えない。kind の名前（`command`、`session`、`fanout`、`sequence`）、Node の共通 field の名前（`input`、`artifact`、`approval`、`isolated`）、`children` と children の要素の field の名前（`inputs`、`next`、`loop_guard`、`each`）、`exit`、`request`、`worktree`。`request` は、起動時の依頼文を指す供給元の名前で、配線の `request` は常に依頼文を指すので、今と同じく Node 名に使えない。`worktree` は、隔離した Node の Artifact の予約キーで、Sequence と Fanout の Artifact では子の名前と同じ階層に入るので、今と同じく Node 名に使えない。kind block の中と、`next`、`loop_guard`、`prompts` の中にだけ書く field の名前（`run`、`env`、`check`、`default`、`system` など）は、Node 名に使える。`request` と `item` は、input の名前に使えない。
 
 ## Session に渡すファイル
 
 - R-021: Command の `run` と、`prompts` に書いたファイルの本文にある `{{ }}` は、値に置き換わらず、書いたとおりの文字列として渡る。Command は `env` で input の値を受け取る。
 - R-022: Session は、渡すファイルを field `prompts` の `system` と `user` に書く。どちらもファイルのパスのリストで、複数書け、省略できる。Lua は `prompts = { system = { ... }, user = { ... } }` と書く。`system` も `user` も無い Session は誤りではなく、input の値と提出の手順だけが最初の指示として届く。
-- R-023: `system` に書いたファイルの本文は、書いた順につながって、Claude と Codex の Session の system prompt に入る。会話を引き継いで provider を起動し直した Session でも入る。
+- R-023: `system` に書いたファイルの本文は、書いた順につながって、Claude の Session では system prompt の末尾に入り、Codex の Session では developer の役割の独立したメッセージとして入る。Codex には system prompt に文言を足す手段が無く、置き換えると組み込みの指示が消えるからである。会話を引き継いで provider を起動し直した Session でも、サーバは同じ本文を provider に渡す。
 - R-024: `user` に書いたファイルの本文は、書いた順につながって、最初の指示の本文になる。最初の指示は、その本文、input の値、提出の手順の順で、`system` にだけ書いたファイルの本文を含まない。`user` に書いたファイルの本文は、会話を引き継いだ 2 回目以降の呼び出しの指示には入らない。
 - R-025: facet という語は、定義の構文、Diagnostic の code と文言、proto、CLI の出力、画面の表示に無い。`prompts` に書いたパスの中のフォルダの名前（例: `facets/policies/coding.md`）は、この対象にしない。利用者が定義に書いた field の名前を写した Diagnostic の文言（例: `facets` を書いた定義の `unknown field 'facets'`）も、この対象にしない。
 - R-026: Settings の Workflows の画面は、「表示」の切り替えを「定義」と「Prompts」にし、「Prompts」の種類の切り替えを `system` と `user` にする。定義の詳細の Session の行は、`system: <パス>` と `user: <パス>` を出す。ファイルの一覧、詳細（パス、種類、層、本文、Diagnostic）、参照元は残る。「外部エディタで開く」は、今と同じく、リポジトリの層と利用者の層のファイルにだけ出る。
@@ -175,14 +183,18 @@
 - R-028: 次を書いた定義は、未知の field の Diagnostic になる。Sequence の `entry`、children の中の Node の定義、`rules`、Fanout の子の `next` と `loop_guard`、Fanout の kind block の `items`、Sequence の子の `each`、`completion`、`worktree`、YAML の Command の kind block の外の `env`、Lua の `r.command` の `command`、Sequence と Fanout の `artifact`、`facets`。
 - R-029: 次を書いた定義は、必須の field が無い Diagnostic になる。`next` を書かない Sequence の子、`default` を書かない enum の分岐。
 - R-030: 次を書いた定義は、値の形が違う Diagnostic になる。`check` に `and` か `or` の map、`each` に配列そのもの、`approval` と `isolated` に boolean 以外、YAML の Command の `command` に文字列、`provider` に候補に無い値。
-- R-031: 次を書いた定義は、解決できない参照の Diagnostic になる。`check` と `match` に、その子の Node の Artifact 以外を指す参照。`each` に、Fanout 自身の input 以外を指す参照。`each` を書いていない子の `inputs` の `item`。行き先に、同じ Sequence の子でも `exit` でもない名前。参照の指す先の型が、書いた場所に合わない定義も、解決できない参照の Diagnostic になる。`check` の指す field が boolean でない定義、`match` の指す field が enum でない定義、`cases` のキーがその enum の値に無い定義、`each` の指す input の Contract が決める型が配列でない定義である。Contract を書いていない input を指す `each` の型は、確かめない。配線の供給元の型が、配線先の input の Contract と合うかも、`item` のほかは確かめない。
-- R-032: 子が宣言した input に配線が無い定義は、配線の無い input の Diagnostic になる。`each` を書いた子にも例外は無い。
+- R-031: 次を書いた定義は、解決できない参照の Diagnostic になる。`check` と `match` に、その子の Node の Artifact 以外を指す参照。`each` に、Fanout 自身の input 以外を指す参照。`each` を書いていない子の `inputs` の `item`。行き先に、`nodes` に無い名前か、別の Sequence か Fanout の子の Node。参照の指す先の型が、書いた場所に合わない定義も、解決できない参照の Diagnostic になる。`check` の指す field が boolean でない定義、`match` の指す field が enum でない定義、`cases` のキーがその enum の値に無い定義、`each` の指す input の Contract が決める型が配列でない定義である。Contract を書いていない input を指す `each` の型は、確かめない。配線の供給元の型が、配線先の input の Contract と合うかも、`item` のほかは確かめない。
+- R-032: 子が宣言した input に配線が無い定義は、配線の無い input の Diagnostic になる。`each` を書いた子にも例外は無い。どの Sequence と Fanout の子でもない行き先の Node は、配線を書く children の要素を持たないので、input を宣言すると、同じ Diagnostic になる。
 - R-033: Contract 名、Contract の property 名、field path の各段が識別子の規則に合わない定義は、どの場所の名前でも、識別子の規則に合わない Diagnostic になる。R-020 の語を Node 名か input の名前に使った定義は、予約語を使った Diagnostic になる。
 - R-034: この ISSUE で変えた構文の誤りを報告する Diagnostic は、R-028 から R-033 の種類と、R-036 の Lua の評価の誤りだけである。どれも Error で、Error のある定義は起動できない。R-028 から R-033 の同じ種類の誤りは、書いた構文によらず同じ code になる。`completion`、`rules`、`switch`、`items`、`facets` の構文ごとの専用の Diagnostic は無い。
-- R-035: 今ある次の検査は残り、型、参照の解決、名前の規則のどれかの Diagnostic として Error になる。`main` から到達できない Node は、参照の解決の誤りになる。`loop_guard` の無いループは、必須の field が無い誤りになる。1 未満の `max_iterations` は、値の形の誤りになる。同じ Sequence か Fanout に同じ Node を複数回置いた定義は、名前の規則の誤りになる。同じ Node を複数の Sequence か Fanout の子にした定義、`main` を子にした定義、children を通じて自分自身を含む Sequence か Fanout は、参照の解決の誤りになる。`prompts` に書いたパスの書き方の誤り（空、`./` か `../` で始まる、`/` で区切った要素のどれかが `..` である、絶対パス）は、値の形の誤りになる。書き方の合うパスのファイルがどの層にも無い定義は、参照の解決の誤りになる。builtin のファイルを知らせる Info の Diagnostic も残る。
+- R-035: 今ある次の検査は残り、型、参照の解決、名前の規則のどれかの Diagnostic として Error になる。`main` から、children と行き先を辿って到達できない Node は、参照の解決の誤りになる。Sequence の先頭の子から `next` と `on_exhausted` を辿って届かない子と、`loop_guard` の無いループは、誤りにしない。1 未満の `max_iterations` は、値の形の誤りになる。同じ Sequence か Fanout に同じ Node を複数回置いた定義は、名前の規則の誤りになる。同じ Node を複数の Sequence か Fanout の子にした定義、`main` を子にした定義、children を通じて自分自身を含む Sequence か Fanout は、参照の解決の誤りになる。行き先を通じて自分自身を含む Sequence（`main` の中の子が `main` を行き先にした定義と、どの子でもない Sequence の中の子がその Sequence を行き先にした定義）は、誤りにしない。`prompts` に書いたパスの書き方の誤り（空、`./` か `../` で始まる、`/` で区切った要素のどれかが `..` である、絶対パス）は、値の形の誤りになる。書き方の合うパスのファイルがどの層にも無い定義は、参照の解決の誤りになる。builtin のファイルを知らせる Info の Diagnostic も残る。
 - R-036: Lua で `r.all`、`r.any`、`r.next`、`r.when`、`r.switch`、`r.loop_guard`、`r.items`、`r.completion`、`r.worktree`、`r.provider` を使った定義は、Lua の評価の誤りになる。
 - R-037: YAML と Lua で同じ誤りは、同じ `code`、`stage`、`message` の Diagnostic になる。
 - R-038: 旧形式と互換の別名は受け付けない。削った書き方と名前を変える前の書き方は、新しい書き方として読まれず、R-028 から R-033 か R-036 の誤りになる。
+
+## 変更前に開いた単独 Session
+
+- R-043: 変更前に開いた、終わっていない単独 Session は、変更後も読み込める。Node の表と Workspace の一覧に、読み込めない実行の行ではなく Session の行として出る。利用者は、変更前と同じく、その Session の Terminal を開いて会話を続けられる。
 
 ## 定義と文書
 
@@ -193,16 +205,18 @@
 # Assumptions
 
 - 利用者の層とリポジトリの層にある、変更前の書き方の定義は、利用者が書き換えるまで Error になり、起動できない。#2309 が、移行のための分岐や変換を足さないと決めた。
-- 変更前に始めた WorkflowExecution は、変更後に読み込めない実行木になる。サーバが開始のときに保存した定義が、変更前の形だからである。読み込めない実行木の扱いは、#1914 の定め（`docs/specs/issues-1914/requirements.md` の R-002 から R-011）のままである。保存した定義を変更後の形に読み替える処理は足さない。
+- 変更前に workflow 定義から始めた WorkflowExecution は、変更後に読み込めない実行木になる。サーバが開始のときに保存した定義が、変更前の形だからである。単独 Session の実行木は、この対象にしない（R-043）。読み込めない実行木の扱いは、#1914 の定め（`docs/specs/issues-1914/requirements.md` の R-002 から R-011）のままである。保存した定義を変更後の形に読み替える処理は足さない。
 
 # Invariants
 
 - Session への input の値の渡し方のうち、`prompts` のファイル以外のものは変えない。範囲は、最初の指示と、会話を引き継いだ呼び出しの指示の、input の値と提出の手順である。#2309 が決めた。
 - ファイルを置くフォルダの名前は、ファイルの扱いに関わらない。範囲は、`prompts` に書くすべてのパスである。#2309 が決めた。
 - 隔離した Node の Artifact の予約キー `worktree` を残す。範囲は、`isolated: true` を書いたすべての Node である。#2309 が決めた。
-- 到達性、ループ、Node の重複と共有、包含の検査を削らない。範囲は、R-035 に挙げた検査の全部である。この開発の中で、人が、これらは型、参照の解決、名前の規則に含まれると決めた。
+- `main` からの到達性、Node の重複と共有、包含の検査を削らない。範囲は、R-035 に挙げた検査の全部である。この開発の中で、人が、これらは型、参照の解決、名前の規則に含まれると決めた。
 
 # Risks
 
 - Claude の Session を対話で起動するときと、会話を引き継いで起動し直すときに、指定した文言が system prompt に入るかは、実際に起動しては確かめていない。確かめたのは、手元の `claude --help` の記述だけである。入らないと、R-023 を満たせない。
-- Codex の Session の system prompt に文言を足す手段は、確かめていない。手元の `codex --help` に専用の引数は無く、`-c` は「Deprecated」と書かれている。手段が無いと、R-023 を満たせない。#2309 は、入れられない provider があれば、着手の前に `prompts` の対応案を見直すと決めている。
+- Codex の Session に、指定した文言が developer の役割のメッセージとして届くかは、実際に起動しては確かめていない。確かめたのは、openai/codex の main のソースだけで、手元の codex-cli 0.180.0 が同じ動きをするかは確かめていない。届かないと、R-023 を満たせない。
+- 動かす子が 0 件の Fanout の完了と次の開始は、1 つの呼び出しの中で続く。この繰り返しが 1,000 回続いても daemon のスタックが尽きないことは、確かめていない。尽きると、R-044 の上限に達する前に daemon が落ちる。
+- 手元の `codex --help` は、`-c` を「Deprecated」と書いている。Codex が `-c` を無くすと、`developer_instructions` を渡す別の手段が要る。

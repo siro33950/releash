@@ -921,11 +921,14 @@ pub(crate) mod tests {
 }
 
 fn session_kind(model: Option<&str>) -> crate::domain::workflow::NodeKind {
-    crate::domain::workflow::NodeKind::Session(crate::domain::workflow::SessionSpec {
-        provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
-        model: model.map(str::to_owned),
-        ..Default::default()
-    })
+    crate::domain::workflow::NodeKind::Session {
+        spec: crate::domain::workflow::SessionSpec {
+            provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
+            model: model.map(str::to_owned),
+            ..Default::default()
+        },
+        artifact: None,
+    }
 }
 
 #[test]
@@ -969,10 +972,13 @@ fn test_model配信_指定のないsessionとcommandは空欄になる() {
     // Given
     for node_kind in [
         session_kind(None),
-        crate::domain::workflow::NodeKind::Command(crate::domain::workflow::CommandSpec {
-            run: "true".into(),
-            env: Default::default(),
-        }),
+        crate::domain::workflow::NodeKind::Command {
+            spec: crate::domain::workflow::CommandSpec {
+                run: "true".into(),
+                env: Default::default(),
+            },
+            artifact: None,
+        },
     ] {
         let kind = node_kind.name();
         let definition = single_node_workflow(node_kind);

@@ -15,13 +15,16 @@ fn review_tree() -> ExecutionTree {
     execution_from_definition(WorkflowDefinitionContent {
         nodes: vec![NodeDefinition {
             name: "main".into(),
-            kind: NodeKind::Session(SessionSpec {
-                prompts: SessionPrompts {
-                    user: vec!["review".into()],
+            kind: NodeKind::Session {
+                spec: SessionSpec {
+                    prompts: SessionPrompts {
+                        user: vec!["review".into()],
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
-                ..Default::default()
-            }),
+                artifact: None,
+            },
             ..Default::default()
         }],
         ..Default::default()
@@ -88,17 +91,20 @@ fn test_本文の割当_親とfanoutの各子に三種類を割り当てknowledg
     // Given
     let session = |name: &str, prefix: &str| NodeDefinition {
         name: name.into(),
-        kind: NodeKind::Session(SessionSpec {
-            prompts: SessionPrompts {
-                system: vec![format!("{prefix}/policy.md")],
-                user: vec![
-                    format!("{prefix}/z.md"),
-                    format!("{prefix}/a.md"),
-                    format!("{prefix}/instruction.md"),
-                ],
+        kind: NodeKind::Session {
+            spec: SessionSpec {
+                prompts: SessionPrompts {
+                    system: vec![format!("{prefix}/policy.md")],
+                    user: vec![
+                        format!("{prefix}/z.md"),
+                        format!("{prefix}/a.md"),
+                        format!("{prefix}/instruction.md"),
+                    ],
+                },
+                ..Default::default()
             },
-            ..Default::default()
-        }),
+            artifact: None,
+        },
         ..Default::default()
     };
     let definition = WorkflowDefinitionContent {

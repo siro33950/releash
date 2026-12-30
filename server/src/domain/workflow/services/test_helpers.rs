@@ -550,11 +550,12 @@ fn composite_routing_records(
 
 fn session_timestamp_definition() -> WorkflowDefinitionContent {
     use crate::domain::workflow::*;
-    let command = || {
-        NodeKind::Command(CommandSpec {
+    let command = || NodeKind::Command {
+        spec: CommandSpec {
             run: "true".into(),
             env: Default::default(),
-        })
+        },
+        artifact: None,
     };
     WorkflowDefinitionContent {
         entry: "outer".into(),
@@ -1007,15 +1008,18 @@ pub fn definition() -> WorkflowDefinitionContent {
             },
             NodeDefinition {
                 name: "run".to_string(),
-                kind: NodeKind::Command(crate::domain::workflow::CommandSpec {
-                    run: "true".to_string(),
-                    env: [(
-                        crate::domain::workflow::EnvironmentVariableName::new("DOC").unwrap(),
-                        crate::domain::workflow::InputParameterRef::new("document").unwrap(),
-                    )]
-                    .into_iter()
-                    .collect(),
-                }),
+                kind: NodeKind::Command {
+                    spec: crate::domain::workflow::CommandSpec {
+                        run: "true".to_string(),
+                        env: [(
+                            crate::domain::workflow::EnvironmentVariableName::new("DOC").unwrap(),
+                            crate::domain::workflow::InputParameterRef::new("document").unwrap(),
+                        )]
+                        .into_iter()
+                        .collect(),
+                    },
+                    artifact: None,
+                },
                 input: vec![crate::domain::workflow::InputParam {
                     name: "document".to_string(),
                     contract: None,
@@ -1100,13 +1104,16 @@ pub(crate) mod prompts {
             nodes: ["first", "second"]
                 .map(|name| NodeDefinition {
                     name: name.into(),
-                    kind: NodeKind::Session(SessionSpec {
-                        prompts: SessionPrompts {
-                            system: vec!["p".into()],
-                            user: vec!["ok".into(), "k".into(), "i".into()],
+                    kind: NodeKind::Session {
+                        spec: SessionSpec {
+                            prompts: SessionPrompts {
+                                system: vec!["p".into()],
+                                user: vec!["ok".into(), "k".into(), "i".into()],
+                            },
+                            ..Default::default()
                         },
-                        ..Default::default()
-                    }),
+                        artifact: None,
+                    },
                     ..Default::default()
                 })
                 .into(),
@@ -1127,4 +1134,18 @@ pub(crate) fn push_record(
         fact: pending.fact,
         timestamp_ms: (pending.timestamp * 1000.0) as i64,
     });
+}
+
+#[cfg(test)]
+pub(crate) fn replay_fanout_progress(
+    replayed: &mut crate::domain::workflow::entities::workflow_execution::ExecutionTree,
+    facts: &[PendingNodeFact],
+) {
+    let mut records = Vec::new();
+    for fact in facts {
+        push_record(&mut records, fact.clone());
+    }
+    for record in &records {
+        super::fact_replay::apply_record(replayed, record, false).unwrap();
+    }
 }

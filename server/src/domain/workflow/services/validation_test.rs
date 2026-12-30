@@ -15,10 +15,13 @@ fn workflow(kind: NodeKind) -> WorkflowDefinitionContent {
             },
             NodeDefinition {
                 name: "step".into(),
-                kind: NodeKind::Command(CommandSpec {
-                    run: "echo".into(),
-                    env: Default::default(),
-                }),
+                kind: NodeKind::Command {
+                    spec: CommandSpec {
+                        run: "echo".into(),
+                        env: Default::default(),
+                    },
+                    artifact: None,
+                },
                 ..Default::default()
             },
         ],
@@ -152,7 +155,7 @@ fn test_遷移_条件の型と遷移先とループの上限を確かめる() {
             fail: Target::Exit,
         });
         // When / Then
-        assert!(validate_all(&wf).iter().any(|e| e.kind == MissingField));
+        assert_eq!(validate_all(&wf).first().map(|e| e.kind), expected);
         let NodeKind::Sequence(seq) = &mut wf.nodes[0].kind else {
             unreachable!()
         };
@@ -230,7 +233,7 @@ fn test_環境変数_未宣言の入力と契約にない参照を拒む() {
                 required: Default::default(),
             },
         );
-        let NodeKind::Command(cmd) = &mut wf.nodes[1].kind else {
+        let NodeKind::Command { spec: cmd, .. } = &mut wf.nodes[1].kind else {
             unreachable!()
         };
         cmd.env.insert(
@@ -272,31 +275,6 @@ fn test_配線_自身の成果を起動時に参照できない() {
     assert_eq!(errors[0].kind, UnresolvedReference);
 }
 #[test]
-fn test_合成子_成果の契約を指定できない() {
-    // Given
-    for mut wf in [
-        sequence(Next::To(Target::Exit)),
-        workflow(NodeKind::Fanout(FanoutSpec {
-            children: vec![FanoutChild::reference("step")],
-        })),
-    ] {
-        wf.schemas.insert(
-            "data".into(),
-            SchemaDef::Object {
-                properties: Default::default(),
-                required: Default::default(),
-            },
-        );
-        wf.nodes[0].artifact = Some("data".into());
-        // When
-        let errors = validate_all(&wf);
-        // Then
-        assert_eq!(errors[0].kind, UnknownField);
-        assert_eq!(errors[0].field.as_deref(), Some("artifact"));
-    }
-}
-
-#[test]
 fn test_展開元の型検査_契約のない入力にrequestを配線できる() {
     // Given
     let mut wf = sequence(Next::To(Target::Exit));
@@ -315,10 +293,13 @@ fn test_展開元の型検査_契約のない入力にrequestを配線できる(
     });
     wf.nodes.push(NodeDefinition {
         name: "worker".into(),
-        kind: NodeKind::Command(CommandSpec {
-            run: "echo".into(),
-            env: Default::default(),
-        }),
+        kind: NodeKind::Command {
+            spec: CommandSpec {
+                run: "echo".into(),
+                env: Default::default(),
+            },
+            artifact: None,
+        },
         ..Default::default()
     });
     // When

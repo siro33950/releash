@@ -1,0 +1,4 @@
+description: reserved node request
+nodes:
+  main: {fanout: {children: [request]}}
+  request: {command: {run: echo}}

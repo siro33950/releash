@@ -1,4 +1,0 @@
-description: node without kind block
-nodes:
-  main:
-    artifact: result

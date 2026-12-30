@@ -254,7 +254,7 @@ impl wf::NodeProcessReader for Gateway {
 
 pub(crate) fn singleton_start() -> (ExecutionTree, Vec<NodeStart>) {
     let mut agent = fixture::codex_session("agent");
-    let wf::NodeKind::Session(spec) = &mut agent.kind else {
+    let wf::NodeKind::Session { spec, .. } = &mut agent.kind else {
         unreachable!()
     };
     spec.prompts.user = vec!["implement".into()];
@@ -377,7 +377,7 @@ pub(crate) async fn fail_preparation(
 
 pub(crate) fn lost_session() -> (ExecutionProgressUsecase, Arc<Gateway>) {
     let mut agent = fixture::codex_session("main");
-    let wf::NodeKind::Session(spec) = &mut agent.kind else {
+    let wf::NodeKind::Session { spec, .. } = &mut agent.kind else {
         unreachable!()
     };
     spec.prompts.user = vec!["implement".into()];

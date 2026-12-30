@@ -138,6 +138,7 @@ fn test_lua補完_生成した各項目の値と省略可否を実際のbuilder�
         ("FanoutOptions", "fanout"),
         ("SequenceOptions", "sequence"),
         ("ChildOptions", "child"),
+        ("ChildOptions", "fanout_child"),
         ("SessionPrompts", "prompts"),
         ("WorkflowOptions", "workflow"),
         ("StringSchemaOptions", "schema.string"),
@@ -169,6 +170,7 @@ fn test_lua補完_生成した各項目の値と省略可否を実際のbuilder�
                     "next" => "r.exit",
                     "loop_guard" => "{max_iterations=2,on_exhausted=r.exit}",
                     "each" => "input",
+                    "children" if builder == "fanout" => "{r.child{node=step}}",
                     "children" => "{r.child{node=step,next=r.exit}}",
                     "input" => "{input}",
                     "inputs" => "{key=r.request}",
@@ -181,17 +183,40 @@ fn test_lua補完_生成した各項目の値と省略可否を実際のbuilder�
                     "artifact" => "result",
                     _ => panic!("{name}"),
                 };
-                (name, field.ends_with('?'), value, kind)
+                (
+                    name,
+                    field.ends_with('?') && !(builder == "child" && name == "next"),
+                    value,
+                    kind,
+                )
+            })
+            .filter(|(name, ..)| match builder {
+                "child" => *name != "each",
+                "fanout_child" => !matches!(*name, "next" | "loop_guard"),
+                _ => true,
             })
             .collect::<Vec<_>>();
         assert!(!fields.is_empty());
         let run = |args: &str| {
-            let call = if builder == "prompts" {
+            let call = if builder == "fanout_child" {
+                format!("r.child{{{args}}}")
+            } else if builder == "prompts" {
                 format!("r.session{{provider='codex',prompts={{{args}}}}}")
             } else {
                 format!("r.{builder}{{{args}}}")
             };
-            let source=format!("local r=require('releash')\nlocal input=r.input('data')\nlocal step=r.command{{run='echo'}}\nlocal result=r.schema.object{{properties={{value=r.schema.string{{}}}}}}\nlocal candidate={call}\nreturn r.workflow{{description='sample',main=step}}");
+            let main = match builder {
+                "child" => "r.sequence{children={candidate}}",
+                "fanout_child" => "r.fanout{children={candidate}}",
+                b if b.starts_with("schema.") => "r.command{run='echo',artifact=candidate}",
+                _ => "candidate",
+            };
+            let returned = if builder == "workflow" {
+                "candidate".into()
+            } else {
+                format!("r.workflow{{description='sample',main={main}}}")
+            };
+            let source=format!("local r=require('releash')\nlocal input=r.input('data')\nlocal step=r.command{{run='echo'}}\nlocal result=r.schema.object{{properties={{value=r.schema.string{{}}}}}}\nlocal candidate={call}\nreturn {returned}");
             load_lua_workflow("test.lua", &source, dir.path())
         };
         let args = |skip: &str| {
@@ -217,7 +242,11 @@ fn test_lua補完_生成した各項目の値と省略可否を実際のbuilder�
             }
             let invalid = if kind == "boolean" { "'true'" } else { "false" };
             let bad = format!("{name}={invalid},{}", args(name));
-            assert_eq!(run(&bad).unwrap_err().code, "WFS004", "{class}.{name}");
+            assert_eq!(
+                run(&bad).expect_err(&format!("{class}.{name}")).code,
+                "WFS004",
+                "{class}.{name}"
+            );
         }
     }
 }

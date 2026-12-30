@@ -511,7 +511,7 @@ nodes:
             "name: large\ndescription: test\nnodes:\n  main: {command: {run: echo}}",
         )
         .unwrap();
-        let wf::NodeKind::Command(spec) = &mut workflow.nodes[0].kind else {
+        let wf::NodeKind::Command { spec, .. } = &mut workflow.nodes[0].kind else {
             unreachable!()
         };
         spec.run = "x".repeat(MAX_BATCH_DECODED_BYTES);
@@ -578,15 +578,29 @@ nodes:
         // Given
         let (dir, store) = open_store();
         std::fs::write(dir.path().join("review.md"), "review").unwrap();
-        let names = (0..MAX_BATCH_EVENTS)
-            .map(|i| format!("empty{i}"))
+        let depth = 8;
+        let names = (0..MAX_BATCH_EVENTS.div_ceil(depth))
+            .map(|i| format!("branch{i}"))
             .collect::<Vec<_>>();
         let nodes = names
             .iter()
-            .map(|name| format!("  {name}: {{fanout: {{children: []}}}}"))
+            .flat_map(|name| {
+                (0..depth).map(move |level| {
+                    let child = if level + 1 == depth {
+                        String::new()
+                    } else {
+                        format!("{name}_{}", level + 1)
+                    };
+                    format!("  {name}_{level}: {{fanout: {{children: [{child}]}}}}")
+                })
+            })
             .collect::<Vec<_>>()
             .join("\n");
-        let workflow=wf::parse_workflow_yaml(&format!("name: many\ndescription: test\nnodes:\n  main: {{fanout: {{children: [{}]}}}}\n{nodes}\n  work: {{session: {{provider: codex, prompts: {{user: [review.md]}}}}}}",names.join(", "))).unwrap();
+        let roots = names
+            .iter()
+            .map(|name| format!("{name}_0"))
+            .collect::<Vec<_>>();
+        let workflow=wf::parse_workflow_yaml(&format!("name: many\ndescription: test\nnodes:\n  main: {{fanout: {{children: [{}]}}}}\n{nodes}\n  work: {{session: {{provider: codex, prompts: {{user: [review.md]}}}}}}",roots.join(", "))).unwrap();
         let origins = wf::DefinitionOrigins::new(
             wf::WorkflowDirectory::new(dir.path().to_owned()),
             wf::builtin_directory(),

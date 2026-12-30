@@ -22,10 +22,10 @@ fn test_成果提出_schemaを満たす成果の値を保持する() {
             .into(),
             ..fixture::workflow(
                 "wf",
-                vec![NodeDefinition {
-                    artifact: Some("spec-directory".into()),
-                    ..fixture::codex_session("main")
-                }],
+                vec![fixture::with_artifact(
+                    fixture::codex_session("main"),
+                    "spec-directory",
+                )],
             )
         }
     }

@@ -203,7 +203,7 @@ fn test_組み込み定義_レビューのsessionはclaudeを明示する() {
         .nodes
         .into_iter()
         .filter_map(|node| match node.kind {
-            NodeKind::Session(session) => Some(session.provider),
+            NodeKind::Session { spec: session, .. } => Some(session.provider),
             _ => None,
         })
         .collect();
@@ -222,7 +222,7 @@ fn test_組み込み定義_レビュー専用のsessionを読み取り専用に�
         let workflow = parse_workflow_yaml(&std::fs::read_to_string(&path).unwrap()).unwrap();
         // Then
         for node in workflow.nodes {
-            let NodeKind::Session(session) = node.kind else {
+            let NodeKind::Session { spec: session, .. } = node.kind else {
                 continue;
             };
             session_count += 1;

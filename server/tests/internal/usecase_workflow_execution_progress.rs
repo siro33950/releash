@@ -1979,6 +1979,60 @@ fn command_output() -> CommandOutput {
 }
 
 #[tokio::test]
+pub async fn test_空の並列実行_上限を超えた進行を保存せず起点のコマンドに失敗を記録する() {
+    use releashd::test_support::integration::workflow;
+    // Given
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
+    let snapshot = fixture
+        .persist_started(
+            r#"  main:
+    sequence:
+      children:
+        - list: {next: review_files}
+        - review_files: {inputs: {files: list.files}, next: review_files}
+  list: {command: {run: 'true'}, artifact: result}
+  review_files: {input: [files], fanout: {children: [{work: {each: files}}]}}
+  work: {command: {run: echo}}
+schemas:
+  result: {type: object, properties: {files: {type: array, items: file}}, required: [files]}
+  file: {type: string}
+"#,
+            "/repo",
+        )
+        .await;
+    let list = snapshot
+        .node_executions
+        .iter()
+        .find(|node| node.node_name == "list")
+        .unwrap();
+    let mut input = TestCommand::new(list, &snapshot.worktree_path, "true");
+    input.set_contract("result".into());
+    let output = CommandOutput {
+        stdout_value: Some(workflow::workflow_value_from_json(
+            serde_json::json!({"files":[]}),
+        )),
+        stdout: r#"{"files":[]}"#.into(),
+        ..command_output()
+    };
+    // When
+    input
+        .finish(&fixture.host.progress, CommandExit::Exited(output))
+        .await;
+    let records = workflow::read_tree_records(&fixture.store, &snapshot.id)
+        .await
+        .unwrap();
+    // Then
+    assert!(records.iter().any(|record|record.meta.node_execution_id==list.id && matches!(&record.fact,NodeFact::RuntimeFailureObserved(failure) if failure.reason.contains("fanout without children to run completed 1000 times in a row"))),"{records:?}");
+    assert!(!records
+        .iter()
+        .any(|record| record.meta.node_name == "review_files"
+            || matches!(
+                record.fact,
+                NodeFact::ExecutionCompleted | NodeFact::ArtifactProduced(_)
+            )));
+}
+
+#[tokio::test]
 pub async fn test_command反映_登録なしの起動と結果を保存し確定後は理由をログに残す() {
     // Given
     releashd::test_support::integration::platform::install_capturing_logger();
@@ -4964,17 +5018,19 @@ nodes:
             ));
             let nodes = vec![NodeDefinition {
                 name: EFFECT_NODE_NAME.to_string(),
-                kind: NodeKind::Session(SessionSpec {
-                    lifetime: Default::default(),
-                    provider: ProviderKind::Codex,
-                    model: None,
-                    permission: None,
-                    prompts: SessionPrompts {
-                        user: vec!["facets/instructions/policy-confirmation.md".to_string()],
-                        ..SessionPrompts::default()
+                kind: NodeKind::Session {
+                    spec: SessionSpec {
+                        lifetime: Default::default(),
+                        provider: ProviderKind::Codex,
+                        model: None,
+                        permission: None,
+                        prompts: SessionPrompts {
+                            user: vec!["facets/instructions/policy-confirmation.md".to_string()],
+                            ..SessionPrompts::default()
+                        },
                     },
-                }),
-                artifact: None,
+                    artifact: None,
+                },
                 input: Vec::new(),
                 approval: completion,
                 isolated: false,
@@ -5054,17 +5110,19 @@ nodes:
             ));
             let session_node = |name: &str| NodeDefinition {
                 name: name.to_string(),
-                kind: NodeKind::Session(SessionSpec {
-                    lifetime: Default::default(),
-                    provider: ProviderKind::Codex,
-                    model: None,
-                    permission: None,
-                    prompts: SessionPrompts {
-                        user: vec!["facets/instructions/policy-confirmation.md".to_string()],
-                        ..SessionPrompts::default()
+                kind: NodeKind::Session {
+                    spec: SessionSpec {
+                        lifetime: Default::default(),
+                        provider: ProviderKind::Codex,
+                        model: None,
+                        permission: None,
+                        prompts: SessionPrompts {
+                            user: vec!["facets/instructions/policy-confirmation.md".to_string()],
+                            ..SessionPrompts::default()
+                        },
                     },
-                }),
-                artifact: None,
+                    artifact: None,
+                },
                 input: Vec::new(),
                 approval: false,
                 isolated: false,
@@ -5098,7 +5156,6 @@ nodes:
                                 },
                             ],
                         }),
-                        artifact: None,
                         input: Vec::new(),
                         approval: false,
                         isolated: false,
@@ -5539,17 +5596,19 @@ nodes:
                 schemas: Default::default(),
                 nodes: vec![NodeDefinition {
                     name: "main".to_string(),
-                    kind: NodeKind::Session(SessionSpec {
-                        lifetime: Default::default(),
-                        provider: ProviderKind::Codex,
-                        model: None,
-                        permission: None,
-                        prompts: SessionPrompts {
-                            user: vec!["facets/instructions/policy-confirmation.md".to_string()],
-                            ..SessionPrompts::default()
+                    kind: NodeKind::Session {
+                        spec: SessionSpec {
+                            lifetime: Default::default(),
+                            provider: ProviderKind::Codex,
+                            model: None,
+                            permission: None,
+                            prompts: SessionPrompts {
+                                user: vec!["facets/instructions/policy-confirmation.md".to_string()],
+                                ..SessionPrompts::default()
+                            },
                         },
-                    }),
-                    artifact: None,
+                        artifact: None,
+                    },
                     input: Vec::new(),
                     approval: false,
                     isolated: false,
@@ -5775,17 +5834,19 @@ nodes:
                 schemas: Default::default(),
                 nodes: vec![NodeDefinition {
                     name: "main".to_string(),
-                    kind: NodeKind::Session(SessionSpec {
-                        lifetime: Default::default(),
-                        provider: ProviderKind::Codex,
-                        model: None,
-                        permission: None,
-                        prompts: SessionPrompts {
-                            user: vec!["facets/instructions/policy-confirmation.md".to_string()],
-                            ..SessionPrompts::default()
+                    kind: NodeKind::Session {
+                        spec: SessionSpec {
+                            lifetime: Default::default(),
+                            provider: ProviderKind::Codex,
+                            model: None,
+                            permission: None,
+                            prompts: SessionPrompts {
+                                user: vec!["facets/instructions/policy-confirmation.md".to_string()],
+                                ..SessionPrompts::default()
+                            },
                         },
-                    }),
-                    artifact: None,
+                        artifact: None,
+                    },
                     input: Vec::new(),
                     approval: false,
                     isolated: false,
@@ -6354,21 +6415,22 @@ nodes:
                                 },
                             ],
                         }),
-                        artifact: None,
                         input: Vec::new(),
                         approval: false,
                         isolated: false,
                     },
                     NodeDefinition {
                         name: "impl".to_string(),
-                        kind: NodeKind::Session(SessionSpec {
-                            lifetime: Default::default(),
-                            provider: ProviderKind::Codex,
-                            model: None,
-                            permission: None,
-                            prompts: Default::default(),
-                        }),
-                        artifact: None,
+                        kind: NodeKind::Session {
+                            spec: SessionSpec {
+                                lifetime: Default::default(),
+                                provider: ProviderKind::Codex,
+                                model: None,
+                                permission: None,
+                                prompts: Default::default(),
+                            },
+                            artifact: None,
+                        },
                         input: Vec::new(),
                         approval: false,
                         isolated: false,
@@ -6577,6 +6639,8 @@ nodes:
             else {
                 unreachable!();
             };
+            root.launched_as =
+                releashd::test_support::integration::workflow::ExecutionTreeLaunch::Workflow;
             let definition_id = root.definition.as_ref().unwrap().entry().clone();
             root.definition = Some(releashd::test_support::integration::workflow::parse_workflow_yaml(
                 "name: session\ndescription: test\nnodes:\n  main: {session: {provider: claude, permission: auto}}"

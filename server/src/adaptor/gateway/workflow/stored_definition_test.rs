@@ -165,3 +165,40 @@ fn test_起動時の本文_保存された指定の型とパスの誤りを区�
         assert!(error.contains(reason), "{error}");
     }
 }
+
+#[test]
+fn test_開始事実_変更前の単独sessionは同じ定義idとproviderで再開できる() {
+    use crate::domain::provider_lifecycle::ProviderKind;
+    // Given
+    let detail = started_detail(
+        serde_json::json!([{"id":ENTRY,"name":"session","kind":{"session":{"provider":"codex","facets":{}}},"completion":{},"worktree":"shared","input":[]}]),
+    );
+    let session = detail.replace("\"launchedAs\":\"workflow\"", "\"launchedAs\":\"session\"");
+    // When
+    let NodeFact::Started(started) = decode_started(&session).unwrap() else {
+        panic!()
+    };
+    let root = started.root.unwrap();
+    // Then
+    assert!(definition_error(&session).unwrap().is_none());
+    assert_eq!(root.worktree_path, "/repo");
+    let definition = root.definition.unwrap();
+    assert_eq!(definition.entry(), &started.definition_id);
+    assert_eq!(
+        definition.entry_node().unwrap().session().unwrap().provider,
+        ProviderKind::Codex
+    );
+    assert!(definition_error(&detail).unwrap().is_some());
+    assert!(decode_started(&session.replace("codex", "unknown")).is_err());
+}
+
+#[test]
+fn test_保存定義_node直下に成果の契約を持つ旧workflowは復元しない() {
+    // Given
+    let mut nodes = command_nodes();
+    nodes[0]["artifact"] = "result".into();
+    let detail = started_detail(nodes);
+    // When / Then
+    assert!(definition_error(&detail).unwrap().is_some());
+    assert!(decode_started(&detail).is_err());
+}

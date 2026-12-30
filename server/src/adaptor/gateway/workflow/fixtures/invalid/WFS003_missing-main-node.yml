@@ -1,0 +1,3 @@
+description: missing main node
+nodes:
+  step: {command: {run: echo}}

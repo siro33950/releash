@@ -84,13 +84,16 @@ fn test_旧定義の復元_有効なprompt参照がある場合だけ拒否す�
     let source = WorkflowDefinitionContent {
         nodes: vec![NodeDefinition {
             name: "main".into(),
-            kind: NodeKind::Session(SessionSpec {
-                prompts: crate::domain::workflow::SessionPrompts {
-                    system: vec!["../outside".into()],
-                    user: vec!["shared".into(), "shared".into(), "".into()],
+            kind: NodeKind::Session {
+                spec: SessionSpec {
+                    prompts: crate::domain::workflow::SessionPrompts {
+                        system: vec!["../outside".into()],
+                        user: vec!["shared".into(), "shared".into(), "".into()],
+                    },
+                    ..Default::default()
                 },
-                ..Default::default()
-            }),
+                artifact: None,
+            },
             ..Default::default()
         }],
         ..Default::default()
@@ -158,7 +161,7 @@ fn test_分岐_欠損と型違いと一致しない値は失敗側か既定の�
     assert_eq!(choice.decide(Some(&data(V::String("ok".into())))), &next);
 }
 #[test]
-fn test_定義の読み込み_同じ連続実行の外にある行き先を拒む() {
+fn test_定義の読み込み_子ではない行き先の定義idに解決する() {
     use crate::domain::workflow::{Next, SequenceChild, SequenceSpec, Target};
     // Given
     let wf = WorkflowDefinitionContent {
@@ -194,5 +197,100 @@ fn test_定義の読み込み_同じ連続実行の外にある行き先を拒�
         id(n)
     });
     // Then
-    assert!(result.is_err());
+    let loaded = result.unwrap();
+    let seq = loaded.entry_node().unwrap().sequence().unwrap();
+    assert_eq!(
+        seq.route(&id(2), None, &Default::default()).unwrap(),
+        RouteDecision::TransitionTo(id(3))
+    );
+    assert_eq!(
+        seq.route(&id(3), None, &Default::default()).unwrap(),
+        RouteDecision::Completed
+    );
+}
+
+#[test]
+fn test_並列実行_共有する行き先を子と要素ごとに複製して再生する() {
+    use crate::domain::workflow::{Next, SequenceChild, SequenceSpec, Target};
+    // Given
+    let seq = |name: &str, step: &str| NodeDefinition {
+        name: name.into(),
+        kind: NodeKind::Sequence(SequenceSpec {
+            children: vec![SequenceChild {
+                name: step.into(),
+                inputs: vec![],
+                loop_guard: None,
+                next: Next::To(Target::Node("cleanup".into())),
+            }],
+        }),
+        ..Default::default()
+    };
+    let leaf = |name: &str| NodeDefinition {
+        name: name.into(),
+        ..Default::default()
+    };
+    let wf = WorkflowDefinitionContent {
+        nodes: vec![
+            NodeDefinition {
+                name: "main".into(),
+                kind: NodeKind::Fanout(FanoutSpec {
+                    children: ["review", "test"]
+                        .into_iter()
+                        .map(|name| FanoutChild {
+                            each: Some(ValueRef::new("list")),
+                            ..FanoutChild::reference(name)
+                        })
+                        .collect(),
+                }),
+                ..Default::default()
+            },
+            seq("review", "a"),
+            seq("test", "b"),
+            leaf("a"),
+            leaf("b"),
+            leaf("cleanup"),
+        ],
+        ..Default::default()
+    };
+    let mut ids = (1..).map(id);
+    let mut next = || ids.next().unwrap();
+    let loaded = wf.load(&mut next).unwrap();
+    // When
+    let (expanded, records) = loaded
+        .with_item_definitions(loaded.entry(), &[Some(1), Some(1)], &mut next)
+        .unwrap();
+    let replay = loaded.with_restored_item_definitions(&records).unwrap();
+    // Then
+    assert_eq!(expanded, replay);
+    assert_eq!(expanded.ids_by_display_name("cleanup#0").len(), 2);
+    for (index, name) in ["review#0", "test#0"].into_iter().enumerate() {
+        let seq = replay
+            .node(&replay.ids_by_display_name(name)[0])
+            .unwrap()
+            .sequence()
+            .unwrap();
+        let target = records
+            .iter()
+            .find(|r| r.child_index == index && r.source == id(6))
+            .unwrap();
+        assert_eq!(
+            seq.route(&seq.children[0].node, None, &Default::default())
+                .unwrap(),
+            RouteDecision::TransitionTo(target.id.clone())
+        );
+    }
+    for duplicate_id in [true, false] {
+        let mut invalid = records.clone();
+        let mut duplicate = records[0].clone();
+        if duplicate_id {
+            duplicate.item_index += 1
+        } else {
+            duplicate.id = id(100)
+        }
+        invalid.push(duplicate);
+        assert_eq!(
+            loaded.with_restored_item_definitions(&invalid).unwrap_err(),
+            WorkflowError::Validation("duplicate item definition".into())
+        );
+    }
 }

@@ -28,6 +28,10 @@ impl TestCommand {
         Self { attempt, launch }
     }
 
+    pub fn set_contract(&mut self, contract: String) {
+        self.attempt.contract = Some(contract);
+    }
+
     pub fn next_attempt(&mut self) {
         self.attempt.attempt += 1;
     }

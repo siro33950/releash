@@ -767,7 +767,7 @@ impl ExecutionTree {
                         command: command.run.clone(),
                         definition_env,
                         attempt: execution.attempt,
-                        contract: node.artifact.clone(),
+                        contract: node.artifact().map(str::to_owned),
                     },
                     Err(error) => LeafLaunch::FailNode(WorkflowError::validation(format!(
                         "failed to prepare command environment: {error}"

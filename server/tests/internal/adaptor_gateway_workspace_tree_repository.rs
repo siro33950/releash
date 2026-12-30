@@ -134,7 +134,6 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
                     ],
                     ..SequenceSpec::default()
                 }),
-                artifact: Some("thread-scan".to_string()),
                 ..NodeDefinition::default()
             },
             NodeDefinition {
@@ -150,8 +149,10 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
             },
             NodeDefinition {
                 name: "review_acceptance_opus".to_string(),
-                kind: NodeKind::Session(SessionSpec::default()),
-                artifact: Some("review-result".to_string()),
+                kind: NodeKind::Session {
+                    spec: SessionSpec::default(),
+                    artifact: Some("review-result".to_string()),
+                },
                 approval: true,
                 ..NodeDefinition::default()
             },
@@ -170,18 +171,22 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
                     ],
                     ..SequenceSpec::default()
                 }),
-                artifact: Some("fix-result".to_string()),
                 ..NodeDefinition::default()
             },
             NodeDefinition {
                 name: "fix_step".to_string(),
-                kind: NodeKind::Session(SessionSpec::default()),
-                artifact: Some("fix-result".to_string()),
+                kind: NodeKind::Session {
+                    spec: SessionSpec::default(),
+                    artifact: Some("fix-result".to_string()),
+                },
                 ..NodeDefinition::default()
             },
             NodeDefinition {
                 name: "implementation_confirmation".to_string(),
-                kind: NodeKind::Session(SessionSpec::default()),
+                kind: NodeKind::Session {
+                    spec: SessionSpec::default(),
+                    artifact: None,
+                },
                 ..NodeDefinition::default()
             },
         ],
@@ -600,12 +605,18 @@ fn duplicate_session_binding_events(execution_id: &str, workspace: &str) -> Vec<
             },
             NodeDefinition {
                 name: "plan".to_string(),
-                kind: NodeKind::Session(SessionSpec::default()),
+                kind: NodeKind::Session {
+                    spec: SessionSpec::default(),
+                    artifact: None,
+                },
                 ..NodeDefinition::default()
             },
             NodeDefinition {
                 name: "implement".to_string(),
-                kind: NodeKind::Session(SessionSpec::default()),
+                kind: NodeKind::Session {
+                    spec: SessionSpec::default(),
+                    artifact: None,
+                },
                 ..NodeDefinition::default()
             },
         ],
@@ -735,7 +746,10 @@ fn dynamic_fanout_with_sequence_child_definition() -> WorkflowDefinitionContent 
             },
             NodeDefinition {
                 name: "source".to_string(),
-                kind: NodeKind::Session(SessionSpec::default()),
+                kind: NodeKind::Session {
+                    spec: SessionSpec::default(),
+                    artifact: None,
+                },
                 ..NodeDefinition::default()
             },
             NodeDefinition {
@@ -1032,14 +1046,16 @@ pub async fn test_ツリー読み出し_command形のsession成果物を含む�
         )]),
         nodes: vec![NodeDefinition {
             name: "report".to_string(),
-            kind: NodeKind::Session(SessionSpec {
-                prompts: SessionPrompts {
-                    user: vec!["report".to_string()],
-                    ..SessionPrompts::default()
+            kind: NodeKind::Session {
+                spec: SessionSpec {
+                    prompts: SessionPrompts {
+                        user: vec!["report".to_string()],
+                        ..SessionPrompts::default()
+                    },
+                    ..SessionSpec::default()
                 },
-                ..SessionSpec::default()
-            }),
-            artifact: Some("report-result".to_string()),
+                artifact: Some("report-result".to_string()),
+            },
             ..NodeDefinition::default()
         }],
         entry: "report".to_string(),
@@ -1495,7 +1511,10 @@ pub(super) async fn sequence_fixture(
             },
             NodeDefinition {
                 name: "verify".into(),
-                kind: NodeKind::Session(SessionSpec::default()),
+                kind: NodeKind::Session {
+                    spec: SessionSpec::default(),
+                    artifact: None,
+                },
                 ..Default::default()
             },
         ],
@@ -2155,7 +2174,10 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
             });
             definition.nodes.push(NodeDefinition {
                 name: "seed".into(),
-                kind: NodeKind::Session(SessionSpec::default()),
+                kind: NodeKind::Session {
+                    spec: SessionSpec::default(),
+                    artifact: None,
+                },
                 ..Default::default()
             });
         }
@@ -2876,10 +2898,8 @@ pub async fn test_session文脈復元_全件と単木でproviderと隔離先が�
                 .unwrap();
             node["kind"]["session"]["provider"] = serde_json::json!(provider_name);
             if isolated {
-                node["isolated"] = serde_json::json!(true);
                 let tree = IsolatedWorktree::for_attempt("/repo", &node_id("session"), 1);
-                detail["inheritance"]["never"]["worktree"] =
-                    serde_json::json!({"branch":tree.branch,"path":tree.path});
+                detail["root"]["worktreePath"] = serde_json::json!(tree.path);
             }
             connection
                 .execute(

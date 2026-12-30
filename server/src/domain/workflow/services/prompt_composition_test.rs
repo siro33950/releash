@@ -7,14 +7,17 @@ fn test_初期指示_本文の波括弧を残して入力を別に渡す() {
     // Given
     let node = NodeDefinition {
         name: "main".to_string(),
-        kind: crate::domain::workflow::NodeKind::Session(crate::domain::workflow::SessionSpec {
-            prompts: crate::domain::workflow::SessionPrompts {
-                system: vec!["policy".into()],
-                user: vec!["instruction".to_string()],
+        kind: crate::domain::workflow::NodeKind::Session {
+            spec: crate::domain::workflow::SessionSpec {
+                prompts: crate::domain::workflow::SessionPrompts {
+                    system: vec!["policy".into()],
+                    user: vec!["instruction".to_string()],
+                    ..Default::default()
+                },
                 ..Default::default()
             },
-            ..Default::default()
-        }),
+            artifact: None,
+        },
         input: vec![crate::domain::workflow::InputParam {
             name: "context".to_string(),
             contract: None,
@@ -59,7 +62,7 @@ fn test_初期指示_本文の波括弧を残して入力を別に渡す() {
 fn test_継続指示_今回の入力と提出先だけを渡す() {
     // Given
     let mut node = fixture::codex_session("main");
-    let crate::domain::workflow::NodeKind::Session(spec) = &mut node.kind else {
+    let crate::domain::workflow::NodeKind::Session { spec, .. } = &mut node.kind else {
         unreachable!()
     };
     spec.prompts.user = vec!["initial".into()];

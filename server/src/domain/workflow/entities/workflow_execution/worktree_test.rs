@@ -380,20 +380,23 @@ fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行す
                             contract: None,
                         },
                     ],
-                    kind: NodeKind::Command(CommandSpec {
-                        run: "true".into(),
-                        env: [
-                            (
-                                EnvironmentVariableName::new("PATH_VALUE").unwrap(),
-                                InputParameterRef::new("path").unwrap(),
-                            ),
-                            (
-                                EnvironmentVariableName::new("BRANCH").unwrap(),
-                                InputParameterRef::new("branch").unwrap(),
-                            ),
-                        ]
-                        .into(),
-                    }),
+                    kind: NodeKind::Command {
+                        spec: CommandSpec {
+                            run: "true".into(),
+                            env: [
+                                (
+                                    EnvironmentVariableName::new("PATH_VALUE").unwrap(),
+                                    InputParameterRef::new("path").unwrap(),
+                                ),
+                                (
+                                    EnvironmentVariableName::new("BRANCH").unwrap(),
+                                    InputParameterRef::new("branch").unwrap(),
+                                ),
+                            ]
+                            .into(),
+                        },
+                        artifact: None,
+                    },
                     ..Default::default()
                 },
             ],
@@ -666,14 +669,20 @@ fn test_隔離実行_items展開された同じsequenceのslotを独立させる
 fn test_隔離実行_contractの成果にworktreeを追加して保持する() {
     // Given
     for kind in [
-        NodeKind::Command(CommandSpec {
-            run: "true".into(),
-            env: Default::default(),
-        }),
-        NodeKind::Session(SessionSpec {
-            provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
-            ..Default::default()
-        }),
+        NodeKind::Command {
+            spec: CommandSpec {
+                run: "true".into(),
+                env: Default::default(),
+            },
+            artifact: None,
+        },
+        NodeKind::Session {
+            spec: SessionSpec {
+                provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
+                ..Default::default()
+            },
+            artifact: None,
+        },
     ] {
         let mut execution = execution({
             use crate::domain::workflow::*;

@@ -119,10 +119,7 @@ fn composite_workflow() -> WorkflowDefinitionContent {
                             },
                         ],
                     ),
-                    NodeDefinition {
-                        artifact: Some("result".into()),
-                        ..fixture::codex_session("writer")
-                    },
+                    fixture::with_artifact(fixture::codex_session("writer"), "result"),
                     fixture::codex_session("silent"),
                     fixture::command("command_leaf", "check"),
                 ],
@@ -317,15 +314,9 @@ fn test_node参照解決_非objectのcommand契約と参照不能な成果を区
             ..fixture::workflow(
                 "invalid-schema",
                 vec![
-                    NodeDefinition {
-                        artifact: Some("text".into()),
-                        ..fixture::command("main", "check")
-                    },
+                    fixture::with_artifact(fixture::command("main", "check"), "text"),
                     fixture::codex_session("silent"),
-                    NodeDefinition {
-                        artifact: Some("missing".into()),
-                        ..fixture::codex_session("missing")
-                    },
+                    fixture::with_artifact(fixture::codex_session("missing"), "missing"),
                 ],
             )
         }
@@ -384,10 +375,7 @@ fn test_node参照解決_合成子経由の非object契約をleafの直前段に
                             ),
                         }],
                     ),
-                    NodeDefinition {
-                        artifact: Some("text".into()),
-                        ..fixture::command("bad", "check")
-                    },
+                    fixture::with_artifact(fixture::command("bad", "check"), "text"),
                 ],
             )
         }
@@ -530,10 +518,7 @@ fn test_node参照解決_fanout内のsequenceとfanoutを経由してleafへ届�
                     ],
                 ),
                 fixture::command("leaf", "check"),
-                NodeDefinition {
-                    artifact: Some("unknown".into()),
-                    ..fixture::codex_session("missing")
-                },
+                fixture::with_artifact(fixture::codex_session("missing"), "unknown"),
             ],
         )
     };

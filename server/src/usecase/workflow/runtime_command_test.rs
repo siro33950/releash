@@ -393,7 +393,7 @@ pub(crate) mod tests {
         use crate::domain::workflow::{
             NodeDefinition, NodeKind, SessionSpec, WorkflowDefinitionContent,
         };
-        let definition = WorkflowDefinitionContent { name: "test".into(), description: "test".into(), nodes: vec![NodeDefinition { name: "main".into(), kind: NodeKind::Session(SessionSpec { provider: crate::domain::provider_lifecycle::ProviderKind::Codex, ..Default::default() }),  ..Default::default() }],  ..Default::default() }.load(&mut crate::domain::workflow::entities::workflow_execution::test_helpers::definition_id_source()).unwrap();
+        let definition = WorkflowDefinitionContent { name: "test".into(), description: "test".into(), nodes: vec![NodeDefinition { name: "main".into(), kind: NodeKind::Session{spec:SessionSpec { provider: crate::domain::provider_lifecycle::ProviderKind::Codex, ..Default::default() },artifact:None},  ..Default::default() }],  ..Default::default() }.load(&mut crate::domain::workflow::entities::workflow_execution::test_helpers::definition_id_source()).unwrap();
         let mut execution =
             ExecutionTree::restore_runtime(ExecutionTreeRestore::started(TREE.into(), definition));
         let id = NodeExecutionId::new("node".into()).unwrap();
@@ -528,7 +528,7 @@ pub(crate) mod tests {
         use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
         use crate::domain::workflow::{InputParam, NodeKind};
         let mut agent = fixture::codex_session("agent");
-        let NodeKind::Session(spec) = &mut agent.kind else {
+        let NodeKind::Session { spec, .. } = &mut agent.kind else {
             unreachable!()
         };
         spec.prompts.user = vec!["review".into()];
@@ -665,17 +665,20 @@ pub(crate) mod tests {
                     name: name.into(),
                     nodes: vec![NodeDefinition {
                         name: "main".into(),
-                        kind: NodeKind::Session(SessionSpec {
-                            prompts: SessionPrompts {
-                                user: vec![if name == "invalid" {
-                                    "../invalid".into()
-                                } else {
-                                    name.into()
-                                }],
+                        kind: NodeKind::Session {
+                            spec: SessionSpec {
+                                prompts: SessionPrompts {
+                                    user: vec![if name == "invalid" {
+                                        "../invalid".into()
+                                    } else {
+                                        name.into()
+                                    }],
+                                    ..Default::default()
+                                },
                                 ..Default::default()
                             },
-                            ..Default::default()
-                        }),
+                            artifact: None,
+                        },
                         ..Default::default()
                     }],
                     ..Default::default()

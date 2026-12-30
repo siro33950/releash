@@ -7,7 +7,7 @@ use crate::domain::workflow::WorkflowError;
 /// ファイルを置くフォルダの名前は、種類に関わらない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PromptKind {
-    /// `system` に書いたファイル。本文は provider の system prompt に入る。
+    /// `system` に書いたファイル。本文は、最初の指示とは別に provider へ渡る（`ProviderLaunchOptions`）。
     System,
     /// `user` に書いたファイル。本文は最初の指示の本文になる。
     User,

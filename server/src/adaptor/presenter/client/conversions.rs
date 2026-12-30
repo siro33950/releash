@@ -525,7 +525,7 @@ impl TryFrom<crate::domain::workflow::NodeDefinition> for wire::NodeDefinitionDt
             session: value.session().cloned().map(cv).transpose()?,
             fanout: value.fanout().cloned().map(cv).transpose()?,
             sequence: value.sequence().cloned().map(cv).transpose()?,
-            artifact: value.artifact.clone().map(cv).transpose()?,
+            artifact: value.artifact().map(str::to_owned).map(cv).transpose()?,
             input: Some(cv(value.input.clone())?),
             approval: value.approval,
             isolated: value.isolated,

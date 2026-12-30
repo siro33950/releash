@@ -20,13 +20,12 @@ return function()
     children = { r.child{ node = r.command{
       run = [[artifact = ignored, }]],
       artifact = result,
-    } } },
+    }, next = r.exit } },
     -- artifact = ignored
     artifact = result,
   })
   return r.sequence{
-    children = { r.child{ node = nested } },
-    artifact = result,
+    children = { r.child{ node = nested, next = r.exit } },
   }
 end
 "#;
@@ -175,6 +174,13 @@ pub(crate) mod tests {
     use std::fs;
     use tempfile::TempDir;
 
+    fn with_artifact(mut node: NodeDefinition, name: &str) -> NodeDefinition {
+        let NodeKind::Session { artifact, .. } = &mut node.kind else {
+            unreachable!()
+        };
+        *artifact = Some(name.into());
+        node
+    }
     fn make_node(name: &str, instruction: Option<&str>) -> NodeDefinition {
         let prompts = SessionPrompts {
             user: instruction.into_iter().map(str::to_string).collect(),
@@ -182,10 +188,13 @@ pub(crate) mod tests {
         };
         NodeDefinition {
             name: name.to_string(),
-            kind: NodeKind::Session(SessionSpec {
-                prompts,
-                ..Default::default()
-            }),
+            kind: NodeKind::Session {
+                spec: SessionSpec {
+                    prompts,
+                    ..Default::default()
+                },
+                artifact: None,
+            },
             ..NodeDefinition::default()
         }
     }
@@ -206,10 +215,13 @@ pub(crate) mod tests {
     fn make_command(name: &str, command: &str) -> NodeDefinition {
         NodeDefinition {
             name: name.to_string(),
-            kind: NodeKind::Command(CommandSpec {
-                run: command.to_string(),
-                env: Default::default(),
-            }),
+            kind: NodeKind::Command {
+                spec: CommandSpec {
+                    run: command.to_string(),
+                    env: Default::default(),
+                },
+                artifact: None,
+            },
             ..NodeDefinition::default()
         }
     }
@@ -321,7 +333,7 @@ pub(crate) mod tests {
         let workflow_path = tmp.path().join("full-cycle-development.yml");
         fs::write(&workflow_path, source).unwrap();
         for node in &definition.nodes {
-            let NodeKind::Session(session) = &node.kind else {
+            let NodeKind::Session { spec: session, .. } = &node.kind else {
                 continue;
             };
             for policy in &session.prompts.system {
@@ -357,60 +369,29 @@ pub(crate) mod tests {
                 continue;
             }
             let filename = path.file_name().and_then(|name| name.to_str()).unwrap();
-            let expected_code = match filename.split_once('_').unwrap().1 {
-                "yaml-syntax.yml" => "WFS001",
-                "unknown-fanout-child.yml" => "WFR001",
-                "multi-segment-wiring-missing.yml"
-                | "multi-segment-wiring-non-object.yml"
-                | "fanout-child-transition.yml"
-                | "unknown-input-source.yml"
-                | "duplicate-child-reference.yml"
-                | "multi-segment-items-non-object.yml"
-                | "composite-inclusion-cycle.yml"
-                | "fanout-child-artifact-ref.yml"
-                | "multi-segment-items-non-array.yml"
-                | "loop-guard-reset-on.yml"
-                | "multi-segment-items-missing.yml" => "WFS003",
-                "duplicate-node-name.yml"
-                | "reserved-artifact-field.yml"
-                | "missing-kind.yml"
-                | "missing-main-node.yml"
-                | "multi-segment-template-non-object.yml"
-                | "fanout-child-entry.yml"
-                | "reserved-parameter-name.yml"
-                | "unknown-template-ref.yml"
-                | "multi-segment-template-missing.yml"
-                | "nodes-list-form.yml" => "WFS004",
-                _ => "WFS002",
-            };
+            let expected_code = filename.split_once('_').unwrap().0;
             let source = fs::read_to_string(&path).unwrap();
             // When
             let diagnosis =
                 diagnose_workflow_source(&source, path.file_stem().and_then(|s| s.to_str()));
-            let matching = diagnosis
-                .diagnostics
-                .iter()
-                .filter(|item| item.code() == expected_code)
-                .collect::<Vec<_>>();
             // Then
-            assert!(
-                !matching.is_empty(),
-                "invalid fixture {} did not produce expected code {expected_code}: {:?}",
-                path.display(),
-                diagnosis.diagnostics
+            let [item] = diagnosis.diagnostics.as_slice() else {
+                panic!(
+                    "{filename}: expected one diagnostic, got {:?}",
+                    diagnosis.diagnostics
+                );
+            };
+            assert_eq!(item.code(), expected_code, "{filename}: {item:?}");
+            if filename == "WFR001_composite-inclusion-cycle.yml" {
+                assert_eq!(item.node_name.as_deref(), Some("part"));
+                assert_eq!(item.message, "child 'part' contains itself");
+            }
+            assert_eq!(
+                item.stage(),
+                expected_stage_for_code(expected_code),
+                "{filename}"
             );
-            assert!(
-                matching
-                    .iter()
-                    .any(|item| item.stage() == expected_stage_for_code(expected_code)),
-                "fixture {} produced {expected_code} with wrong stage: {matching:?}",
-                path.display()
-            );
-            assert!(
-                matching.iter().any(|item| item.span.is_some()),
-                "fixture {} expected {expected_code} to carry a span: {matching:?}",
-                path.display()
-            );
+            assert!(item.span.is_some(), "{filename}: {item:?}");
 
             let load_error = releashd::test_support::integration::workflow::load_workflow(
                 &path,
@@ -421,7 +402,7 @@ pub(crate) mod tests {
                 matches!(
                     load_error,
                     releashd::test_support::integration::workflow::WorkflowError::Diagnostics(ref items)
-                        if items.iter().any(|item| item.code() == expected_code)
+                        if matches!(items.as_slice(), [item] if item.code() == expected_code)
                 ),
                 "loader rejection for {} did not preserve expected code {expected_code}: {load_error:?}",
                 path.display()
@@ -506,13 +487,16 @@ nodes:
             schemas: Default::default(),
             nodes: vec![NodeDefinition {
                 name: "main".to_string(),
-                kind: NodeKind::Session(SessionSpec {
-                    prompts: SessionPrompts {
-                        user: vec!["known".to_string(), "missing-knowledge".to_string()],
+                kind: NodeKind::Session {
+                    spec: SessionSpec {
+                        prompts: SessionPrompts {
+                            user: vec!["known".to_string(), "missing-knowledge".to_string()],
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                }),
+                    artifact: None,
+                },
                 ..Default::default()
             }],
         };
@@ -552,8 +536,7 @@ nodes:
             (
                 "artifact",
                 NodeDefinition {
-                    artifact: Some("nonexistent-contract".into()),
-                    ..make_node("main", Some("impl"))
+                    ..with_artifact(make_node("main", Some("impl")), "nonexistent-contract")
                 },
             ),
         ] {
@@ -1076,13 +1059,16 @@ nodes:
             schemas: Default::default(),
             nodes: vec![NodeDefinition {
                 name: "main".to_string(),
-                kind: NodeKind::Session(SessionSpec {
-                    prompts: SessionPrompts {
-                        user: vec!["first".to_string(), "second".to_string()],
+                kind: NodeKind::Session {
+                    spec: SessionSpec {
+                        prompts: SessionPrompts {
+                            user: vec!["first".to_string(), "second".to_string()],
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                }),
+                    artifact: None,
+                },
                 ..Default::default()
             }],
         };
@@ -1232,16 +1218,14 @@ nodes:
                     ..make_node("main", None)
                 },
                 NodeDefinition {
-                    artifact: Some("artifact".to_string()),
-                    ..make_node("produce", Some("task"))
+                    ..with_artifact(make_node("produce", Some("task")),"artifact")
                 },
                 NodeDefinition {
                     input: vec![InputParam {
                         name: "doc".to_string(),
                         contract: None,
                     }],
-                    artifact: Some("artifact".to_string()),
-                    ..make_node("consume", Some("task"))
+                    ..with_artifact(make_node("consume", Some("task")),"artifact")
                 },
             ],
         };
@@ -1645,10 +1629,10 @@ fn test_定義診断_廃止したluaの項目とモジュールを拒否する()
 }
 
 #[test]
-fn test_lua診断_同名ファイルがあっても廃止したモジュールは読まない() {
+fn test_lua診断_facetsも通常の部品として読み込む() {
     // Given
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("facets.lua"), "return {}").unwrap();
+    std::fs::write(dir.path().join("facets.lua"), "local r=require('releash') return r.workflow{description='example',main=r.command{run='true'}}").unwrap();
     // When
     let result = diagnose_lua_workflow_source(
         "probe.lua",
@@ -1657,9 +1641,8 @@ fn test_lua診断_同名ファイルがあっても廃止したモジュール�
         Some("probe"),
     );
     // Then
-    assert_eq!(result.diagnostics.len(), 1);
-    assert_eq!(result.diagnostics[0].code(), "WFS011");
-    assert_eq!(result.diagnostics[0].span.as_ref().unwrap().start_line, 1);
+    assert!(!result.has_errors(), "{result:?}");
+    assert!(result.workflow.is_some());
 }
 
 #[test]

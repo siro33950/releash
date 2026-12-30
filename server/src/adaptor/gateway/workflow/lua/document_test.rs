@@ -8,12 +8,18 @@ fn test_無名契約_ハッシュ値が重なっても異なる契約を残し�
     for _ in 0..2 {
         host.push_schema(SchemaDraft {
             name: None,
-            kind: SchemaDraftKind::Integer,
+            kind: "integer",
+            fields: Default::default(),
         });
     }
     let mut builder = WorkflowGraphBuilder::new(host, usize::MAX);
-    let hash = builder.anonymous.hasher().hash_one(SchemaDef::Integer);
-    builder.schemas.push(("other".into(), SchemaDef::Boolean));
+    let hash = builder
+        .anonymous
+        .hasher()
+        .hash_one(json!({"type":"integer"}));
+    builder
+        .schemas
+        .push(("other".into(), json!({"type":"boolean"})));
     builder.anonymous.insert(hash, vec![0]);
 
     // When
@@ -22,7 +28,7 @@ fn test_無名契約_ハッシュ値が重なっても異なる契約を残し�
 
     // Then
     assert_eq!(builder.anonymous[&hash], [0, 1]);
-    assert_eq!(builder.schemas[first].1, SchemaDef::Integer);
+    assert_eq!(builder.schemas[first].1, json!({"type":"integer"}));
     assert_eq!(first, second);
     assert_eq!(builder.schemas.len(), 2);
 }
@@ -89,44 +95,58 @@ fn test_lua容量制限_子の展開が上限ちょうどなら許し一件超�
         source: "review.lua".into(),
         line: 4,
     };
-    let node = |kind| NodeDraft {
-        name: None,
-        kind,
-        artifact: None,
-        input: Vec::new(),
-        approval: false,
-        isolated: false,
-        location: location.clone(),
-    };
     let graph = |entries: usize| {
         let mut host = WorkflowLuaHost::new();
-        let inputs: Vec<_> = (0..99)
-            .map(|i| (format!("k{i}"), host.request_source))
-            .collect();
-        let entries_per_child = 1 + inputs.len();
-        host.children.push(ChildDraft {
-            node: 1,
-            inputs,
-            next: None,
-            guard: None,
-            each: None,
-            location: location.clone(),
-        });
-        host.children.push(ChildDraft {
-            node: 1,
-            inputs: Vec::new(),
-            next: None,
-            guard: None,
-            each: None,
-            location: location.clone(),
-        });
+        let inputs = LuaTableData {
+            entries: (0..99)
+                .map(|i| {
+                    (
+                        LuaTableKey::String(format!("k{i}")),
+                        handle(HANDLE_SOURCE, host.request_source),
+                    )
+                })
+                .collect(),
+        };
+        let entries_per_child = 1 + inputs.entries.len();
+        for input in [inputs, LuaTableData::default()] {
+            host.children.push(ChildDraft {
+                location: location.clone(),
+                fields: LuaTableData {
+                    entries: [
+                        (LuaTableKey::String("node".into()), handle(HANDLE_NODE, 1)),
+                        (LuaTableKey::String("inputs".into()), LuaData::Table(input)),
+                    ]
+                    .into(),
+                },
+            });
+        }
         let mut children = vec![0; entries / entries_per_child];
         children.extend(std::iter::repeat_n(1, entries % entries_per_child));
-        host.nodes.push(node(NodeDraftKind::Sequence { children }));
-        host.nodes.push(node(NodeDraftKind::Command {
-            command: "true".into(),
-            env: Vec::new(),
-        }));
+        let array = LuaTableData {
+            entries: children
+                .into_iter()
+                .enumerate()
+                .map(|(i, id)| (LuaTableKey::Integer(i as i64 + 1), handle(HANDLE_CHILD, id)))
+                .collect(),
+        };
+        host.nodes.push(NodeDraft {
+            name: None,
+            location: location.clone(),
+            kind: "sequence",
+            fields: LuaTableData {
+                entries: [(
+                    LuaTableKey::String("children".into()),
+                    LuaData::Table(array),
+                )]
+                .into(),
+            },
+        });
+        host.nodes.push(NodeDraft {
+            name: None,
+            location: location.clone(),
+            kind: "command",
+            fields: Default::default(),
+        });
         WorkflowGraphBuilder::new(host, usize::MAX)
     };
     let mut at_limit = graph(MAX_HOST_ARENA_ENTRIES);

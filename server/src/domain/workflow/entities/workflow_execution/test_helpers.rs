@@ -151,26 +151,41 @@ pub(crate) mod definition_fixture {
             ..Default::default()
         }
     }
+    pub(crate) fn with_artifact(mut node: NodeDefinition, name: &str) -> NodeDefinition {
+        match &mut node.kind {
+            NodeKind::Session { artifact, .. } | NodeKind::Command { artifact, .. } => {
+                *artifact = Some(name.into())
+            }
+            _ => panic!("expected leaf"),
+        }
+        node
+    }
     pub(crate) fn codex_session(name: &str) -> NodeDefinition {
         session(name, ProviderKind::Codex)
     }
     pub(crate) fn session(name: &str, provider: ProviderKind) -> NodeDefinition {
         NodeDefinition {
             name: name.into(),
-            kind: NodeKind::Session(SessionSpec {
-                provider,
-                ..Default::default()
-            }),
+            kind: NodeKind::Session {
+                spec: SessionSpec {
+                    provider,
+                    ..Default::default()
+                },
+                artifact: None,
+            },
             ..Default::default()
         }
     }
     pub(crate) fn command(name: &str, command: &str) -> NodeDefinition {
         NodeDefinition {
             name: name.into(),
-            kind: NodeKind::Command(CommandSpec {
-                run: command.into(),
-                env: Default::default(),
-            }),
+            kind: NodeKind::Command {
+                spec: CommandSpec {
+                    run: command.into(),
+                    env: Default::default(),
+                },
+                artifact: None,
+            },
             ..Default::default()
         }
     }

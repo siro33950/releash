@@ -73,8 +73,9 @@ input の `task` の依頼を3行以内で要約する。
 | builder で作る値の数 | 100,000 |
 
 - 構文の誤りは `WFS009` です。
-- Lua の書き方の誤り（builder の引数の誤り、`WFS009`、`WFS010`、`WFS011`）があると、評価はその誤りで止まり、Diagnostic は1件出ます。
-- 評価が終わった定義の内容の誤りは、同じ内容の YAML と同じものが報告されます。ある誤りがその先の検査を止める場合も、YAML と同じです（[共通リファレンスの Diagnostic](./common.md#見る場所)）。
+- Lua の書き方の誤り（builder を呼ぶ形の誤り、`WFS009`、`WFS010`、`WFS011`）があると、評価はその誤りで止まり、Diagnostic は1件出ます。
+- builder を呼ぶ形の誤りは、builder が値を作れない場合です。引数が table 1 つでない、`r.input` の名前が文字列でない、`r.workflow` の `main` が Node でない、`name` が文字列でない、`r.schema.object` に `properties` が無い、Node と input 以外の値に添字を付けた、がこれに当たります。
+- builder は、引数の内容（未知の項目、必須の項目の省略、値の形、参照）を確かめません。評価が終わった定義の内容の誤りは、同じ内容の YAML と同じものが報告されます。ある誤りがその先の検査を止める場合も、YAML と同じです（[共通リファレンスの Diagnostic](./common.md#見る場所)）。
 - Node を指す Diagnostic の位置は、その Node を作った builder を書いた行です。Node を指さない Diagnostic の位置は、`main` の Node を作った builder の行です。
 
 ## require
@@ -148,7 +149,6 @@ return r.workflow{
 | `main` | Node | 必須 | 実行を始める Node。`main` という名前で読み込まれる |
 
 - workflow の名前は、拡張子を除いたファイル名です。`name` や `builtin` を渡すと `WFS002` です。
-- [既存の定義をファイル名とパスに移行する手順](./migrate-facet-paths.md)
 
 ## r.session
 
@@ -216,7 +216,7 @@ local make_plan = r.session{
 | `provider` | string | 必須 | `"claude"` / `"codex"` |
 | `model` | string | 任意 | provider CLI にそのまま渡すモデル名 |
 | `permission` | string | 任意 | `"manual"` / `"auto"` / `"bypass"` / `"read-only"` |
-| `prompts` | table | 任意 | `system`（本文を provider の system prompt に足すファイルのパスのリスト）、`user`（本文を最初の指示の本文にするファイルのパスのリスト） |
+| `prompts` | table | 任意 | `system`（本文を、最初の指示とは別に provider へ渡すファイルのパスのリスト。Claude では system prompt の末尾に足し、Codex では developer の役割のメッセージにする）、`user`（本文を最初の指示の本文にするファイルのパスのリスト） |
 | `input` | input のリスト | 任意 | 受け取るパラメータ |
 | `artifact` | Contract | 任意 | Artifact の Contract（object） |
 | `approval` | boolean | 任意 | [承認](#承認) を参照 |
@@ -251,7 +251,7 @@ local count_steps = r.command{
 | `approval` | boolean | 任意 | [承認](#承認) を参照 |
 | `isolated` | boolean | 任意 | [isolated](#isolated) を参照 |
 
-- `env` の値には、同じ Node の `input` に入れた input だけを使えます。`r.input` の値以外を渡すと `WFS004` です。
+- `env` の値には、同じ Node の `input` に入れた input だけを使えます。それ以外の値を渡すと、YAML の `env` に同じ値を書いたときと同じ Diagnostic になります。
 - input の field も渡せます（`plan.summary`）。Contract を付けた input（`r.input("plan", plan)`）では、field が Contract にあるかを診断が確かめます。
 - 環境変数名の規則と、input の値を `run` に渡す方法は、[YAML リファレンスの command](./yaml.md#command) と同じです。
 
@@ -395,8 +395,8 @@ children = {
 
 対応する YAML: [next](./yaml.md#next)
 
-- 行き先（`next`、`pass`、`fail`、`cases` の値、`default`、`on_exhausted`）には、同じ Sequence の子の Node か `r.exit` を渡します。
-- 行き先の規則、field の型の条件、`default` の規則、ループの `loop_guard` は、[YAML リファレンスの next](./yaml.md#next) と同じです。
+- 行き先（`next`、`pass`、`fail`、`cases` の値、`default`、`on_exhausted`）には、同じ Sequence の子の Node、どの Sequence と Fanout の子でもない Node、`r.exit` を渡します。
+- 行き先の規則、field の型の条件、`default` の規則、`loop_guard` の規則は、[YAML リファレンスの next](./yaml.md#next) と同じです。
 
 ## 承認
 

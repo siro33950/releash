@@ -25,14 +25,50 @@ use crate::domain::workflow::value_objects::{
 pub struct WorkflowDefinitionYaml {
     #[serde(skip)]
     pub name: String,
+    #[serde(deserialize_with = "description")]
     pub description: String,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_schemas",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub schemas: BTreeMap<String, SchemaDef>,
     #[serde(
         deserialize_with = "deserialize_node_catalog",
         serialize_with = "serialize_node_catalog"
     )]
     pub nodes: Vec<NodeDefinition>,
+}
+
+fn deserialize_schemas<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, SchemaDef>, D::Error> {
+    let entries: Vec<(String, Value)> = ordered(d)?;
+    entries
+        .into_iter()
+        .map(|(name, value)| {
+            let schema = schema_def_from_json(&value).map_err(|error| {
+                let (path, message) = match error {
+                    SchemaError::Unknown { key, path, .. } => {
+                        (path, format!("unknown field `{key}`"))
+                    }
+                    SchemaError::Missing { key, path } => (path, format!("missing field `{key}`")),
+                    SchemaError::Invalid { path, reason } => (path, reason),
+                };
+                let mut field = format!("schemas.{name}");
+                if !path.is_empty() {
+                    field.push('.');
+                    field.push_str(&path);
+                }
+                de::Error::custom(Location::Field(field).attach(message))
+            })?;
+            Ok((name, schema))
+        })
+        .collect()
+}
+
+fn description<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    decode(Value::deserialize(d)?).map_err(de::Error::custom)
 }
 
 impl WorkflowDefinitionYaml {
@@ -114,7 +150,48 @@ impl<'de> Deserialize<'de> for SchemaDef {
     where
         D: Deserializer<'de>,
     {
-        schema_def_from_json(&Value::deserialize(deserializer)?).map_err(de::Error::custom)
+        schema_def_from_json(&Value::deserialize(deserializer)?).map_err(|error| match error {
+            SchemaError::Unknown { key, .. } => de::Error::unknown_field(&key, &[]),
+            SchemaError::Missing { key, .. } => de::Error::missing_field(key),
+            SchemaError::Invalid { reason, .. } => de::Error::custom(reason),
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SchemaError {
+    #[error("{message}")]
+    Unknown {
+        key: String,
+        path: String,
+        message: String,
+    },
+    #[error("missing field `{key}`")]
+    Missing { key: &'static str, path: String },
+    #[error("{reason}")]
+    Invalid { path: String, reason: String },
+}
+impl SchemaError {
+    fn invalid(path: &str, reason: impl Into<String>) -> Self {
+        Self::Invalid {
+            path: path.into(),
+            reason: reason.into(),
+        }
+    }
+    fn in_property(mut self, field: &str) -> Self {
+        let path = match &mut self {
+            Self::Invalid { path, reason } => {
+                *reason = format!("properties.{field}: {reason}");
+                path
+            }
+            Self::Unknown { path, .. } | Self::Missing { path, .. } => path,
+        };
+        if path.is_empty() {
+            *path = format!("properties.{field}");
+        } else {
+            *path = format!("properties.{field}.{path}");
+        }
+        self
     }
 }
 
@@ -123,23 +200,24 @@ impl<'de> Deserialize<'de> for SchemaDef {
 /// scalar の `"string"` は enum を持たない String の schema になる。
 /// それ以外は `type` を持つ Object で、type ごとに使える keyword だけを受け付ける。
 /// 受け付けない形のときは、理由の文言を `Err` で返す。
-pub(crate) fn schema_def_from_json(value: &Value) -> Result<SchemaDef, String> {
+pub(crate) fn schema_def_from_json(value: &Value) -> Result<SchemaDef, SchemaError> {
     if let Some(scalar) = value.as_str() {
         if scalar == "string" {
             return Ok(SchemaDef::String { r#enum: None });
         }
-        return Err(format!(
-            "scalar schema supports only 'string', got '{scalar}'"
+        return Err(SchemaError::invalid(
+            "",
+            format!("scalar schema supports only 'string', got '{scalar}'"),
         ));
     }
 
     let object = value
         .as_object()
-        .ok_or_else(|| "schema must be an object or scalar 'string'".to_string())?;
+        .ok_or_else(|| SchemaError::invalid("", "schema must be an object or scalar 'string'"))?;
     let schema_type = object
         .get("type")
         .and_then(Value::as_str)
-        .ok_or_else(|| "schema.type must be a string".to_string())?;
+        .ok_or_else(|| SchemaError::invalid("type", "schema.type must be a string"))?;
 
     match schema_type {
         "object" => {
@@ -151,12 +229,14 @@ pub(crate) fn schema_def_from_json(value: &Value) -> Result<SchemaDef, String> {
             let properties = match object.get("properties") {
                 Some(value) => value
                     .as_object()
-                    .ok_or_else(|| "properties must be an object".to_string())?
+                    .ok_or_else(|| {
+                        SchemaError::invalid("properties", "properties must be an object")
+                    })?
                     .iter()
                     .map(|(field, schema)| {
                         schema_def_from_json(schema)
                             .map(|schema| (field.clone(), schema))
-                            .map_err(|reason| format!("properties.{field}: {reason}"))
+                            .map_err(|error| error.in_property(field))
                     })
                     .collect::<Result<BTreeMap<_, _>, _>>()?,
                 None => BTreeMap::new(),
@@ -178,9 +258,15 @@ pub(crate) fn schema_def_from_json(value: &Value) -> Result<SchemaDef, String> {
             )?;
             object
                 .get("items")
-                .and_then(Value::as_str)
+                .ok_or_else(|| SchemaError::Missing {
+                    key: "items",
+                    path: "items".into(),
+                })?
+                .as_str()
                 .and_then(SchemaDef::array_of)
-                .ok_or_else(|| "array.items must be a non-empty Contract name".to_string())
+                .ok_or_else(|| {
+                    SchemaError::invalid("items", "array.items must be a non-empty Contract name")
+                })
         }
         "string" => {
             reject_schema_keywords(
@@ -206,7 +292,10 @@ pub(crate) fn schema_def_from_json(value: &Value) -> Result<SchemaDef, String> {
                 _ => SchemaDef::Number,
             })
         }
-        other => Err(format!("unsupported schema type '{other}'")),
+        other => Err(SchemaError::invalid(
+            "type",
+            format!("unsupported schema type '{other}'"),
+        )),
     }
 }
 
@@ -256,35 +345,55 @@ fn reject_schema_keywords(
     object: &serde_json::Map<String, Value>,
     allowed: &[&str],
     message: &str,
-) -> Result<(), String> {
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(message.to_string());
+) -> Result<(), SchemaError> {
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(SchemaError::Unknown {
+            key: key.clone(),
+            path: key.clone(),
+            message: message.into(),
+        });
     }
     Ok(())
 }
 
-fn parse_string_array(value: &Value, field: &str) -> Result<Vec<String>, String> {
+fn parse_string_array(value: &Value, field: &str) -> Result<Vec<String>, SchemaError> {
     value
         .as_array()
-        .ok_or_else(|| format!("{field} must be an array"))?
+        .ok_or_else(|| SchemaError::invalid(field, format!("{field} must be an array")))?
         .iter()
         .map(|value| {
-            value
-                .as_str()
-                .map(ToOwned::to_owned)
-                .ok_or_else(|| format!("{field} entries must be strings"))
+            value.as_str().map(ToOwned::to_owned).ok_or_else(|| {
+                SchemaError::invalid(field, format!("{field} entries must be strings"))
+            })
         })
         .collect()
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "CommandSpec", rename = "CommandSpec", deny_unknown_fields)]
+#[serde(remote = "CommandSpec", try_from = "CommandFields")]
 struct CommandSpecDef {
     run: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     env: BTreeMap<EnvironmentVariableName, InputParameterRef>,
 }
 remote_serde!(CommandSpec, CommandSpecDef);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandFields {
+    run: Value,
+    #[serde(default, deserialize_with = "present")]
+    env: Option<Value>,
+}
+impl TryFrom<CommandFields> for CommandSpec {
+    type Error = String;
+    fn try_from(c: CommandFields) -> Result<Self, String> {
+        Ok(CommandSpec {
+            run: decode(c.run)?,
+            env: c.env.map(decode).transpose()?.unwrap_or_default(),
+        })
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(
@@ -321,12 +430,9 @@ impl<'de> Deserialize<'de> for SessionPermission {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "SessionSpec", rename = "SessionSpec", deny_unknown_fields)]
+#[serde(remote = "SessionSpec", try_from = "SessionFields")]
 struct SessionSpecDef {
-    #[serde(
-        deserialize_with = "deserialize_provider_kind",
-        serialize_with = "serialize_provider_kind"
-    )]
+    #[serde(serialize_with = "serialize_provider_kind")]
     provider: ProviderKind,
     /// provider CLI へそのまま渡す model 指定。値域は provider CLI が定める。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -336,7 +442,6 @@ struct SessionSpecDef {
     #[serde(
         default,
         skip_serializing_if = "transient_session",
-        deserialize_with = "deserialize_session_lifetime",
         serialize_with = "serialize_session_lifetime"
     )]
     lifetime: SessionLifetime,
@@ -344,6 +449,41 @@ struct SessionSpecDef {
     prompts: SessionPrompts,
 }
 remote_serde!(SessionSpec, SessionSpecDef);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionFields {
+    provider: Value,
+    #[serde(default, deserialize_with = "present")]
+    model: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    permission: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    lifetime: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    prompts: Option<Value>,
+}
+impl TryFrom<SessionFields> for SessionSpec {
+    type Error = String;
+    fn try_from(s: SessionFields) -> Result<Self, String> {
+        Ok(SessionSpec {
+            provider: deserialize_provider_kind(s.provider).map_err(|e| e.to_string())?,
+            model: s.model.map(decode).transpose()?,
+            permission: s
+                .permission
+                .map(decode)
+                .transpose()
+                .map_err(|e| Location::Field("permission".into()).attach(e))?,
+            lifetime: s
+                .lifetime
+                .map(deserialize_session_lifetime)
+                .transpose()
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default(),
+            prompts: s.prompts.map(decode).transpose()?.unwrap_or_default(),
+        })
+    }
+}
 
 fn transient_session(value: &SessionLifetime) -> bool {
     *value == SessionLifetime::Transient
@@ -378,66 +518,6 @@ pub(super) fn provider_kind(value: &str) -> Option<ProviderKind> {
         CODEX => Some(ProviderKind::Codex),
         _ => None,
     }
-}
-
-pub(super) fn max_iterations(value: &Value) -> Option<std::num::NonZeroU32> {
-    std::num::NonZeroU32::deserialize(value).ok()
-}
-
-struct BlockFields {
-    required: &'static [&'static str],
-    optional: &'static [&'static str],
-}
-
-fn block_fields(kind: &str) -> Option<BlockFields> {
-    let (required, optional): (&'static [&'static str], &'static [&'static str]) = match kind {
-        "session" => (
-            &["provider"],
-            &["model", "permission", "lifetime", "prompts"],
-        ),
-        "prompts" => (&[], &["system", "user"]),
-        "check" => (&["check", "pass", "fail"], &[]),
-        "match" => (&["match", "cases", "default"], &[]),
-        "command" => (&["run"], &["env"]),
-        "loop_guard" => (&["max_iterations", "on_exhausted"], &[]),
-        _ => return None,
-    };
-    Some(BlockFields { required, optional })
-}
-
-fn is_check_branch<'a>(mut fields: impl Iterator<Item = &'a str>) -> bool {
-    fields.any(|key| key == "check")
-}
-
-pub(super) fn block_field_error<'a>(
-    kind: &str,
-    fields: impl Iterator<Item = &'a str> + Clone,
-) -> Option<(crate::domain::workflow::DefinitionErrorKind, String)> {
-    use crate::domain::workflow::DefinitionErrorKind;
-    let kind = match kind {
-        "next" if is_check_branch(fields.clone()) => "check",
-        "next" => "match",
-        _ => kind,
-    };
-    let BlockFields { required, optional } = block_fields(kind)?;
-    if let Some(key) = fields
-        .clone()
-        .find(|key| !required.contains(key) && !optional.contains(key))
-    {
-        return Some((
-            DefinitionErrorKind::UnknownField,
-            format!("unknown field '{key}'"),
-        ));
-    }
-    required
-        .iter()
-        .find(|&&key| !fields.clone().any(|field| field == key))
-        .map(|key| {
-            (
-                DefinitionErrorKind::MissingField,
-                format!("missing required field '{key}'"),
-            )
-        })
 }
 
 fn deserialize_provider_kind<'de, D>(deserializer: D) -> Result<ProviderKind, D::Error>
@@ -529,6 +609,51 @@ use crate::domain::workflow::{
     FanoutChild, FanoutSpec, LoopGuard, Next, NodeKind, SequenceChild, SequenceSpec, Target,
 };
 
+#[derive(Serialize, Deserialize)]
+enum Location {
+    Node(String),
+    Field(String),
+}
+impl Location {
+    fn attach(self, reason: impl std::fmt::Display) -> String {
+        format!(
+            "{}: {reason}",
+            serde_json::to_string(&self).expect("location contains a string")
+        )
+    }
+}
+
+pub(super) struct DecodeIssue<'a> {
+    pub node: Option<String>,
+    pub field: Option<String>,
+    pub message: &'a str,
+}
+impl<'a> DecodeIssue<'a> {
+    pub fn parse(mut message: &'a str) -> Self {
+        let mut node = None;
+        let mut field = None;
+        while message.starts_with('{') {
+            let mut stream = serde_json::Deserializer::from_str(message).into_iter::<Location>();
+            let Some(Ok(location)) = stream.next() else {
+                break;
+            };
+            let Some(rest) = message[stream.byte_offset()..].strip_prefix(": ") else {
+                break;
+            };
+            match location {
+                Location::Node(n) => node = Some(n),
+                Location::Field(f) => field = Some(f),
+            }
+            message = rest;
+        }
+        Self {
+            node,
+            field,
+            message,
+        }
+    }
+}
+
 fn ordered<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> Result<Vec<(String, T)>, D::Error> {
@@ -541,7 +666,10 @@ fn ordered<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
         fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut entries = Vec::new();
             let mut names = BTreeSet::new();
-            while let Some((name, value)) = map.next_entry::<String, T>()? {
+            while let Some(name) = map.next_key::<String>()? {
+                let value = map
+                    .next_value::<T>()
+                    .map_err(|e| de::Error::custom(Location::Node(name.clone()).attach(e)))?;
                 if !names.insert(name.clone()) {
                     return Err(de::Error::custom(format!("duplicate name '{name}'")));
                 }
@@ -552,111 +680,131 @@ fn ordered<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     }
     d.deserialize_map(Entries(std::marker::PhantomData))
 }
+macro_rules! node_fields {
+    ($($common:ident: $ty:ty),+ ; $contract:ident) => {
+        pub(super) fn is_node_field(name:&str)->bool{
+            matches!(name,$(stringify!($common))|+ |stringify!($contract))
+        }
+        #[derive(Deserialize)]
+        struct RawNode {
+            #[serde(default, deserialize_with="present")]
+            sequence: Option<Composite>,
+            #[serde(default, deserialize_with="present")]
+            fanout: Option<Composite>,
+            $(#[serde(default,deserialize_with="present")]
+            $common: Option<$ty>,)+
+            #[serde(flatten)]
+            rest:serde_json::Map<String,Value>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Leaf {
+            #[serde(default,deserialize_with="present")]
+            command: Option<CommandSpec>,
+            #[serde(default,deserialize_with="present")]
+            session: Option<SessionSpec>,
+            #[serde(default,deserialize_with="present")]
+            $contract: Option<String>,
+        }
+    }
+}
+node_fields!(input:Vec<InputParam>,approval:Value,isolated:Value; artifact);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawNode {
-    command: Option<CommandSpec>,
-    session: Option<SessionSpec>,
-    sequence: Option<Composite>,
-    fanout: Option<Composite>,
-    artifact: Option<String>,
-    #[serde(default)]
-    input: Vec<InputParam>,
-    #[serde(default)]
-    approval: bool,
-    #[serde(default)]
-    isolated: bool,
+struct CompositeFields {}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Composite {
     children: Vec<Child>,
 }
-impl<'de> Deserialize<'de> for Child {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ChildVisitor;
-        impl<'de> de::Visitor<'de> for ChildVisitor {
-            type Value = Child;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a child name or a single named child")
-            }
-            fn visit_str<E: de::Error>(self, name: &str) -> Result<Child, E> {
-                Ok(Child::Name(name.into()))
-            }
-            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Child, A::Error> {
-                let (name, fields) = map
-                    .next_entry()?
-                    .ok_or_else(|| de::Error::custom("expected one child"))?;
-                if map.next_key::<String>()?.is_some() {
-                    return Err(de::Error::custom("expected one child"));
-                }
-                Ok(Child::Named(name, fields))
-            }
-        }
-        deserializer.deserialize_any(ChildVisitor)
-    }
-}
+#[derive(Deserialize)]
+#[serde(untagged)]
 enum Child {
     Name(String),
-    Named(String, Fields),
+    Named(BTreeMap<String, Body>),
+    Invalid(Value),
 }
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-struct Fields {
-    #[serde(default, deserialize_with = "ordered")]
-    inputs: Vec<(String, ValueRef)>,
-    next: Option<Value>,
-    each: Option<Value>,
-    loop_guard: Option<Value>,
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawInputs {
+    Map(#[serde(deserialize_with = "ordered")] Vec<(String, Value)>),
+    Invalid(Value),
 }
-pub(super) fn check_child_fields<'a>(
-    kind: &str,
-    fields: impl Iterator<Item = &'a str>,
-) -> Result<(), (crate::domain::workflow::DiagnosticKind, String)> {
-    use crate::domain::workflow::{DefinitionErrorKind, DiagnosticKind};
-    let mut has_next = false;
-    for key in fields {
-        match key {
-            "inputs" => (),
-            "next" if kind == "sequence" => has_next = true,
-            "loop_guard" if kind == "sequence" => (),
-            "each" if kind == "fanout" => (),
-            _ => {
-                return Err((
-                    DiagnosticKind::Definition(DefinitionErrorKind::UnknownField),
-                    format!("unknown field '{key}'"),
-                ))
-            }
+impl RawInputs {
+    fn decode(self) -> Result<Vec<(String, ValueRef)>, String> {
+        match self {
+            Self::Map(entries) => entries
+                .into_iter()
+                .map(|(k, v)| {
+                    let value = decode(v).map_err(|e| format!("inputs.{k}: {e}"))?;
+                    Ok((k, value))
+                })
+                .collect(),
+            Self::Invalid(value) => Err(format!("inputs: expected a mapping, got {value}")),
         }
     }
-    if kind == "sequence" && !has_next {
-        return Err((
-            DefinitionErrorKind::MissingField.into(),
-            "missing required field 'next'".into(),
-        ));
-    }
-    Ok(())
 }
-
-impl Child {
-    fn parts(self, kind: &str) -> Result<(String, Fields), String> {
-        let (name, fields) = match self {
-            Self::Name(n) => (n, Fields::default()),
-            Self::Named(n, fields) => (n, fields),
-        };
-        check_child_fields(
-            kind,
-            [
-                ("next", fields.next.is_some()),
-                ("loop_guard", fields.loop_guard.is_some()),
-                ("each", fields.each.is_some()),
-            ]
-            .into_iter()
-            .filter_map(|(name, provided)| provided.then_some(name)),
-        )
-        .map_err(|(_, message)| message)?;
-        Ok((name, fields))
-    }
+#[derive(Default, Deserialize)]
+struct Body {
+    #[serde(default, deserialize_with = "present")]
+    inputs: Option<RawInputs>,
+    #[serde(flatten)]
+    fields: serde_json::Map<String, Value>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SequenceFields {
+    next: Value,
+    #[serde(default, deserialize_with = "present")]
+    loop_guard: Option<Guard>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FanoutFields {
+    #[serde(default, deserialize_with = "present")]
+    each: Option<ValueRef>,
+}
+fn children<T: de::DeserializeOwned, U>(
+    kind: &str,
+    block: Composite,
+    make: impl Fn(String, Vec<(String, ValueRef)>, T) -> Result<U, String>,
+) -> Result<Vec<U>, String> {
+    block
+        .children
+        .into_iter()
+        .enumerate()
+        .map(|(i, child)| {
+            let parse = || {
+                let (name, body) = match child {
+                    Child::Name(name) => (name, Body::default()),
+                    Child::Named(map) if map.is_empty() => {
+                        return Err("missing field `node`".into())
+                    }
+                    Child::Named(map) if map.len() == 1 => map.into_iter().next().unwrap(),
+                    Child::Invalid(Value::Object(map))
+                        if map.len() == 1 && map.values().any(Value::is_object) =>
+                    {
+                        return Err("invalid child fields".into())
+                    }
+                    Child::Invalid(v) if !v.is_object() => return Err("expected one child".into()),
+                    _ => return Err("unknown field in child".into()),
+                };
+                make(
+                    name,
+                    body.inputs
+                        .map(RawInputs::decode)
+                        .transpose()?
+                        .unwrap_or_default(),
+                    decode(Value::Object(body.fields))?,
+                )
+            };
+            parse().map_err(|e| Location::Field(format!("{kind}.children[{i}]")).attach(e))
+        })
+        .collect()
 }
 fn decode<T: de::DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|e| e.to_string())
@@ -671,8 +819,8 @@ fn target(value: String) -> Target {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Guard {
-    max_iterations: std::num::NonZeroU32,
-    on_exhausted: String,
+    max_iterations: Value,
+    on_exhausted: Value,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -694,7 +842,7 @@ fn parse_next(value: Value) -> Result<Next, String> {
     }
     if value
         .as_object()
-        .is_some_and(|fields| is_check_branch(fields.keys().map(String::as_str)))
+        .is_some_and(|fields| fields.contains_key("check"))
     {
         let c: Check = decode(value)?;
         Ok(Next::Check {
@@ -713,56 +861,66 @@ fn parse_next(value: Value) -> Result<Next, String> {
 }
 impl RawNode {
     fn into_node(self, name: String) -> Result<NodeDefinition, String> {
-        let kind = match (self.command, self.session, self.sequence, self.fanout) {
-            (Some(c), None, None, None) => NodeKind::Command(c),
-            (None, Some(s), None, None) => NodeKind::Session(s),
-            (None, None, Some(s), None) => NodeKind::Sequence(SequenceSpec {
-                children: s
-                    .children
-                    .into_iter()
-                    .map(|c| {
-                        let (name, f) = c.parts("sequence")?;
-                        let next = parse_next(f.next.unwrap_or_default())?;
-                        let loop_guard =
-                            f.loop_guard
-                                .map(decode::<Guard>)
-                                .transpose()?
-                                .map(|g| LoopGuard {
-                                    max_iterations: g.max_iterations,
-                                    on_exhausted: target(g.on_exhausted),
-                                });
-                        Ok(SequenceChild {
-                            name,
-                            inputs: f.inputs,
-                            next,
-                            loop_guard,
+        let fields = Value::Object(self.rest);
+        let kind = match (self.sequence, self.fanout) {
+            (Some(block), None) => {
+                decode::<CompositeFields>(fields)?;
+                let children = children("sequence", block, |name, inputs, f: SequenceFields| {
+                    let loop_guard = f
+                        .loop_guard
+                        .map(|g| {
+                            Ok::<_, String>(LoopGuard {
+                                max_iterations: decode(g.max_iterations)
+                                    .map_err(|_| "invalid value for 'max_iterations'")?,
+                                on_exhausted: target(
+                                    decode(g.on_exhausted)
+                                        .map_err(|_| "invalid value for 'on_exhausted'")?,
+                                ),
+                            })
                         })
+                        .transpose()?;
+                    if f.next.is_null() {
+                        return Err("missing field `next`".into());
+                    }
+                    Ok(SequenceChild {
+                        name,
+                        inputs,
+                        next: parse_next(f.next)?,
+                        loop_guard,
                     })
-                    .collect::<Result<_, String>>()?,
-            }),
-            (None, None, None, Some(s)) => NodeKind::Fanout(FanoutSpec {
-                children: s
-                    .children
-                    .into_iter()
-                    .map(|c| {
-                        let (name, f) = c.parts("fanout")?;
-                        Ok(FanoutChild {
-                            inputs: f.inputs,
-                            each: f.each.map(decode).transpose()?,
-                            ..FanoutChild::reference(name)
-                        })
-                    })
-                    .collect::<Result<_, String>>()?,
-            }),
+                })?;
+                NodeKind::Sequence(SequenceSpec { children })
+            }
+            (None, Some(block)) => {
+                decode::<CompositeFields>(fields)?;
+                let children = children("fanout", block, |name, inputs, f: FanoutFields| {
+                    let mut child = FanoutChild::reference(name);
+                    child.inputs = inputs;
+                    child.each = f.each;
+                    Ok(child)
+                })?;
+                NodeKind::Fanout(FanoutSpec { children })
+            }
+            (None, None) => {
+                let Leaf {
+                    command,
+                    session,
+                    artifact,
+                } = decode(fields)?;
+                match (command, session) {
+                    (Some(c), None) => NodeKind::Command { spec: c, artifact },
+                    (None, Some(s)) => NodeKind::Session { spec: s, artifact },
+                    _ => return Err("expected exactly one kind block".into()),
+                }
+            }
             _ => return Err("expected exactly one kind block".into()),
         };
         Ok(NodeDefinition {
             name,
             kind,
-            artifact: self.artifact,
-            input: self.input,
-            approval: self.approval,
-            isolated: self.isolated,
+            input: self.input.unwrap_or_default(),
+            approval: self.approval.map(decode).transpose()?.unwrap_or_default(),
+            isolated: self.isolated.map(decode).transpose()?.unwrap_or_default(),
         })
     }
 }
@@ -817,7 +975,10 @@ where
     let entries: Vec<(String, RawNode)> = ordered(deserializer)?;
     entries
         .into_iter()
-        .map(|(name, raw)| raw.into_node(name).map_err(de::Error::custom))
+        .map(|(name, raw)| {
+            raw.into_node(name.clone())
+                .map_err(|e| de::Error::custom(Location::Node(name).attach(e)))
+        })
         .collect()
 }
 
@@ -840,8 +1001,8 @@ impl Serialize for NodeDefinition {
         use serde_json::json;
         let mut map = serializer.serialize_map(None)?;
         match &self.kind {
-            NodeKind::Command(c) => map.serialize_entry("command", c)?,
-            NodeKind::Session(c) => map.serialize_entry("session", c)?,
+            NodeKind::Command { spec, .. } => map.serialize_entry("command", spec)?,
+            NodeKind::Session { spec, .. } => map.serialize_entry("session", spec)?,
             NodeKind::Fanout(spec) => {
                 let children = spec
                     .children
@@ -873,7 +1034,7 @@ BTreeMap::from([(c.name.as_str(),fields)])
         if !self.input.is_empty() {
             map.serialize_entry("input", &self.input)?
         }
-        if let Some(name) = &self.artifact {
+        if let Some(name) = self.artifact() {
             map.serialize_entry("artifact", name)?
         }
         map.end()

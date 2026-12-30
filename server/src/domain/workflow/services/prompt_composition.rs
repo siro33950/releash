@@ -114,12 +114,7 @@ fn call_instruction(
     schemas: &BTreeMap<String, SchemaDef>,
 ) -> String {
     let mut prompt = inject_input_parameters(body, node, bindings);
-    append_completion_action(
-        &mut prompt,
-        node.artifact.as_deref(),
-        schemas,
-        node_execution_id,
-    );
+    append_completion_action(&mut prompt, node.artifact(), schemas, node_execution_id);
     prompt
 }
 

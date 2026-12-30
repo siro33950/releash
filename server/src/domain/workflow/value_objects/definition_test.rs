@@ -124,7 +124,10 @@ fn test_名前の規則_宣言位置ごとの予約語を識別子の誤りと�
         );
         assert_eq!(
             site.check("request").is_err(),
-            matches!(site, NameSite::InputParameter | NameSite::Contract)
+            matches!(
+                site,
+                NameSite::Node | NameSite::InputParameter | NameSite::Contract
+            )
         );
     }
     for name in [
@@ -141,6 +144,7 @@ fn test_名前の規則_宣言位置ごとの予約語を識別子の誤りと�
         "each",
         "next",
         "loop_guard",
+        "request",
         "worktree",
     ] {
         assert_eq!(NameSite::Node.check(name), Err(NameViolation::Reserved))
@@ -256,14 +260,16 @@ fn test_lookup_node_contract_top_level_fanout_childも探索する() {
             },
             NodeDefinition {
                 name: "child".to_string(),
-                kind: NodeKind::Session(SessionSpec {
-                    prompts: SessionPrompts {
-                        user: vec!["review".to_string()],
+                kind: NodeKind::Session {
+                    spec: SessionSpec {
+                        prompts: SessionPrompts {
+                            user: vec!["review".to_string()],
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                }),
-                artifact: Some("review".to_string()),
+                    artifact: Some("review".to_string()),
+                },
                 ..Default::default()
             },
         ],
@@ -271,7 +277,7 @@ fn test_lookup_node_contract_top_level_fanout_childも探索する() {
     };
     // When / Then
     assert_eq!(
-        workflow.node_by_name("child").unwrap().artifact.as_deref(),
+        workflow.node_by_name("child").unwrap().artifact(),
         Some("review")
     );
 }

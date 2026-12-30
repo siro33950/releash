@@ -340,6 +340,7 @@ mod detail_round_trip_tests {
         .started;
         let mut detail: serde_json::Value =
             serde_json::from_str(&fact_codec::encode_detail(&fact).unwrap()).unwrap();
+        detail["root"]["launchedAs"] = "workflow".into();
         detail["root"]["definition"]["nodes"][0]["kind"]["session"]["permission"] =
             "acceptEdits".into();
         let error = fact_codec::decode("started", &detail.to_string()).unwrap_err();
@@ -460,6 +461,7 @@ fn test_command起動事実_実行環境を往復し旧記録も読める() {
 fn test_項目定義の作成事実_元の定義idと項目の添字を保持する() {
     // Given
     let fact = NodeFact::ItemDefinitionsCreated(vec![ItemDefinitionRecord {
+        child_index: 1,
         id: NodeDefinitionId::new("00000000-0000-4000-8000-000000000001").unwrap(),
         source: NodeDefinitionId::new("00000000-0000-4000-8000-000000000002").unwrap(),
         item_index: 3,
@@ -565,7 +567,7 @@ fn test_旧開始事実_固定の印がなくても単独sessionとcommandの定
     let started = tree
         .start_root(&mut id_source(), &mut new_definition_id, 1.0)
         .unwrap();
-    for fact in [&standalone, &started.facts[0].fact] {
+    for (fact, rebuilt) in [(&standalone, true), (&started.facts[0].fact, false)] {
         let mut detail: serde_json::Value =
             serde_json::from_str(&encode_detail(fact).unwrap()).unwrap();
         assert_eq!(
@@ -581,7 +583,7 @@ fn test_旧開始事実_固定の印がなくても単独sessionとcommandの定
         };
         // Then
         let definition = restored.root.unwrap().definition.unwrap();
-        assert!(!definition.prompts_fixed());
+        assert_eq!(definition.prompts_fixed(), rebuilt);
         assert!(definition.entry_node().is_some());
     }
 }

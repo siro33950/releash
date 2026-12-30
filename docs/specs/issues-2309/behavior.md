@@ -63,6 +63,76 @@ AND `conductor` は、その Sequence の中ですでに 2 回始まっている
 WHEN 進行が `conductor` を行き先に選ぶ
 THEN `conductor` は動かず、`reporter` が動く
 
+## B-062: どの Sequence と Fanout の子でもない Node へ進む
+
+GIVEN Sequence の子 `a` の `next` に、どの Sequence と Fanout の子でもない Node `cleanup` を書いてある
+AND children の並びでは、`a` の後ろに `b` がある
+WHEN `a` が完了する
+THEN `cleanup` が、その Sequence の中で動く
+AND `cleanup` が完了すると、`b` は動かず、その Sequence の Node は完了する
+
+## B-063: どの Sequence と Fanout の子でもない行き先は誤りにならない
+
+GIVEN B-062 と同じ定義がある
+WHEN サーバがその定義を診断する
+THEN 行き先 `cleanup` についても、Node `cleanup` についても、Error の Diagnostic は無い
+
+## B-066: Sequence 自身を行き先にした定義は誤りにならない
+
+GIVEN `main` が Sequence で、その子 `a` の `next` が、`a.done` が true なら `exit`、false なら `main` へ進む分岐である
+WHEN サーバがその定義を診断する
+THEN 行き先 `main` について、Error の Diagnostic は無い
+
+## B-067: Sequence 自身を行き先にすると、その中で同じ Sequence がもう一度始まる
+
+GIVEN B-066 と同じ定義の実行で、`a` が `done` を false にして完了する
+WHEN 進行が `main` へ進む
+THEN 今の `main` の中で、新しい `main` が始まり、その先頭の子 `a` が動く
+AND 新しい `main` の中の `a` が `done` を true にして完了すると、新しい `main` が完了し、続けて外側の `main` が完了する
+
+## B-068: each を書いた 2 つの子が、同じ行き先の Node を共有する
+
+GIVEN Fanout の子 `review` と `test` が、どちらも `each` を書いた Sequence である
+AND `review` の子と `test` の子が、どちらも、どの Sequence と Fanout の子でもない Node `cleanup` を行き先にしている
+WHEN その Fanout が、`review` の要素 1 つ、`test` の要素 1 つで始まる
+THEN `review` の要素の実行と、`test` の要素の実行が、どちらも始まる
+AND それぞれの実行が `cleanup` へ進むと、`cleanup` は、進んだ Sequence の中で 1 回ずつ動く
+
+## B-064: loop_guard の無いループと、辺で届かない子は誤りにならない
+
+GIVEN 辺がループを作り、どの子にも `loop_guard` を書いていない Sequence か、先頭の子から `next` と `on_exhausted` を辿って届かない子を持つ Sequence の定義がある
+WHEN サーバがその定義を診断する
+THEN その Sequence について、Error の Diagnostic は無い
+
+## B-069: Session も Command も動かないループは 1,000 回で止まる
+
+GIVEN Sequence の子は、Command の `list`、Fanout の `review_files` の順で、`review_files` の子はどれも `each` を書いている
+AND `review_files` の `next` は `review_files` で、`loop_guard` は無い
+WHEN `list` が成功して終わり、`each` の指す配列がどれも空になる
+THEN `review_files` は、動かす子が無いので、始まるたびにそのまま完了し、もう一度始まる
+AND `review_files` が 1,000 回完了した後に、次の `review_files` が完了しようとすると、進行は失敗する
+AND その進行が始めた `review_files` の Node と完了は保存されず、`list` の Node は失敗になる
+AND daemon は動き続ける
+
+## B-070: loop_guard で終わるループは上限に当たらない
+
+GIVEN B-069 と同じ Sequence で、`review_files` に `loop_guard` を書き、`max_iterations` を 3、`on_exhausted` を `exit` にしている
+WHEN `list` が成功して終わり、`each` の指す配列がどれも空になる
+THEN `review_files` は 3 回完了し、進行は `on_exhausted` の `exit` へ進んで、Sequence の Node は完了する
+
+## B-071: Session か Command が始まると、回数は 0 に戻る
+
+GIVEN 動かす子が 0 件の Fanout が、Session も Command も始まらないまま、待たずに 1,000 回完了している
+WHEN 進行が Session か Command を 1 つ始め、その後に、動かす子が 0 件の Fanout が始まる
+THEN その Fanout は完了し、進行は失敗しない
+
+## B-072: 承認を待つ Fanout は回数に数えない
+
+GIVEN 動かす子が 0 件の Fanout に `approval: true` を書いている
+WHEN 進行がその Fanout を始める
+THEN その Fanout は承認を待ち、人が承認すると完了する
+AND この完了は、B-069 の回数に数えない
+
 ## B-011: 子の field を持たない map は文字列と同じ
 
 GIVEN Fanout の children に、文字列 `lint` と書いた定義と、子の field を持たない map `lint: {}` と書いた定義がある
@@ -173,20 +243,20 @@ WHEN Session が起動する
 THEN provider に届く本文の `{{ task }}` は、書いたとおりの文字列である
 AND input `task` の値は、指示の input の値の部分に入っている
 
-## B-025: system のファイルは system prompt に書いた順で入る
+## B-025: system のファイルは書いた順で provider に渡る
 
 GIVEN Session の `prompts` の `system` に、ファイル `a.md`、`b.md` の順でパスを書いてある
 AND その Session の `prompts` に `user` は書いていない
 WHEN `provider` が `claude` の Session と、`codex` の Session が、それぞれ新しい会話で起動する
-THEN どちらの Session の system prompt にも、`a.md` の本文、`b.md` の本文がこの順で入っている
-AND 最初の指示は、input の値と提出の手順だけである
+THEN サーバは、`a.md` の本文、`b.md` の本文をこの順でつないだ文言を、Claude には system prompt の末尾に足す文言として、Codex には developer の役割のメッセージの文言として渡す
+AND どちらの Session でも、最初の指示は、input の値と提出の手順だけである
 
 ## B-026: 会話を引き継いだ Session でも system のファイルが入る
 
 GIVEN `prompts` の `system` にファイルを書いた、`lifetime: singleton` の Session がある
 AND その Session は 1 回呼ばれて完了し、provider のプロセスは止まっている
 WHEN その Session が再び呼ばれ、サーバが会話を引き継いで provider を起動し直す
-THEN その Session の system prompt に、`system` のファイルの本文が入っている
+THEN サーバは、最初の起動と同じ文言を、B-025 と同じ渡し方で provider に渡す
 
 ## B-027: user のファイルは最初の指示の本文に書いた順で入る
 
@@ -217,7 +287,7 @@ THEN 最初の指示は、input の値と提出の手順だけである
 
 GIVEN Lua の定義で、`r.session` に `prompts = { system = { "a.md" }, user = { "k.md" } }` を書いてある
 WHEN その Session が新しい会話で起動する
-THEN その Session の system prompt に、`a.md` の本文が入っている
+THEN サーバは、`a.md` の本文を、B-025 と同じ渡し方で provider に渡す
 AND 最初の指示は、`k.md` の本文、input の値、提出の手順の順である
 
 ## B-031: Diagnostic、proto、CLI の出力、画面に facet の語が無い
@@ -301,7 +371,7 @@ THEN 値の形が違う Diagnostic が Error で出る
 
 ## B-039: 解決できない参照
 
-GIVEN 次のどれか 1 つを書いた定義がある。`check` か `match` に、その子の Node 以外の Node の Artifact を指す参照。`each` に、Fanout 自身の input ではない名前。`each` を書いていない子の `inputs` に `item`。行き先に、同じ Sequence の子でも `exit` でもない名前
+GIVEN 次のどれか 1 つを書いた定義がある。`check` か `match` に、その子の Node 以外の Node の Artifact を指す参照。`each` に、Fanout 自身の input ではない名前。`each` を書いていない子の `inputs` に `item`。行き先に、`nodes` に無い名前。行き先に、別の Sequence か Fanout の子の Node
 WHEN サーバがその定義を診断する
 THEN 解決できない参照の Diagnostic が Error で出る
 
@@ -323,6 +393,13 @@ GIVEN Fanout の子が `each` を書き、input を 1 つだけ宣言してい�
 WHEN サーバがその定義を診断する
 THEN 配線の無い input の Diagnostic が Error で出る
 
+## B-065: 子でない行き先の Node の input
+
+GIVEN Sequence の子の `next` に、どの Sequence と Fanout の子でもない Node `cleanup` を書いてある
+AND `cleanup` は input を 1 つ宣言している
+WHEN サーバがその定義を診断する
+THEN `cleanup` について、配線の無い input の Diagnostic が Error で出る
+
 ## B-042: 識別子の規則に合わない名前
 
 GIVEN Contract 名、Contract の property 名、配線・`env`・`each`・`check`・`match` の field path の段のどれか 1 つに、空白を含む名前を書いた定義がある
@@ -331,7 +408,7 @@ THEN どの場所の名前でも、識別子の規則に合わない Diagnostic 
 
 ## B-043: 予約語を使った名前
 
-GIVEN Node 名を `next`、`each`、`approval`、`isolated`、`exit`、`worktree` のどれかにした定義か、input の名前を `request` か `item` にした定義がある
+GIVEN Node 名を `next`、`each`、`approval`、`isolated`、`exit`、`request`、`worktree` のどれかにした定義か、input の名前を `request` か `item` にした定義がある
 WHEN サーバがその定義を診断する
 THEN 予約語を使った Diagnostic が Error で出る
 
@@ -350,11 +427,10 @@ AND `completion`、`rules`、`switch`、`items`、`facets` の構文だけを対
 
 ## B-045: 今ある検査が残る
 
-GIVEN 次のどれか 1 つを持つ定義がある。`main` から到達できない Node、`loop_guard` の無いループ、1 未満の `max_iterations`、同じ Sequence に 2 回置いた Node、2 つの Sequence の子にした Node、子にした `main`、children を通じて自分自身を含む Sequence
+GIVEN 次のどれか 1 つを持つ定義がある。`main` から children と行き先を辿って到達できない Node、1 未満の `max_iterations`、同じ Sequence に 2 回置いた Node、2 つの Sequence の子にした Node、子にした `main`、children を通じて自分自身を含む Sequence
 WHEN サーバがその定義を診断する
 THEN Error の Diagnostic が出て、その定義は起動できない
 AND 到達できない Node、2 つの Sequence の子にした Node、子にした `main`、自分自身を含む Sequence は、参照の解決の誤りである
-AND `loop_guard` の無いループは、必須の field が無い誤りである
 AND 1 未満の `max_iterations` は、値の形の誤りである
 AND 同じ Sequence に 2 回置いた Node は、名前の規則の誤りである
 
@@ -377,6 +453,13 @@ GIVEN `completion: { require: approval }`、`worktree: isolated`、Session の `
 WHEN サーバがその定義を診断する
 THEN その定義は Error の Diagnostic を持ち、起動できない
 AND サーバは、その定義を変更後の書き方に読み替えない
+
+## B-061: 変更前に開いた単独 Session を変更後も続けられる
+
+GIVEN 変更前のサーバで開いた、終わっていない単独 Session がある
+WHEN 利用者がサーバを変更後のものに更新し、その worktree の Node の表を開く
+THEN その Session は、読み込めない実行の行ではなく、Session の行として出る
+AND 利用者がその行から Terminal を開くと、変更前と同じ会話が続く
 
 ## B-049: builtin の定義と正本の例に Error が無い
 
@@ -406,11 +489,11 @@ AND 文書の定義の例は、変更後の構文で書かれている
 | --- | --- |
 | R-001 | B-001 |
 | R-002 | B-002, B-003, B-006, B-008 |
-| R-003 | B-003, B-004, B-005 |
+| R-003 | B-003, B-004, B-005, B-039, B-062, B-063 |
 | R-004 | B-006, B-007 |
 | R-005 | B-008, B-009, B-037 |
 | R-006 | B-006, B-008, B-039, B-059 |
-| R-007 | B-010 |
+| R-007 | B-010, B-064 |
 | R-008 | B-011 |
 | R-009 | B-012 |
 | R-010 | B-012, B-015 |
@@ -435,13 +518,16 @@ AND 文書の定義の例は、変更後の構文で書かれている
 | R-029 | B-036, B-037 |
 | R-030 | B-038 |
 | R-031 | B-039, B-059 |
-| R-032 | B-040, B-041 |
+| R-032 | B-040, B-041, B-065 |
 | R-033 | B-042, B-043 |
 | R-034 | B-035, B-044, B-046 |
-| R-035 | B-034, B-045, B-053, B-054 |
+| R-035 | B-034, B-045, B-053, B-054, B-064, B-066 |
 | R-036 | B-046 |
 | R-037 | B-047 |
 | R-038 | B-048 |
 | R-039 | B-049 |
 | R-040 | B-050 |
 | R-041 | B-051 |
+| R-042 | B-062, B-067, B-068 |
+| R-043 | B-061 |
+| R-044 | B-069, B-070, B-071, B-072 |

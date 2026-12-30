@@ -538,10 +538,13 @@ async fn test_実行状態取得_workflowと単独sessionの有効なidだけで
             description: "test".into(),
             nodes: vec![NodeDefinition {
                 name: "review".into(),
-                kind: NodeKind::Session(SessionSpec {
-                    provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
-                    ..Default::default()
-                }),
+                kind: NodeKind::Session {
+                    spec: SessionSpec {
+                        provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
+                        ..Default::default()
+                    },
+                    artifact: None,
+                },
                 ..Default::default()
             }],
             entry: "review".into(),
@@ -612,13 +615,16 @@ fn seed_knowledge(fixture: &Fixture) {
             name: "wf".into(),
             nodes: vec![NodeDefinition {
                 name: "main".into(),
-                kind: NodeKind::Session(SessionSpec {
-                    prompts: SessionPrompts {
-                        user: vec!["notes/style.md".into()],
+                kind: NodeKind::Session {
+                    spec: SessionSpec {
+                        prompts: SessionPrompts {
+                            user: vec!["notes/style.md".into()],
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                }),
+                    artifact: None,
+                },
                 ..Default::default()
             }],
             ..Default::default()

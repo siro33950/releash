@@ -151,7 +151,7 @@ return r.workflow{
 
 ```text
 command session fanout sequence input artifact approval isolated
-children inputs next loop_guard each exit worktree
+children inputs next loop_guard each exit request worktree
 ```
 
 - `request` と `item` は input のパラメータ名に使えません（`WFN002`）。`request` は Contract 名にも使えません。
@@ -243,7 +243,7 @@ severity は `error` と `info` の2つです。
 | --- | --- | --- |
 | `WFS001` | error | YAML の構文誤り、または定義ファイルを読み込めない |
 | `WFS002` | error | 未知の field（YAML の最上位と `r.workflow{}` に書いた `name` / `builtin`、Sequence / Fanout に書いた `artifact`、Lua の builder の未知の項目を含む） |
-| `WFS003` | error | 必須の field が無い（`main` の Node、Command の `run`、Session の `provider`、Sequence の子の `next`、列挙の分岐の `default`、ループの `loop_guard` など） |
+| `WFS003` | error | 必須の field が無い（`main` の Node、Command の `run`、Session の `provider`、Sequence の子の `next`、列挙の分岐の `default` など） |
 | `WFS004` | error | 値の形の誤り（Node の種類を決める field がちょうど一つでない、boolean でない `approval` / `isolated`、`claude` / `codex` でない `provider`、空の `nodes` / `children` / `run`、1未満の `max_iterations`、参照でない `each`、object でない `artifact` の Contract、Contract の宣言の誤り、環境変数名の誤り、`prompts` のパスの書き方の誤り、Node 数や Fanout の children 数の上限超過など） |
 | `WFS009` | error | Lua の構文誤り |
 | `WFS010` | error | Lua の評価エラー（実行時エラー、上限超過、`r.workflow{}` を返さない、`r` に無い API の呼び出し） |
@@ -253,8 +253,8 @@ severity は `error` と `info` の2つです。
 
 | コード | severity | 意味 |
 | --- | --- | --- |
-| `WFR001` | error | 解決できない参照（存在しない Node・Contract・field、その場所で使えない配線の供給元、宣言していない input への配線、同じ Sequence の子でも `exit` でもない行き先、その子の Artifact 以外を指す分岐の条件、分岐の条件の field や `cases` の値の型の不一致、`each` の指す値や要素の型の不一致、`main` から到達できない Node、複数の Sequence / Fanout の子にした Node、子にした `main`、children を通じて自分自身を含む Sequence / Fanout、どの層にもファイルが無い `prompts` のパス） |
-| `WFR002` | error | 子が宣言した input に配線が無い |
+| `WFR001` | error | 解決できない参照（存在しない Node・Contract・field、その場所で使えない配線の供給元、宣言していない input への配線、`nodes` に無い行き先、別の Sequence / Fanout の子を指す行き先、その子の Artifact 以外を指す分岐の条件、分岐の条件の field や `cases` の値の型の不一致、`each` の指す値や要素の型の不一致、`main` から children と行き先を辿って到達できない Node、複数の Sequence / Fanout の子にした Node、子にした `main`、children を通じて自分自身を含む Sequence / Fanout、どの層にもファイルが無い `prompts` のパス） |
+| `WFR002` | error | 子が宣言した input に配線が無い。どの Sequence / Fanout の子でもない行き先の Node が input を宣言した |
 | `WFI000` | info | builtin の workflow である |
 | `WFI001` | info | 対象の worktree のリポジトリを信用していないので、`.releash/` を読んでいない |
 | `WFI002` | info | builtin の `prompts` のファイルである |

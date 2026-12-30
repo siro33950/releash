@@ -78,7 +78,7 @@ async fn test_セッションの再開と再試行_親の隔離作業場所を�
         );
         main.isolated = true;
         let mut agent = definition_fixture::codex_session("work");
-        let wf::NodeKind::Session(spec) = &mut agent.kind else {
+        let wf::NodeKind::Session { spec, .. } = &mut agent.kind else {
             unreachable!()
         };
         spec.prompts.user = vec!["implement".into()];

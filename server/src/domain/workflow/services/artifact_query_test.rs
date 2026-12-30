@@ -1323,6 +1323,60 @@ fn test_隔離合成子の成果_合成子完了後の葉の成果更新は確�
 }
 
 #[test]
+fn test_空の隔離fanout_並列の子の成果は展開の事実が届いてから返す() {
+    use crate::domain::workflow::{FanoutChild, InputParam, NodeDefinition, ValueRef};
+    // Given
+    let mut log = Log::new(fixture::seeded(fixture::workflow(
+        "test",
+        vec![
+            fixture::fanout(
+                "main",
+                vec![FanoutChild {
+                    inputs: vec![("list".into(), ValueRef::new("list"))],
+                    ..FanoutChild::reference("part")
+                }],
+            ),
+            NodeDefinition {
+                isolated: true,
+                input: vec![InputParam {
+                    name: "list".into(),
+                    contract: None,
+                }],
+                ..fixture::fanout(
+                    "part",
+                    vec![FanoutChild {
+                        each: Some(ValueRef::new("list")),
+                        ..FanoutChild::reference("work")
+                    }],
+                )
+            },
+            fixture::codex_session("work"),
+        ],
+    )));
+    log.start_seeded(0);
+    log.start(
+        "part-id",
+        "part",
+        Some(ExecutionParentRef::fanout_child(
+            test_execution_id("main-id"),
+            None,
+            0,
+        )),
+        1,
+    );
+    // When
+    let preparing = log.output("part");
+    log.fact("part-id", NodeFact::ItemDefinitionsCreated(vec![]));
+    let prepared = log.output("part");
+    // Then
+    assert_eq!(preparing, None);
+    assert_eq!(
+        prepared.unwrap().value.get("work"),
+        Some(&WorkflowValue::Object(Default::default()))
+    );
+}
+
+#[test]
 fn test_空の隔離fanout_保存事実だけからworktree成果と完了を復元する() {
     // Given
     let mut log = Log::new(fixture::seeded({

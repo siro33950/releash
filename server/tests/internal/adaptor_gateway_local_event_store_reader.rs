@@ -571,8 +571,10 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
             schemas: Default::default(),
             nodes: vec![NodeDefinition {
                 name: "main".to_string(),
-                kind: NodeKind::Session(SessionSpec::default()),
-                artifact: None,
+                kind: NodeKind::Session {
+                    spec: SessionSpec::default(),
+                    artifact: None,
+                },
                 input: Vec::new(),
                 approval: false,
                 isolated: false,

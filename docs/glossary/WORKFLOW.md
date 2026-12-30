@@ -319,7 +319,7 @@ review:
 - `model`: 任意。指定した値を変換せず provider CLI の起動設定として渡す。`permission` の指定または省略によって意味は変わらない。
 - `permission`: 任意。Releash が所有する provider 非依存の4値だけを受理し、provider ごとの起動フラグ列へ写像する。
 - `prompts`: 任意。`system` / `user` に [ファイルのパス](#session-に渡すファイルの参照) のリストを書く。どちらも複数書け、省略できる。`system` も `user` も無い Session は誤りではなく、input の値と提出の手順だけが最初の指示として届く。
-  - `system` のファイルの本文は、書いた順につないで provider の system prompt に足す。会話を引き継いで provider を起動し直すときも足す。
+  - `system` のファイルの本文は、書いた順につないで、最初の指示とは別に provider へ渡す。Claude では system prompt の末尾に足し、Codex では developer の役割の独立したメッセージにする。会話を引き継いで provider を起動し直すときも渡す。
   - `user` のファイルの本文は、書いた順につないで最初の指示の本文にする。最初の指示は、その本文、input の値、提出の手順の順である。会話を引き継いだ2回目以降の呼び出しの指示には入らない。
   - 本文は、書いたとおりの文字列として渡り、値の埋め込みは行わない。本文は input をパラメータ名で指す。
 - `artifact`: Submit に添付できる Artifact の Contract。宣言時は検証済み Artifact を含む Submit だけが有効。
@@ -380,16 +380,19 @@ children:
       next: exit
 ```
 
-- 行き先を書く所（`next`、`pass`、`fail`、`cases` の値、`default`、`loop_guard` の `on_exhausted`）には、同じ Sequence の child の Node か `exit` を書ける。それ以外の名前は `WFR001` になる。`exit` は `request` と同じく engine が用意する名前で、Node 名には使えない。
+- 行き先を書く所（`next`、`pass`、`fail`、`cases` の値、`default`、`loop_guard` の `on_exhausted`）には、同じ Sequence の child の Node、どの Sequence と Fanout の child でもない Node、`exit` を書ける。`nodes` に無い名前と、別の Sequence か Fanout の child の Node は `WFR001` になる。`exit` は `request` と同じく engine が用意する名前で、Node 名には使えない。
+- どの Sequence と Fanout の child でもない Node を行き先にすると、進行はその Node を、その Sequence の中で動かす。その Node が完了すると Sequence は終わる。その Node は children のエントリを持たないので、`inputs`、`next`、`loop_guard` を持たない。その Node が `input` を宣言すると `WFR002` になる。同じ Node を、複数の Sequence から行き先にできる。
+- 行き先が、その Sequence 自身か、その Sequence を含む Sequence のときは、その Sequence の中で、行き先の Sequence がもう一度始まる。`loop_guard` の回数は Sequence の実行ごとに数えるので、中で始まった実行は 0 から数える。この繰り返しを止めるのは、`exit` へ進む分岐である。
 - `check` と `match` は、配線と同じ `<Node>.<field>...` の形で書き、そのエントリの Node の Artifact だけを指せる。ほかの Node の Artifact を指す参照は `WFR001` になる。
 - `check` に書けるのは、boolean の field を 1 つ指す参照だけである。参照でない値は `WFS004`、boolean でない field を指す参照は `WFR001` になる。
 - `match` の指す field は、string の enum でなければならない。`cases` のキーには enum の値だけを使う。enum でない field を指す参照と、enum の値に無いキーは `WFR001` になる。
 - `default` は、case が enum の値を網羅していても必須である。無いと `WFS003` になる。
 - `check` と `match` の指す field は、`required` でなくてよい。値が無いときの行き先は、`fail` と `default` が決める。
 - Artifact を宣言しない Session child の field では分岐できない。Command の予約結果 `ok` は宣言なしで使える。Sequence を child とするエントリでは、統合 map の `<sequence>.<child>.<field>...` で分岐できる（例: `review_scan.check_full_review_threads.has_open_threads`）。Fanout を child とするエントリでは、`<fanout>.<child>.<field>...` で分岐できる。
-- `loop_guard` は辺ではなく、エントリの field として `max_iterations` と `on_exhausted` を書く。エントリの開始の回数が `max_iterations` に達していると、進行はそのエントリの代わりに `on_exhausted` へ進む。`max_iterations` は1以上で、1未満は `WFS004` になる。
-- 辺が作る cycle には、その cycle 上の少なくとも一つのエントリに `loop_guard` が必要である。無い場合は `WFS003` になる。合成子の静的な包含 cycle も load 時に拒否する。
-- 全 Node は `main` から children を辿って到達可能でなければならない。Sequence 内でも、先頭のエントリから `next` と `on_exhausted` を辿って到達できない child は拒否される。どちらも `WFR001` になる。
+- `loop_guard` は辺ではなく、エントリの field として `max_iterations` と `on_exhausted` を書く。エントリの開始の回数が `max_iterations` に達していると、進行はそのエントリの代わりに `on_exhausted` へ進む。`max_iterations` は1以上で、1未満は `WFS004` になる。`loop_guard` は任意で、辺が cycle を作る Sequence でも書かなくてよい。
+- 動かす child が 0 件の Fanout（`each` を書いた child しか無く、どの配列も空の Fanout）は、Session も Command も待たずに完了する。Session も Command も始まらないまま、この完了が 1,000 回続いた後に、動かす child が 0 件の Fanout がもう 1 つ完了しようとすると、進行は失敗する。Session か Command が 1 つ始まると、回数は 0 に戻る。`approval: true` の Fanout は、承認を待って完了するので、この回数に数えない。これは定義の検査ではなく、定義は Error にならない。
+- children を通じて自分自身を含む Sequence か Fanout は、`WFR001` になる。
+- 全 Node は `main` から children と行き先を辿って到達可能でなければならない。到達できない Node は `WFR001` になる。Sequence の先頭のエントリから `next` と `on_exhausted` を辿って到達できない child は、誤りにしない。
 - 比較・計算・配列集約の式言語はない。Command または Session が routing 用 boolean / enum を Artifact にする。
 
 ### Contract / schemas
@@ -423,7 +426,7 @@ schemas:
 
 ```text
 command session fanout sequence input artifact approval isolated
-children inputs next loop_guard each exit worktree
+children inputs next loop_guard each exit request worktree
 ```
 
 kind block の中と、`next`、`loop_guard`、`prompts` の中にだけ書く field の名前（`run`、`env`、`check`、`default`、`system` など）は、Node 名に使える。
@@ -544,13 +547,12 @@ Node の同一性は builder が返した値で決まり、`name` はラベル�
 
 Lua の定義だけに出る Diagnostic は、Lua の書き方の誤りに限る。定義の内容について Lua だけが行う検査は無い。
 
-- builder の引数の誤り。code は、YAML の同じ種類の誤りと同じである。未知の項目は `WFS002`、必須の項目の省略は `WFS003`、値の形の誤りは `WFS004` になる。
-- builder に渡した参照の誤り（`WFR001`）。`each` に Input 以外の参照を渡した場合、`check` / `match` に Node の Artifact field 以外の参照を渡した場合、`main` から `children` を辿って届かない Node を行き先や供給元に渡した場合である。
+- builder を呼ぶ形の誤り。builder が値を作れない場合である。引数が table 1 つでない場合、`r.input` の名前が文字列でない場合、`r.workflow` の `main` が Node でない場合、`name` が文字列でない場合、`r.schema.object` に `properties` が無い場合、Node と Input 以外の値に添字を付けた場合が、これに当たる。code は、YAML の同じ種類の誤りと同じである（`WFS002`、`WFS003`、`WFS004`）。
 - `WFS009`（構文）
 - `WFS010`（評価。`r` に無い API の呼び出しを含む）
 - `WFS011`（`require`）
 
-Lua の書き方の誤りがあると、評価はその誤りで止まり、Diagnostic は 1 件になる。評価を終えた定義の内容の誤りは、同じ内容の YAML の定義と同じものを報告する。ある誤りがその先の検査を止める場合も、YAML の定義と同じである。Node を指す Diagnostic の位置は、その Node を作った builder を書いた Lua の行である。Node を指さない Diagnostic の位置は、`main` の Node を作った builder の行である。
+Lua の書き方の誤りがあると、評価はその誤りで止まり、Diagnostic は 1 件になる。builder は、引数の内容（未知の項目、必須の項目の省略、値の形、参照）を確かめず、そのまま定義にする。評価を終えた定義の内容の誤りは、同じ内容の YAML の定義と同じものを報告する。ある誤りがその先の検査を止める場合も、YAML の定義と同じである。Node を指す Diagnostic の位置は、その Node を作った builder を書いた Lua の行である。Node を指さない Diagnostic の位置は、`main` の Node を作った builder の行である。
 
 `require` は、[定義ファイル](#定義ファイル) の層の並びの順に、各層のディレクトリ配下を探す。`require("dev.checks")` は各層の `dev/checks.lua` を、`require("checks")` は各層の直下の `checks.lua` を指し、最も近い層のファイルを読む。合成後は単一の定義になる。評価環境は外部 I/O を持たず、命令数とメモリ量に上限がある。利用者の層の `.types/releash.lua` と `.luarc.json` は LuaLS の補完用生成物であり、load と実行の正本ではない。
 

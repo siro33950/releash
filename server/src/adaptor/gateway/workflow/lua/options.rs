@@ -1,4 +1,3 @@
-use super::*;
 #[derive(Clone, Copy)]
 enum Shape {
     String,
@@ -40,77 +39,10 @@ impl Shape {
             Self::Sources => "table<string, ReleashSource>",
         }
     }
-    fn expected(self) -> String {
-        match self {
-            Self::Provider => super::super::schema::PROVIDERS.join(" or "),
-            _ => self.annotation().into(),
-        }
-    }
-    fn accepts(self, value: &LuaData) -> bool {
-        let handle = |kind| expect_handle(value, kind).is_ok();
-        match self {
-            Self::String | Self::Lifetime | Self::Permission => matches!(value, LuaData::String(_)),
-            Self::Provider => {
-                matches!(value, LuaData::String(name) if super::super::schema::provider_kind(name).is_some())
-            }
-            Self::Boolean => matches!(value, LuaData::Boolean(_)),
-            Self::Next => {
-                handle(HANDLE_NODE) || handle("exit") || matches!(value, LuaData::Table(_))
-            }
-            Self::Guard => matches!(value, LuaData::Table(_)),
-            Self::Each => handle(HANDLE_SOURCE) || handle(HANDLE_INPUT) || handle(HANDLE_NODE),
-            Self::Node => handle(HANDLE_NODE),
-            Self::Schema => handle(HANDLE_SCHEMA),
-            Self::Prompts
-            | Self::Children
-            | Self::Inputs
-            | Self::Strings
-            | Self::Properties
-            | Self::Environment
-            | Self::Sources => matches!(value, LuaData::Table(_)),
-        }
-    }
 }
 pub(super) struct Options {
     name: &'static str,
     fields: &'static [(&'static str, bool, Shape)],
-}
-impl Options {
-    pub(super) fn check(
-        &self,
-        table: &LuaTableData,
-        location: &LuaSourceLocation,
-    ) -> Result<(), LuaHostError> {
-        for key in table.entries.keys() {
-            let LuaTableKey::String(name) = key else {
-                return Err(host_error(
-                    DiagnosticKind::Definition(DefinitionErrorKind::UnknownField).code(),
-                    "builder table keys must be strings",
-                    location.clone(),
-                ));
-            };
-            if !self.fields.iter().any(|(field, ..)| field == name) {
-                return Err(host_error(
-                    DiagnosticKind::Definition(DefinitionErrorKind::UnknownField).code(),
-                    format!("unknown field '{name}'"),
-                    location.clone(),
-                ));
-            }
-        }
-        for &(field, optional, shape) in self.fields {
-            match table.get_string(field) {
-                None | Some(LuaData::Nil) if !optional => {
-                    return Err(missing_field(field, location))
-                }
-                None | Some(LuaData::Nil) => (),
-                Some(value) if !shape.accepts(value) => {
-                    return Err(type_error(field, &shape.expected(), location))
-                }
-                _ => (),
-            }
-        }
-        Ok(())
-    }
 }
 pub(super) const COMMAND: Options = Options {
     name: "ReleashCommandOptions",

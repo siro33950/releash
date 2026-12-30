@@ -21,13 +21,16 @@ fn test_指示の診断_波括弧を許し同梱情報に種類とファイル�
                 name: "sample".into(),
                 nodes: vec![NodeDefinition {
                     name: "main".into(),
-                    kind: NodeKind::Session(SessionSpec {
-                        prompts: SessionPrompts {
-                            user: vec![path.as_str().into()],
+                    kind: NodeKind::Session {
+                        spec: SessionSpec {
+                            prompts: SessionPrompts {
+                                user: vec![path.as_str().into()],
+                                ..Default::default()
+                            },
                             ..Default::default()
                         },
-                        ..Default::default()
-                    }),
+                        artifact: None,
+                    },
                     ..Default::default()
                 }],
                 ..Default::default()

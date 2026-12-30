@@ -1,0 +1,5 @@
+description: check non object
+schemas: {data: {type: object, properties: {inner: {type: object, properties: {text: string, flag: {type: boolean}, choice: {type: string, enum: [go]}}}}}}
+nodes:
+  main: {sequence: {children: [{step: {next: {check: step.inner.text.value, pass: exit, fail: exit}}}]}}
+  step: {command: {run: echo}, artifact: data}

@@ -74,7 +74,6 @@ schemas:
 
 - workflow の名前は、拡張子を除いたファイル名です。定義の中には書きません。
 - 上の表にない field を書くと `WFS002` になります。`name` と `builtin` も同じです。
-- [既存の定義をファイル名とパスに移行する手順](./migrate-facet-paths.md)
 
 ## nodes
 
@@ -179,7 +178,7 @@ make_plan:
 | `provider` | string | 必須 | `claude` / `codex` |
 | `model` | string | 任意 | provider CLI にそのまま渡すモデル名 |
 | `permission` | string | 任意 | `manual` / `auto` / `bypass` / `read-only` |
-| `prompts.system` | list | 任意 | 本文を provider の system prompt に足すファイルのパス（複数可、この順で連結） |
+| `prompts.system` | list | 任意 | 本文を、最初の指示とは別に provider へ渡すファイルのパス（複数可、この順で連結）。Claude では system prompt の末尾に足し、Codex では developer の役割のメッセージにする |
 | `prompts.user` | list | 任意 | 本文を最初の指示の本文にするファイルのパス（複数可、この順で連結） |
 
 - `prompts` のパスは、層の直下から見た相対パスです。同じパスのファイルは、[層の並び](./common.md#層の並び) の順に探されます。書き方と探し方は [共通リファレンスの Session に渡すファイル](./common.md#session-に渡すファイル) を参照してください。
@@ -390,9 +389,12 @@ input:
 - `match` の field は string の `enum` でなければならず、`cases` のキーには `enum` の値を書きます（`WFR001`）。`default` は、すべての値を `cases` に書いた場合も必要です（`WFS003`）。
 - `check` と `match` の field は、Contract の `required` に無くてもかまいません。
 - `check` と `match` は、そのエントリの Node の Artifact だけを参照できます（`WFR001`）。
-- 前のエントリへ戻るループには、ループのどこかに `loop_guard` が必要です（`WFS003`）。`max_iterations` は1以上です（`WFS004`）。
-- 行き先（`next` / `pass` / `fail` / `cases` の値 / `default` / `on_exhausted`）には、同じ Sequence の子か `exit` を書きます（`WFR001`）。
-- すべての Node は `main` から到達できなければなりません（`WFR001`）。
+- 前のエントリへ戻るループを回数で止めるには、ループの中のエントリに `loop_guard` を書きます。`loop_guard` は任意です。`max_iterations` は1以上です（`WFS004`）。
+- 行き先（`next` / `pass` / `fail` / `cases` の値 / `default` / `on_exhausted`）には、同じ Sequence の子、どの Sequence と Fanout の子でもない Node、`exit` を書きます。`nodes` に無い名前と、別の Sequence か Fanout の子は `WFR001` です。
+- どの Sequence と Fanout の子でもない Node へ進むと、その Node は今の Sequence の中で動き、完了すると Sequence が終わります。この Node には `inputs` を書く場所が無いので、`input` を宣言すると `WFR002` です。
+- 行き先に、その Sequence 自身（`main` の中の `main` など）を書くと、今の Sequence の中で、同じ Sequence がもう一度始まります。`loop_guard` の回数は Sequence の実行ごとに数えるので、この繰り返しは `loop_guard` では止まりません。`exit` へ進む分岐で止めます。
+- `each` を書いた子しか無く、どの配列も空の Fanout は、Session も Command も動かさずに完了します。Session も Command も始まらないまま、この完了が 1,000 回続くと、次の 1 回で実行は失敗します。Session か Command が 1 つ始まると、回数は 0 に戻ります。`approval: true` の Fanout は、承認を待って完了するので、この回数に数えません。
+- すべての Node は、`main` から children と行き先を辿って到達できなければなりません（`WFR001`）。
 
 ## approval
 

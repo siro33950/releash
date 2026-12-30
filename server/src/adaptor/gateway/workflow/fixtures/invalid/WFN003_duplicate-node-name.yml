@@ -1,0 +1,4 @@
+description: duplicate node name
+nodes:
+  main: {command: {run: echo}}
+  main: {command: {run: echo}}

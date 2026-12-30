@@ -1,9 +1,0 @@
-description: input references a missing schema
-nodes:
-  main:
-    input:
-      - item: missing-contract
-    session:
-      provider: claude
-      facets:
-        instruction: consume

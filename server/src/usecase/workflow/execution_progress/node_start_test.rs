@@ -109,7 +109,7 @@ fn started(nodes: Vec<wf::NodeDefinition>) -> (ExecutionTree, Vec<NodeStart>) {
 
 fn implement(name: &str) -> wf::NodeDefinition {
     let mut agent = fixture::codex_session(name);
-    let wf::NodeKind::Session(spec) = &mut agent.kind else {
+    let wf::NodeKind::Session { spec, .. } = &mut agent.kind else {
         unreachable!()
     };
     spec.prompts.user = vec!["implement".into()];

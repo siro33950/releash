@@ -1,20 +1,4 @@
-description: probe
+description: loop guard reset on
 nodes:
-  main:
-    sequence:
-      children:
-      - check
-      - fix:
-          rules:
-          - loop_guard:
-              max_iterations: 2
-              on_exhausted: give-up
-              reset_on: check
-          - next: check
-      - give-up
-  check:
-    command: test -f Cargo.toml
-  fix:
-    command: printf fix
-  give-up:
-    command: printf give-up
+  main: {sequence: {children: [{step: {next: exit, loop_guard: {max_iterations: 2, on_exhausted: exit, reset_on: step}}}]}}
+  step: {command: {run: echo}}

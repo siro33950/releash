@@ -263,7 +263,7 @@ impl ExecutionTree {
             .cloned()
             .or_else(|| {
                 self.node_definition(&node.definition_id)
-                    .and_then(|definition| definition.artifact.clone())
+                    .and_then(|definition| definition.artifact().map(str::to_owned))
             });
         NodeExecution {
             worktree: node.inheritance.own_worktree().cloned(),

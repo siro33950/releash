@@ -105,10 +105,13 @@ fn session_leaf(name: &str) -> NodeDefinition {
 
 fn codex_session(name: &str) -> NodeDefinition {
     NodeDefinition {
-        kind: NodeKind::Session(crate::domain::workflow::SessionSpec {
-            provider: ProviderKind::Codex,
-            ..Default::default()
-        }),
+        kind: NodeKind::Session {
+            spec: crate::domain::workflow::SessionSpec {
+                provider: ProviderKind::Codex,
+                ..Default::default()
+            },
+            artifact: None,
+        },
         ..session_leaf(name)
     }
 }
@@ -116,10 +119,13 @@ fn codex_session(name: &str) -> NodeDefinition {
 fn command_leaf(name: &str) -> NodeDefinition {
     NodeDefinition {
         name: name.to_string(),
-        kind: NodeKind::Command(CommandSpec {
-            run: "true".to_string(),
-            env: Default::default(),
-        }),
+        kind: NodeKind::Command {
+            spec: CommandSpec {
+                run: "true".to_string(),
+                env: Default::default(),
+            },
+            artifact: None,
+        },
         ..NodeDefinition::default()
     }
 }
@@ -1271,8 +1277,7 @@ mod sequence_tests {
     }
 
     fn started_plan_sequence() -> (FactLog, NodeFactMeta) {
-        let mut output = session_leaf("make_plan");
-        output.artifact = Some("plan".to_string());
+        let output = crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture::with_artifact(session_leaf("make_plan"),"plan");
         let main = sequence_node(
             "main",
             vec![crate::domain::workflow::SequenceChild {
@@ -1347,8 +1352,7 @@ mod sequence_tests {
     #[test]
     fn test_sequence_stop先着の子のartifactを下流入力と統合mapに使う() {
         // Given
-        let mut output = session_leaf("make_plan");
-        output.artifact = Some("plan".to_string());
+        let output = crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture::with_artifact(session_leaf("make_plan"),"plan");
         let mut downstream = session_leaf("judge");
         downstream.session_mut().unwrap().prompts.user = vec!["judge".into()];
         downstream.session_mut().unwrap().prompts.system = vec!["policy".into()];
@@ -1515,6 +1519,74 @@ mod sequence_tests {
 
 mod fanout_tests {
     use super::*;
+
+    #[test]
+    fn test_空の並列実行_隔離なしの要素定義を再生して千回まで完了する() {
+        use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
+        use crate::domain::workflow::{FanoutChild, InputParam, Next, Target, ValueRef};
+        // Given
+        let mut main = fixture::seeded_sequence("fan");
+        let NodeKind::Sequence(seq) = &mut main.kind else {
+            unreachable!()
+        };
+        seq.children[1].next = Next::To(Target::Node("fan".into()));
+        let mut fan = fixture::fanout(
+            "fan",
+            vec![FanoutChild {
+                each: Some(ValueRef::new("list")),
+                ..FanoutChild::reference("work")
+            }],
+        );
+        fan.input.push(InputParam {
+            name: "list".into(),
+            contract: None,
+        });
+        let root = workflow_root(workflow_definition(
+            vec![main, codex_session("seed"), fan, codex_session("work")],
+            "main",
+        ));
+        let mut log = FactLog::new();
+        log.push(
+            meta("root", None, "main", NodeKindName::Sequence, 1),
+            started_root(root),
+        );
+        log.seed("root", 0);
+        for attempt in 1..=1001 {
+            let fan = meta(
+                &format!("fan-{attempt}"),
+                Some("root"),
+                "fan",
+                NodeKindName::Fanout,
+                attempt,
+            );
+            log.push_child(
+                fan.clone(),
+                ExecutionParentRef::sequence_child(test_execution_id("root")),
+            );
+            log.push(fan, NodeFact::ItemDefinitionsCreated(vec![]));
+        }
+        // When
+        let (_, folded, ()) = fold_records_from_start(TREE, &log.records, &observe_nothing)
+            .unwrap()
+            .unwrap();
+        // Then
+        let tree = &folded.aggregate;
+        assert_eq!(
+            tree.node_executions()
+                .iter()
+                .filter(
+                    |n| n.node_name == "fan" && n.status == RuntimeNodeExecutionStatus::Completed
+                )
+                .count(),
+            1000
+        );
+        assert_eq!(
+            tree.node_execution(&test_execution_id("fan-1001"))
+                .unwrap()
+                .status,
+            RuntimeNodeExecutionStatus::Running
+        );
+    }
 
     #[test]
     fn test_終端復元_fanoutのusageを空と入れ子とdynamicも通常foldと同じにする() {
@@ -1888,10 +1960,8 @@ mod fanout_tests {
     #[test]
     fn test_fanout_stop先着の最終子artifactをnullにせず集約する() {
         // Given
-        let mut x = session_leaf("x");
-        x.artifact = Some("result".to_string());
-        let mut y = session_leaf("y");
-        y.artifact = Some("result".to_string());
+        let x = crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture::with_artifact(session_leaf("x"),"result");
+        let y = crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture::with_artifact(session_leaf("y"),"result");
         let definition = workflow_definition(
             vec![
                 x,
@@ -3053,10 +3123,13 @@ fn test_終端復元_読める定義と定義なしで同じ状態と記録属�
         started_root(workflow_root(workflow_definition(
             vec![NodeDefinition {
                 name: "main".into(),
-                kind: NodeKind::Command(crate::domain::workflow::CommandSpec {
-                    run: "true".into(),
-                    env: Default::default(),
-                }),
+                kind: NodeKind::Command {
+                    spec: crate::domain::workflow::CommandSpec {
+                        run: "true".into(),
+                        env: Default::default(),
+                    },
+                    artifact: None,
+                },
                 ..Default::default()
             }],
             "main",
@@ -3498,8 +3571,7 @@ fn test_repository所属の観測_旧実行木の不足だけを補い子の所�
 }
 
 fn plan_sequence_log(explicit_terminal: bool) -> FactLog {
-    let mut output = session_leaf("make_plan");
-    output.artifact = Some("plan".to_string());
+    let output = crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture::with_artifact(session_leaf("make_plan"),"plan");
     let main = sequence_node(
         "main",
         vec![
@@ -3879,11 +3951,14 @@ fn test_異常終了_sessionを引き継いだnodeもアーカイブ後は復元
 
     // Given
     let work = NodeDefinition {
-        kind: NodeKind::Session(SessionSpec {
-            provider: ProviderKind::Codex,
-            lifetime: SessionLifetime::Singleton,
-            ..Default::default()
-        }),
+        kind: NodeKind::Session {
+            spec: SessionSpec {
+                provider: ProviderKind::Codex,
+                lifetime: SessionLifetime::Singleton,
+                ..Default::default()
+            },
+            artifact: None,
+        },
         ..session_leaf("work")
     };
     let mut log = FactLog::new();

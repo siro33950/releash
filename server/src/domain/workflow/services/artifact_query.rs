@@ -300,7 +300,7 @@ fn select_artifact(
             NodeFact::ArtifactProduced(a) => a.contract.clone(),
             _ => None,
         })
-        .or_else(|| definition.and_then(|d| d.artifact.clone()));
+        .or_else(|| definition.and_then(|d| d.artifact().map(str::to_owned)));
     let request_id = events.iter().rev().find_map(|r| match &r.fact {
         NodeFact::ArtifactProduced(a) => a.request_id.clone(),
         NodeFact::SubmitReceived(a) => a.request_id.clone(),
@@ -525,8 +525,11 @@ impl<'a> ArtifactQuery<'a> {
         let mut aggregate =
             fact_replay::restore_artifact_scope(self.root, start, &definition.id, &self.workflow)
                 .map_err(WorkflowError::CorruptStoredState)?;
+        let parallel_ancestor =
+            std::iter::successors(self.parent_start(start), |record| self.parent_start(record))
+                .any(|record| record.meta.kind == crate::domain::workflow::NodeKindName::Fanout);
         aggregate
-            .replay_artifact_scope(start, parameters)
+            .replay_artifact_scope(start, parameters, parallel_ancestor)
             .map_err(WorkflowError::CorruptStoredState)?;
         let mut settled_seq = start.seq;
         for (index, observation) in observations.iter().enumerate() {
@@ -535,12 +538,13 @@ impl<'a> ArtifactQuery<'a> {
                 .map(|node| (node.status, node.completed_at));
             match observation {
                 Observation::Fact(record) => {
-                    if matches!(record.fact, NodeFact::ItemDefinitionsCreated(_)) {
+                    if matches!(&record.fact, NodeFact::ItemDefinitionsCreated(items) if !items.is_empty())
+                    {
                         continue;
                     }
                     if matches!(record.fact, NodeFact::Started(_)) {
                         aggregate
-                            .derive_empty_isolated_fanouts(None)
+                            .derive_pending_empty_fanout(None)
                             .map_err(WorkflowError::CorruptStoredState)?;
                         aggregate
                             .replay_artifact_child_start(record)
@@ -578,7 +582,7 @@ impl<'a> ArtifactQuery<'a> {
             }
         }
         aggregate
-            .derive_empty_isolated_fanouts(None)
+            .derive_pending_empty_fanout(None)
             .map_err(WorkflowError::CorruptStoredState)?;
         Ok(aggregate
             .node_execution(&start.meta.node_execution_id)
@@ -613,6 +617,18 @@ impl<'a> ArtifactQuery<'a> {
         )
     }
 
+    fn parent_start(&self, record: &NodeFactRecord) -> Option<&'a NodeFactRecord> {
+        let NodeFact::Started(start) = &record.fact else {
+            return None;
+        };
+        let parent = start.parent.as_ref()?;
+        self.by_node
+            .get(parent.parent_id.as_str())?
+            .first()
+            .copied()
+            .filter(|row| row.seq < record.seq)
+    }
+
     fn parameters(
         &self,
         start: &NodeFactRecord,
@@ -638,12 +654,7 @@ impl<'a> ArtifactQuery<'a> {
         };
         let parent = fact.parent.as_ref().ok_or_else(missing)?;
         let key = parent.parent_id.as_str();
-        let parent_start = *self
-            .by_node
-            .get(key)
-            .and_then(|rows| rows.first())
-            .filter(|row| row.seq < start.seq)
-            .ok_or_else(missing)?;
+        let parent_start = self.parent_start(start).ok_or_else(missing)?;
         let node = definition_id(parent_start)
             .and_then(|id| self.workflow.node(id))
             .ok_or_else(missing)?;

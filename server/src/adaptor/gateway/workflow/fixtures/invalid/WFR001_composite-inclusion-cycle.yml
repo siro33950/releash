@@ -1,0 +1,4 @@
+description: composite inclusion cycle
+nodes:
+  main: {fanout: {children: [part]}}
+  part: {sequence: {children: [{part: {next: exit}}]}}

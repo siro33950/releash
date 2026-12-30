@@ -44,7 +44,8 @@ impl NameSite {
     /// 規則に合う名前のうち、次の語は [`NameViolation::Reserved`] で失敗する。
     /// - `Node`: kind の名前（`command`、`session`、`fanout`、`sequence`）、Node の共通 field の名前
     ///   （`input`、`artifact`、`approval`、`isolated`）、`children` と children の要素の field の名前
-    ///   （`inputs`、`next`、`loop_guard`、`each`）、engine が用意する名前（`exit`、`worktree`）。
+    ///   （`inputs`、`next`、`loop_guard`、`each`）、engine が用意する名前（`exit`、`request`、`worktree`）。
+    ///   `request` は起動時の依頼文を指す供給元の名前で、配線の `request` は常に依頼文を指す。
     ///   `worktree` は隔離した Node の Artifact の予約キーで、Sequence と Fanout の Artifact では
     ///   子の名前と同じ階層に入る。kind block の中と、`next`、`loop_guard`、`prompts` の中にだけ書く
     ///   field の名前（`run`、`env`、`check`、`default`、`system` など）は、予約語ではない。
@@ -77,6 +78,7 @@ impl NameSite {
                     | "loop_guard"
                     | "each"
                     | "exit"
+                    | "request"
                     | "worktree"
             ),
             Self::InputParameter => matches!(name, "request" | "item"),
@@ -328,10 +330,22 @@ impl NodeKindName {
     }
 }
 
+/// Node の種類と、種類ごとの設定。
+///
+/// Artifact の Contract（`artifact`）を宣言できるのは、Session と Command だけである。Sequence と Fanout の
+/// Artifact は子から決まるので、宣言を持たない。
 #[derive(Debug, Clone, PartialEq)]
 pub enum NodeKind {
-    Command(CommandSpec),
-    Session(SessionSpec),
+    Command {
+        spec: CommandSpec,
+        /// stdout を読む Artifact の Contract 名。kind block の外の `artifact` に書く。
+        artifact: Option<String>,
+    },
+    Session {
+        spec: SessionSpec,
+        /// Submit に添付する Artifact の Contract 名。kind block の外の `artifact` に書く。
+        artifact: Option<String>,
+    },
     Fanout(FanoutSpec),
     Sequence(SequenceSpec),
 }
@@ -339,15 +353,18 @@ pub enum NodeKind {
 #[cfg(any(test, feature = "test-support"))]
 impl Default for NodeKind {
     fn default() -> Self {
-        Self::Session(SessionSpec::default())
+        Self::Session {
+            spec: SessionSpec::default(),
+            artifact: None,
+        }
     }
 }
 
 impl NodeKind {
     pub fn name(&self) -> NodeKindName {
         match self {
-            Self::Command(_) => NodeKindName::Command,
-            Self::Session(_) => NodeKindName::Session,
+            Self::Command { .. } => NodeKindName::Command,
+            Self::Session { .. } => NodeKindName::Session,
             Self::Fanout(_) => NodeKindName::Fanout,
             Self::Sequence(_) => NodeKindName::Sequence,
         }
@@ -672,10 +689,11 @@ pub struct SequenceChild {
     pub loop_guard: Option<LoopGuard>,
 }
 
-/// 辺の行き先。同じ Sequence の子か、Sequence の終わりである。
+/// 辺の行き先。Node か、Sequence の終わりである。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// 同じ Sequence の子の名前。
+    /// 同じ Sequence の子か、どの Sequence と Fanout の子でもない Node の名前。
+    /// 子でない Node は、その Sequence の中で動き、完了すると Sequence を終える。
     Node(String),
     /// `exit`。Sequence を終え、その Sequence の Node を完了させる。
     Exit,
@@ -791,7 +809,6 @@ pub struct InputParam {
 pub struct NodeDefinition {
     pub name: String,
     pub kind: NodeKind,
-    pub artifact: Option<String>,
     pub input: Vec<InputParam>,
     /// 本来の完了条件を満たした後に、人の承認を待つか。
     pub approval: bool,
@@ -800,16 +817,28 @@ pub struct NodeDefinition {
 }
 
 impl NodeDefinition {
+    /// この Node が宣言した Artifact の Contract 名を返す。
+    ///
+    /// 宣言できるのは Session と Command だけである。Sequence と Fanout は None を返す。
+    pub fn artifact(&self) -> Option<&str> {
+        match &self.kind {
+            NodeKind::Command { artifact, .. } | NodeKind::Session { artifact, .. } => {
+                artifact.as_deref()
+            }
+            NodeKind::Sequence(_) | NodeKind::Fanout(_) => None,
+        }
+    }
+
     pub fn kind_name(&self) -> NodeKindName {
         self.kind.name()
     }
 
     pub fn is_command(&self) -> bool {
-        matches!(self.kind, NodeKind::Command(_))
+        matches!(self.kind, NodeKind::Command { .. })
     }
 
     pub fn is_session(&self) -> bool {
-        matches!(self.kind, NodeKind::Session(_))
+        matches!(self.kind, NodeKind::Session { .. })
     }
 
     pub fn is_fanout(&self) -> bool {
@@ -832,14 +861,14 @@ impl NodeDefinition {
 
     pub fn command_spec(&self) -> Option<&CommandSpec> {
         match &self.kind {
-            NodeKind::Command(spec) => Some(spec),
+            NodeKind::Command { spec, .. } => Some(spec),
             _ => None,
         }
     }
 
     pub fn session(&self) -> Option<&SessionSpec> {
         match &self.kind {
-            NodeKind::Session(spec) => Some(spec),
+            NodeKind::Session { spec, .. } => Some(spec),
             _ => None,
         }
     }
@@ -847,7 +876,7 @@ impl NodeDefinition {
     #[cfg(any(test, feature = "test-support"))]
     pub fn session_mut(&mut self) -> Option<&mut SessionSpec> {
         match &mut self.kind {
-            NodeKind::Session(spec) => Some(spec),
+            NodeKind::Session { spec, .. } => Some(spec),
             _ => None,
         }
     }

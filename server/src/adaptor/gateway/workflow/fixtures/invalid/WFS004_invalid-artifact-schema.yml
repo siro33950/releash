@@ -1,0 +1,4 @@
+description: invalid artifact schema
+schemas: {text: string}
+nodes:
+  main: {artifact: text, command: {run: echo}}

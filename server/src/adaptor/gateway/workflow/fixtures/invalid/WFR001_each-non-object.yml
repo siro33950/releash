@@ -1,0 +1,5 @@
+description: each non object
+schemas: {data: {type: object, properties: {inner: {type: object, properties: {text: string, flag: {type: boolean}, choice: {type: string, enum: [go]}}}}}}
+nodes:
+  main: {input: [{x: data}], fanout: {children: [{step: {each: x.inner.text.value}}]}}
+  step: {command: {run: echo}}

@@ -1,0 +1,3 @@
+description: removed field
+nodes:
+  main: {command: {run: echo}, completion: {}}

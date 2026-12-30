@@ -124,7 +124,7 @@ pub enum DefinitionErrorKind {
     /// 未知の field。その場所に書けない field を書いた。Sequence か Fanout に書いた `artifact` が入る。
     UnknownField,
     /// 必須の field が無い。`next` の無い Sequence の子、`default` の無い enum の分岐、
-    /// `loop_guard` の無いループ、`main` の無い定義が入る。
+    /// `main` の無い定義が入る。
     MissingField,
     /// 値の形が違う。field の値が、その field の受け付ける形や範囲に無い。
     /// 1 未満の `max_iterations`、`prompts` のパスの書き方の誤り、空の `nodes` や `children`、

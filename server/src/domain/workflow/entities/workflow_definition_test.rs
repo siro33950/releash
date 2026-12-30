@@ -159,13 +159,16 @@ fn test_起動判定_本文の波括弧を許し欠損は定義ファイル付�
                 name: "wf".into(),
                 nodes: vec![NodeDefinition {
                     name: "main".into(),
-                    kind: NodeKind::Session(SessionSpec {
-                        prompts: SessionPrompts {
-                            user: vec!["review".into()],
+                    kind: NodeKind::Session {
+                        spec: SessionSpec {
+                            prompts: SessionPrompts {
+                                user: vec!["review".into()],
+                                ..Default::default()
+                            },
                             ..Default::default()
                         },
-                        ..Default::default()
-                    }),
+                        artifact: None,
+                    },
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -208,13 +211,16 @@ mod prompts {
             name: "wf".into(),
             nodes: vec![NodeDefinition {
                 name: "main".into(),
-                kind: NodeKind::Session(SessionSpec {
-                    prompts: SessionPrompts {
-                        user: vec!["../file".into()],
+                kind: NodeKind::Session {
+                    spec: SessionSpec {
+                        prompts: SessionPrompts {
+                            user: vec!["../file".into()],
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                }),
+                    artifact: None,
+                },
                 ..Default::default()
             }],
             ..Default::default()

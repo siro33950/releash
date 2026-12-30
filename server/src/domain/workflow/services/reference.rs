@@ -158,13 +158,12 @@ fn node_reference_schema(
     node: &NodeDefinition,
 ) -> Result<SchemaDef, NodeFieldPathError> {
     let artifact_schema = node
-        .artifact
-        .as_deref()
+        .artifact()
         .and_then(|contract| workflow.schemas.get(contract));
     let mut schema = match &node.kind {
-        NodeKind::Command(_) => contract_schema::command_reference_schema(artifact_schema)
+        NodeKind::Command { .. } => contract_schema::command_reference_schema(artifact_schema)
             .map_err(|_| NodeFieldPathError::ArtifactNotObject),
-        NodeKind::Session(_) => artifact_schema
+        NodeKind::Session { .. } => artifact_schema
             .cloned()
             .ok_or(NodeFieldPathError::NoReferenceableArtifact),
         _ => Err(NodeFieldPathError::NoReferenceableArtifact),
@@ -330,7 +329,7 @@ pub fn resolve_value_at_path<'a>(
 pub(crate) fn node_has_artifact(node: &NodeDefinition) -> bool {
     match node.kind_name() {
         NodeKindName::Command | NodeKindName::Fanout | NodeKindName::Sequence => true,
-        NodeKindName::Session => node.artifact.is_some() || node.isolated,
+        NodeKindName::Session => node.artifact().is_some() || node.isolated,
     }
 }
 

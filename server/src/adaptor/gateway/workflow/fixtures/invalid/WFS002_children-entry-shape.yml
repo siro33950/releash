@@ -1,0 +1,5 @@
+description: children entry shape
+nodes:
+  main: {fanout: {children: [{step: {}, other: {}}]}}
+  step: {command: {run: echo}}
+  other: {command: {run: echo}}

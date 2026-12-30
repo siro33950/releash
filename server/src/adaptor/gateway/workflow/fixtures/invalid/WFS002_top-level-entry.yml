@@ -1,0 +1,4 @@
+description: top level entry
+entry: main
+nodes:
+  main: {command: {run: echo}}

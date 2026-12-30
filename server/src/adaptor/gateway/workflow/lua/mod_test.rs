@@ -73,6 +73,7 @@ fn test_lua参照パス_深いチェーンを線形に保持してarena上限で
             source: "review.lua".to_string(),
             line: 4,
         };
+        let roots = host.source_paths.parents.len() + 1;
         let depth = MAX_HOST_ARENA_ENTRIES - host.arena_entries();
         for _ in 0..depth {
             let LuaData::Handle(next) = host.index(&current, "field", location.clone()).unwrap()
@@ -82,13 +83,13 @@ fn test_lua参照パス_深いチェーンを線形に保持してarena上限で
             current = next;
         }
         let path = host.sources[current.index].path();
-        assert_eq!(host.source_paths.parents.len(), depth + 3);
+        assert_eq!(host.source_paths.parents.len(), depth + roots);
         assert_eq!(host.source_paths.fields(path), vec!["field"; depth]);
         let error = host.index(&current, "field", location.clone()).unwrap_err();
         assert_eq!(error.category, "WFS010");
         assert_eq!(error.location, Some(location));
         assert_eq!(host.arena_entries(), MAX_HOST_ARENA_ENTRIES);
-        assert_eq!(host.source_paths.parents.len(), depth + 3);
+        assert_eq!(host.source_paths.parents.len(), depth + roots);
     }
 }
 
@@ -1183,4 +1184,45 @@ fn test_lua容量制限_未使用の子でも保存した辺の容量を合算�
     // Then
     assert_eq!(error.code, "WFS010");
     assert!(error.message.contains("builder values"), "{error}");
+}
+
+#[test]
+fn test_lua容量制限_再利用する子の未知の項目も展開ごとに数える() {
+    // Given
+    let source = r#"local r=require('releash')
+local payload={}
+for i=1,200 do payload[i]={value='unexpected'} end
+local child=r.child{node=r.command{run='true'},children=payload}
+local children={}
+for i=1,501 do children[i]=child end
+return r.workflow{description='test',main=r.fanout{children=children}}"#;
+    // When
+    let error = load(source).unwrap_err();
+    // Then
+    assert_eq!(error.code, "WFS010");
+    assert_eq!(error.message, "child expansion limit exceeded");
+}
+
+#[test]
+fn test_lua変換_未知のchildrenの子ハンドルを展開しない() {
+    // Given
+    let source = r#"local r=require('releash')
+local step=r.command{name='step',run='echo'}
+local child=r.child{node=step}
+local outer=r.child{node=step,children={child,child}}
+return r.workflow{description='example',main=r.fanout{children={outer}}}"#;
+    // When
+    let doc = render(
+        "example.lua",
+        source,
+        &WorkflowLuaHost::new().origins,
+        LuaLimits::default(),
+    )
+    .unwrap();
+    let value: Value = serde_saphyr::from_str(&doc.yaml).unwrap();
+    // Then
+    assert_eq!(
+        value["nodes"]["main"]["fanout"]["children"][0]["step"]["children"],
+        json!([null, null])
+    );
 }

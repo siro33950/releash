@@ -507,7 +507,10 @@ nodes:
             ),
         ] {
             // When / Then
-            assert_eq!(schema_def_from_json(&value).unwrap_err(), expected);
+            assert_eq!(
+                schema_def_from_json(&value).unwrap_err().to_string(),
+                expected
+            );
         }
     }
 
@@ -1209,14 +1212,12 @@ fn test_定義診断_各ブロックの項目名と必須の区別が復号時�
 
     fn check<T: DeserializeOwned>(kind: &str, example: Value) {
         // Given
-        let declared = super::block_fields(kind).unwrap();
-        let mut expected: Vec<_> = declared
-            .required
-            .iter()
-            .chain(declared.optional)
-            .copied()
-            .collect();
-        expected.sort_unstable();
+        let expected = example
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
         let mut names = &[][..];
 
         // When
@@ -1234,7 +1235,12 @@ fn test_定義診断_各ブロックの項目名と必須の区別が復号時�
             // Given
             let mut partial = example.clone();
             partial.as_object_mut().unwrap().remove(*name).unwrap();
-            let required = declared.required.contains(name);
+            let required = match kind {
+                "session" => *name == "provider",
+                "prompts" => false,
+                "command" => *name == "run",
+                _ => true,
+            };
 
             // When
             let result = T::deserialize(&partial);

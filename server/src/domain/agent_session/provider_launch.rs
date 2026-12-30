@@ -5,7 +5,8 @@ use crate::domain::workflow::SessionPermission;
 /// model、権限、provider の system prompt に足す文言である。単独の AgentSession は、どれも持たない。
 /// system prompt に足す文言は、Session の定義が `prompts` の `system` に書いたファイルの本文から決まる
 /// （`PromptContents::system_prompt`）。新しい会話で始める起動も、会話を再開する起動も、同じ文言を渡す。
-/// provider は、この文言を system prompt として受け取る。最初の指示の本文には入れない。
+/// Claude は、この文言を system prompt の末尾に足す。Codex は、system prompt に文言を足す手段を持たないので、
+/// developer の役割の独立したメッセージにする。どちらも、最初の指示の本文には入れない。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProviderLaunchOptions {
     pub(crate) model: Option<String>,

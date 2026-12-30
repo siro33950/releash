@@ -94,35 +94,46 @@ pub fn diagnose_workflow_source(
         }
     };
 
-    let raw_value = serde_saphyr::from_str::<serde_json::Value>(source).ok();
-    let mut diagnostics = raw_value
-        .as_ref()
-        .map(|value| parse_shape_diagnostics(value, &span_map, workflow_name_hint))
-        .unwrap_or_default();
-
-    if diagnostics
-        .iter()
-        .any(|item| item.severity() == Severity::Error)
-    {
-        normalize_invalid_source_workflow_name(&mut diagnostics, workflow_name_hint);
-        return WorkflowSourceDiagnostics {
-            node_spans: Default::default(),
-            workflow: None,
-            diagnostics,
-        };
-    }
-
+    let mut diagnostics = Vec::new();
     let workflow = match serde_saphyr::from_str::<WorkflowDefinitionYaml>(source) {
         Ok(mut workflow) => {
             workflow.name = workflow_name_hint.unwrap_or("workflow").into();
             workflow.into_content()
         }
         Err(error) => {
-            diagnostics.push(deserialize_error_diagnostic(
-                &error,
-                &span_map,
-                workflow_name_hint,
-            ));
+            if let serde_saphyr::Error::SerdeUnknownField {
+                field, expected, ..
+            } = error.without_snippet()
+            {
+                if span_map.key_span(field).is_some() {
+                    for (path, span) in span_map.positions() {
+                        if !path.contains(['.', '['])
+                            && !expected.contains(&path)
+                            && span_map.key_span(path).as_ref() == Some(span)
+                        {
+                            diagnostics.push(
+                                DiagnosticItem::new(
+                                    ErrorKind::UnknownField.into(),
+                                    format!("unknown field '{path}'"),
+                                )
+                                .workflow(workflow_name_hint.unwrap_or("<unknown>"))
+                                .field(path)
+                                .span(Some(span.clone())),
+                            );
+                        }
+                    }
+                    diagnostics.sort_by_key(|item| {
+                        item.span.as_ref().map(|s| (s.start_line, s.start_col))
+                    });
+                }
+            }
+            if diagnostics.is_empty() {
+                diagnostics.push(deserialize_error_diagnostic(
+                    &error,
+                    &span_map,
+                    workflow_name_hint,
+                ));
+            }
             return WorkflowSourceDiagnostics {
                 node_spans: Default::default(),
                 workflow: None,
@@ -290,220 +301,6 @@ fn lua_location_span(
     lua_span(&display_source, location.line)
 }
 
-fn normalize_invalid_source_workflow_name(
-    diagnostics: &mut [DiagnosticItem],
-    workflow_name_hint: Option<&str>,
-) {
-    let Some(name) = workflow_name_hint else {
-        return;
-    };
-    for item in diagnostics {
-        item.workflow_name = Some(name.to_string());
-    }
-}
-
-fn parse_shape_diagnostics(
-    value: &serde_json::Value,
-    span_map: &YamlSpanMap,
-    workflow_name_hint: Option<&str>,
-) -> Vec<DiagnosticItem> {
-    let mut items = Vec::new();
-    if let Some(fields) = value.as_object() {
-        for key in fields
-            .keys()
-            .filter(|k| !matches!(k.as_str(), "description" | "schemas" | "nodes"))
-        {
-            items.push(
-                DiagnosticItem::new(
-                    DiagnosticKind::Definition(ErrorKind::UnknownField),
-                    format!("unknown field '{key}'"),
-                )
-                .workflow(workflow_name_hint.unwrap_or("<unknown>"))
-                .field(key)
-                .span(span_map.key_span(key)),
-            );
-        }
-    }
-    let Some(nodes) = value.get("nodes").and_then(serde_json::Value::as_object) else {
-        return items;
-    };
-    for (name, node) in nodes {
-        let path = child_path("nodes", name);
-        let mut report = |kind, field: &str, message: String| {
-            items.push(
-                DiagnosticItem::new(kind, message)
-                    .workflow(workflow_name_hint.unwrap_or("<unknown>"))
-                    .node(name)
-                    .field(field)
-                    .span(span_map.field_span(&child_path(&path, field))),
-            )
-        };
-        let Some(fields) = node.as_object() else {
-            continue;
-        };
-        for (key, value) in fields {
-            match key.as_str() {
-                "approval" | "isolated" if !value.is_boolean() => report(
-                    ErrorKind::InvalidValue.into(),
-                    key,
-                    format!("field '{key}' must be boolean"),
-                ),
-                "command" | "session" | "sequence" | "fanout" | "input" | "approval"
-                | "isolated" | "artifact" => (),
-                _ => report(
-                    DiagnosticKind::Definition(ErrorKind::UnknownField),
-                    key,
-                    format!("unknown field '{key}'"),
-                ),
-            }
-        }
-        for kind in ["session", "command"] {
-            let Some(block) = node.get(kind).and_then(serde_json::Value::as_object) else {
-                continue;
-            };
-            if let Some((error, message)) =
-                super::schema::block_field_error(kind, block.keys().map(String::as_str))
-            {
-                report(error.into(), kind, message);
-                continue;
-            }
-            if kind == "session"
-                && block["provider"]
-                    .as_str()
-                    .and_then(super::schema::provider_kind)
-                    .is_none()
-            {
-                report(
-                    ErrorKind::InvalidValue.into(),
-                    "session.provider",
-                    format!(
-                        "field 'provider' must be {}",
-                        super::schema::PROVIDERS.join(" or ")
-                    ),
-                );
-            }
-            if let Some(prompts) = block.get("prompts").and_then(serde_json::Value::as_object) {
-                if let Some((error, message)) =
-                    super::schema::block_field_error("prompts", prompts.keys().map(String::as_str))
-                {
-                    report(error.into(), "session.prompts", message);
-                }
-            }
-        }
-        for kind in ["sequence", "fanout"] {
-            let Some(composite) = node.get(kind).and_then(serde_json::Value::as_object) else {
-                continue;
-            };
-            if node.get("artifact").is_some_and(serde_json::Value::is_null) {
-                report(
-                    ErrorKind::UnknownField.into(),
-                    "artifact",
-                    "unknown field 'artifact'".into(),
-                );
-            }
-            for key in composite.keys().filter(|key| *key != "children") {
-                report(
-                    DiagnosticKind::Definition(ErrorKind::UnknownField),
-                    kind,
-                    format!("unknown field '{key}'"),
-                )
-            }
-            let Some(children) = composite
-                .get("children")
-                .and_then(serde_json::Value::as_array)
-            else {
-                continue;
-            };
-            for (index, child) in children.iter().enumerate() {
-                let field = format!("{kind}.children[{index}]");
-                let mut body = None;
-                if let Some(map) = child.as_object() {
-                    if map.len() != 1
-                        || map.iter().any(|(key, value)| {
-                            matches!(key.as_str(), "command" | "session" | "fanout" | "sequence")
-                                && !value.is_object()
-                        })
-                    {
-                        report(
-                            DiagnosticKind::Definition(ErrorKind::UnknownField),
-                            &field,
-                            "unknown field in child".into(),
-                        );
-                        continue;
-                    }
-                    body = map.values().next().and_then(serde_json::Value::as_object);
-                }
-                if let Err((kind, message)) = super::schema::check_child_fields(
-                    kind,
-                    body.into_iter().flat_map(|v| {
-                        v.iter()
-                            .filter(|(key, value)| {
-                                kind != "sequence" || *key != "next" || !value.is_null()
-                            })
-                            .map(|(key, _)| key.as_str())
-                    }),
-                ) {
-                    report(kind, &field, message);
-                    continue;
-                }
-                if let Some(guard) = body
-                    .and_then(|v| v.get("loop_guard"))
-                    .and_then(serde_json::Value::as_object)
-                {
-                    if let Some((error, message)) = super::schema::block_field_error(
-                        "loop_guard",
-                        guard.keys().map(String::as_str),
-                    ) {
-                        report(error.into(), &field, message);
-                    } else if super::schema::max_iterations(&guard["max_iterations"]).is_none() {
-                        report(
-                            ErrorKind::InvalidValue.into(),
-                            &field,
-                            "invalid value for 'max_iterations'".into(),
-                        );
-                    } else if !guard["on_exhausted"].is_string() {
-                        report(
-                            ErrorKind::InvalidValue.into(),
-                            &field,
-                            "invalid value for 'on_exhausted'".into(),
-                        );
-                    }
-                }
-                if body
-                    .and_then(|b| b.get("each"))
-                    .is_some_and(|v| !v.is_string())
-                {
-                    report(
-                        ErrorKind::InvalidValue.into(),
-                        &field,
-                        "field 'each' must be ReleashInput".into(),
-                    );
-                }
-                if kind == "sequence" {
-                    if let Some(next) = body
-                        .and_then(|v| v.get("next"))
-                        .and_then(serde_json::Value::as_object)
-                    {
-                        if let Some((error, message)) = super::schema::block_field_error(
-                            "next",
-                            next.keys().map(String::as_str),
-                        ) {
-                            report(error.into(), &field, message);
-                        } else if next.get("check").is_some_and(|v| !v.is_string()) {
-                            report(
-                                ErrorKind::InvalidValue.into(),
-                                &field,
-                                "invalid value for 'check'".into(),
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-    items
-}
-
 fn deserialize_error_diagnostic(
     error: &serde_saphyr::Error,
     span_map: &YamlSpanMap,
@@ -512,13 +309,18 @@ fn deserialize_error_diagnostic(
     let mut options = serde_saphyr::RenderOptions::new(&UnlocatedMessage);
     options.snippets = serde_saphyr::SnippetMode::Off;
     let message = error.render_with_options(options);
-    let kind = if message.contains("duplicate") {
+    let super::schema::DecodeIssue {
+        node,
+        mut field,
+        message,
+    } = super::schema::DecodeIssue::parse(&message);
+    let kind = if message.starts_with("duplicate") {
         ErrorKind::DuplicateName.into()
-    } else if message.contains("unknown field") {
+    } else if message.starts_with("unknown field") {
         DiagnosticKind::Definition(ErrorKind::UnknownField)
-    } else if message.contains("missing field") {
+    } else if message.starts_with("missing field") {
         ErrorKind::MissingField.into()
-    } else if message.contains("input parameter reference") {
+    } else if message.starts_with("input parameter reference") {
         ErrorKind::InvalidIdentifier.into()
     } else {
         ErrorKind::InvalidValue.into()
@@ -527,9 +329,38 @@ fn deserialize_error_diagnostic(
         .location()
         .map(DiagnosticSpan::from_location)
         .or_else(|| span_map.nearest_span(""));
-    DiagnosticItem::new(kind, message)
-        .span(span)
-        .workflow(workflow_name_hint.unwrap_or("<unknown>"))
+    let mut text = message.to_owned();
+    for (prefix, label) in [
+        ("unknown field ", "unknown field"),
+        ("missing field ", "missing required field"),
+    ] {
+        if let Some(rest) = message.strip_prefix(prefix) {
+            let key = rest
+                .split("`, ")
+                .next()
+                .unwrap_or(rest)
+                .trim_matches(char::from(96));
+            text = format!("{label} '{key}'");
+            field.get_or_insert_with(|| key.into());
+        }
+    }
+    let mut item =
+        DiagnosticItem::new(kind, text).workflow(workflow_name_hint.unwrap_or("<unknown>"));
+    if let Some(name) = node {
+        let path = child_path("nodes", &name);
+        let path = field
+            .as_ref()
+            .map_or(path.clone(), |f| format!("{path}.{f}"));
+        item.node_name = Some(name);
+        item.span = span_map.field_span(&path);
+    } else {
+        item.span = field
+            .as_deref()
+            .and_then(|path| span_map.field_span(path))
+            .or(span);
+    }
+    item.field = field;
+    item
 }
 
 struct UnlocatedMessage;

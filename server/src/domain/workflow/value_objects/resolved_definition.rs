@@ -84,11 +84,14 @@ impl WorkflowDefinitionContent {
     /// Node の定義ごとに `new_id` で ID を振り、名前の参照をすべて ID に解決する。
     /// 表示名は、定義に付いている名前である。
     /// - children の要素の Node と、辺の行き先（`next`、`pass`、`fail`、`cases` の値、`default`、
-    ///   `loop_guard` の `on_exhausted`）の Node は、定義の ID にする。`exit` は `ResolvedTarget::Exit` にする。
+    ///   `loop_guard` の `on_exhausted`）の Node は、定義の ID にする。行き先の Node は、同じ Sequence の
+    ///   子でも、どの Sequence と Fanout の子でもない Node でも、同じく定義の ID にする。
+    ///   `exit` は `ResolvedTarget::Exit` にする。
     /// - `check` と `match` の参照は、その子の Node の Artifact からの field path にする。
     /// - `inputs` の供給元は、先頭の名前で分ける。`request` は request、`item` は Fanout の item、
     ///   親の Node が宣言した input の名前は親のパラメータ、それ以外は同じ Sequence の Node の Artifact である。
     /// - `each` の参照は、Fanout 自身の input のパラメータ参照にする。
+    /// - Session と Command の `artifact` は、解決済みの種類（`ResolvedNodeKind`）の同じ variant に写す。
     ///
     /// 検査を通っていない定義を渡して、解決できない参照が残っていたら失敗する。
     /// 作る定義は、開始時に `prompts` のファイルの本文を固定した実行の定義である（`prompts_fixed` が true）。
@@ -149,8 +152,14 @@ impl WorkflowDefinitionContent {
                     .collect::<Result<Vec<_>, WorkflowError>>()
             };
             let kind = match &node.kind {
-                NodeKind::Command(spec) => ResolvedNodeKind::Command(spec.clone()),
-                NodeKind::Session(spec) => ResolvedNodeKind::Session(spec.clone()),
+                NodeKind::Command { spec, artifact } => ResolvedNodeKind::Command {
+                    spec: spec.clone(),
+                    artifact: artifact.clone(),
+                },
+                NodeKind::Session { spec, artifact } => ResolvedNodeKind::Session {
+                    spec: spec.clone(),
+                    artifact: artifact.clone(),
+                },
                 NodeKind::Fanout(spec) => ResolvedNodeKind::Fanout(ResolvedFanoutSpec {
                     children: spec
                         .children
@@ -178,14 +187,7 @@ impl WorkflowDefinitionContent {
                             let target = |t: &Target| {
                                 Ok::<_, WorkflowError>(match t {
                                     Target::Exit => ResolvedTarget::Exit,
-                                    Target::Node(name) if spec.child(name).is_some() => {
-                                        ResolvedTarget::Node(id(name)?)
-                                    }
-                                    Target::Node(name) => {
-                                        return Err(WorkflowError::validation(format!(
-                                            "unknown sequence child '{name}'"
-                                        )))
-                                    }
+                                    Target::Node(name) => ResolvedTarget::Node(id(name)?),
                                 })
                             };
                             let next = match &child.next {
@@ -229,7 +231,6 @@ impl WorkflowDefinitionContent {
                 name: node.name.clone(),
                 kind,
                 source: None,
-                artifact: node.artifact.clone(),
                 input: node.input.clone(),
                 approval: node.approval,
                 isolated: node.isolated,
@@ -340,14 +341,16 @@ impl ResolvedWorkflowDefinition {
             id: id.clone(),
             name: name.clone(),
             source: None,
-            kind: ResolvedNodeKind::Session(SessionSpec {
-                provider,
-                model: None,
-                permission: None,
-                lifetime: crate::domain::workflow::SessionLifetime::Transient,
-                prompts: Default::default(),
-            }),
-            artifact: None,
+            kind: ResolvedNodeKind::Session {
+                spec: SessionSpec {
+                    provider,
+                    model: None,
+                    permission: None,
+                    lifetime: crate::domain::workflow::SessionLifetime::Transient,
+                    prompts: Default::default(),
+                },
+                artifact: None,
+            },
             input: Vec::new(),
             approval: false,
             isolated: false,
@@ -449,7 +452,7 @@ impl ResolvedWorkflowDefinition {
             .node(definition)
             .ok_or_else(|| WorkflowError::validation(format!("unknown definition {definition}")))?;
         let name = &node.name;
-        match &node.artifact {
+        match node.artifact() {
             Some(expected) if expected == contract => Ok(()),
             Some(expected) => Err(WorkflowError::validation(format!(
                 "contract mismatch: node '{name}' expects '{expected}', got '{contract}'"
@@ -496,9 +499,11 @@ impl ResolvedWorkflowDefinition {
     /// 定義を作る対象は、`each` を書いた子が指す定義と、その下にある定義の全部である。
     /// Sequence の children と辺の行き先、入れ子の Fanout とその children を含む。
     /// `each` を書かない子の定義は作らず、読み込みで作った定義をそのまま使う。
+    /// 定義は、`each` を書いた子ごと、item ごとに作る。`each` を書いた 2 つの子が、下に同じ定義
+    /// （どの Sequence と Fanout の子でもない行き先の Node）を持つときは、子ごとに別の定義を作る。
     /// item ごとの定義は、新しい ID と、表示名 `<元の定義の表示名>#<item の位置>` と、
     /// 元にした定義を指す `source` を持つ。
-    /// item ごとの定義の中の参照は、同じ item のために作った定義の ID を指す。
+    /// item ごとの定義の中の参照は、同じ子の同じ item のために作った定義の ID を指す。
     /// 返すのは、加えた後の定義と、作った定義の記録である。この値は変わらない。
     pub fn with_item_definitions(
         &self,
@@ -520,7 +525,7 @@ impl ResolvedWorkflowDefinition {
             return Err(WorkflowError::validation("inconsistent fanout item counts"));
         }
         let mut records = Vec::new();
-        for (child, count) in spec.children.iter().zip(item_counts) {
+        for (child_index, (child, count)) in spec.children.iter().zip(item_counts).enumerate() {
             let Some(item_count) = *count else { continue };
             let mut sources = Vec::new();
             let mut seen = BTreeSet::new();
@@ -547,6 +552,7 @@ impl ResolvedWorkflowDefinition {
                     records.push(ItemDefinitionRecord {
                         id: new_id(),
                         source: source.clone(),
+                        child_index,
                         item_index,
                     });
                 }
@@ -558,7 +564,8 @@ impl ResolvedWorkflowDefinition {
     /// 記録から item ごとの定義を作り直して加えた定義を返す。事実の再生で使う。
     ///
     /// 作り直した定義は、`with_item_definitions` が作ったものと同じである。
-    /// 記録が指す元の定義が無いときは失敗する。この値は変わらない。
+    /// 記録が指す元の定義が無いときは失敗する。作った定義の ID が重なるとき、子の位置と item の位置と
+    /// 元の定義の組が重なるときは、`duplicate item definition` で失敗する。この値は変わらない。
     pub fn with_restored_item_definitions(
         &self,
         records: &[ItemDefinitionRecord],
@@ -572,7 +579,10 @@ impl ResolvedWorkflowDefinition {
             if self.node(&record.id).is_some()
                 || !ids.insert(&record.id)
                 || by_source
-                    .insert((record.item_index, record.source.clone()), &record.id)
+                    .insert(
+                        (record.child_index, record.item_index, &record.source),
+                        &record.id,
+                    )
                     .is_some()
             {
                 return Err(WorkflowError::validation("duplicate item definition"));
@@ -590,7 +600,7 @@ impl ResolvedWorkflowDefinition {
             node.source = Some(record.source.clone());
             node.id = record.id.clone();
             node.visit_ids(|id, owned| {
-                if let Some(new) = by_source.get(&(record.item_index, id.clone())) {
+                if let Some(new) = by_source.get(&(record.child_index, record.item_index, &*id)) {
                     *id = (*new).clone();
                 } else if owned {
                     return Err(WorkflowError::validation(format!(
@@ -618,6 +628,8 @@ pub struct ItemDefinitionRecord {
     pub id: NodeDefinitionId,
     /// 元にした定義の ID。入れ子の Fanout では、外側の Fanout が作った定義を指す。
     pub source: NodeDefinitionId,
+    /// この定義を作る元になった、Fanout の children の中の子の位置。0 から始まる。
+    pub child_index: usize,
     /// item の位置。0 から始まる。
     pub item_index: usize,
 }
@@ -635,7 +647,6 @@ pub struct ResolvedNodeDefinition {
     /// 入れ子の Fanout では、外側の Fanout が作った定義を指す。
     pub source: Option<NodeDefinitionId>,
     pub kind: ResolvedNodeKind,
-    pub artifact: Option<String>,
     pub input: Vec<InputParam>,
     /// 本来の完了条件を満たした後に、人の承認を待つか。
     pub approval: bool,
@@ -701,10 +712,21 @@ impl ResolvedNodeDefinition {
         }
         Ok(())
     }
+    /// この定義が宣言した Artifact の Contract 名を返す。
+    ///
+    /// 宣言できるのは Session と Command だけである。Sequence と Fanout は None を返す。
+    pub fn artifact(&self) -> Option<&str> {
+        match &self.kind {
+            ResolvedNodeKind::Command { artifact, .. }
+            | ResolvedNodeKind::Session { artifact, .. } => artifact.as_deref(),
+            ResolvedNodeKind::Sequence(_) | ResolvedNodeKind::Fanout(_) => None,
+        }
+    }
+
     pub fn kind_name(&self) -> NodeKindName {
         match self.kind {
-            ResolvedNodeKind::Session(_) => NodeKindName::Session,
-            ResolvedNodeKind::Command(_) => NodeKindName::Command,
+            ResolvedNodeKind::Session { .. } => NodeKindName::Session,
+            ResolvedNodeKind::Command { .. } => NodeKindName::Command,
             ResolvedNodeKind::Sequence(_) => NodeKindName::Sequence,
             ResolvedNodeKind::Fanout(_) => NodeKindName::Fanout,
         }
@@ -721,7 +743,7 @@ impl ResolvedNodeDefinition {
     }
 
     pub fn is_session(&self) -> bool {
-        matches!(self.kind, ResolvedNodeKind::Session(_))
+        matches!(self.kind, ResolvedNodeKind::Session { .. })
     }
 
     /// 完了に承認を要するか。定義の `approval` の値である。
@@ -741,21 +763,21 @@ impl ResolvedNodeDefinition {
     /// `Transient` を返す。
     pub fn conversation_lifetime(&self) -> crate::domain::workflow::SessionLifetime {
         match &self.kind {
-            ResolvedNodeKind::Session(spec) => spec.lifetime,
+            ResolvedNodeKind::Session { spec, .. } => spec.lifetime,
             _ => crate::domain::workflow::SessionLifetime::Transient,
         }
     }
 
     pub fn command_spec(&self) -> Option<&CommandSpec> {
         match &self.kind {
-            ResolvedNodeKind::Command(spec) => Some(spec),
+            ResolvedNodeKind::Command { spec, .. } => Some(spec),
             _ => None,
         }
     }
 
     pub fn session(&self) -> Option<&SessionSpec> {
         match &self.kind {
-            ResolvedNodeKind::Session(spec) => Some(spec),
+            ResolvedNodeKind::Session { spec, .. } => Some(spec),
             _ => None,
         }
     }
@@ -780,10 +802,21 @@ impl ResolvedNodeDefinition {
     }
 }
 
+/// 解決済みの Node の種類と、種類ごとの設定。
+///
+/// Artifact の Contract（`artifact`）を宣言できるのは、Session と Command だけである。
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResolvedNodeKind {
-    Command(CommandSpec),
-    Session(SessionSpec),
+    Command {
+        spec: CommandSpec,
+        /// stdout を読む Artifact の Contract 名。
+        artifact: Option<String>,
+    },
+    Session {
+        spec: SessionSpec,
+        /// Submit に添付する Artifact の Contract 名。
+        artifact: Option<String>,
+    },
     Fanout(ResolvedFanoutSpec),
     Sequence(ResolvedSequenceSpec),
 }
@@ -864,8 +897,10 @@ impl ResolvedSequenceSpec {
     ///    2 を繰り返す。
     /// 3. 行き先が `exit` なら [`RouteDecision::Completed`]、Node なら [`RouteDecision::TransitionTo`] を返す。
     ///
-    /// `from_child` がこの Sequence の子でないとき、行き先がこの Sequence の子でないときは、
-    /// `WorkflowError::Validation`（`node not found: <定義の ID>`）で失敗する。
+    /// `from_child` がこの Sequence の子でないときは、[`RouteDecision::Completed`] を返す。子でない行き先として
+    /// 始めた Node は辺を持たず、完了すると Sequence を終えるからである。
+    /// 行き先がこの Sequence の子でない Node のときは、`loop_guard` を持たないので、そのまま
+    /// [`RouteDecision::TransitionTo`] を返す。
     /// `on_exhausted` を辿って同じ子に戻ったときは、`WorkflowError::Validation`
     /// （`loop_guard on_exhausted chain depth exceeded`）で失敗する。
     pub fn route(
@@ -874,16 +909,15 @@ impl ResolvedSequenceSpec {
         artifact: Option<&super::WorkflowValue>,
         started: &std::collections::HashMap<NodeDefinitionId, u32>,
     ) -> Result<RouteDecision, WorkflowError> {
-        let child = |id: &NodeDefinitionId| {
-            self.child(id)
-                .ok_or_else(|| WorkflowError::validation(format!("node not found: {id}")))
+        let Some(child) = self.child(from_child) else {
+            return Ok(RouteDecision::Completed);
         };
-        let mut target = child(from_child)?.next.decide(artifact);
+        let mut target = child.next.decide(artifact);
         let mut seen = BTreeSet::new();
         while let ResolvedTarget::Node(id) = target {
-            let Some(guard) = child(id)?
-                .loop_guard
-                .as_ref()
+            let Some(guard) = self
+                .child(id)
+                .and_then(|c| c.loop_guard.as_ref())
                 .filter(|guard| guard.is_exhausted(started.get(id).copied().unwrap_or_default()))
             else {
                 return Ok(RouteDecision::TransitionTo(id.clone()));
@@ -904,7 +938,7 @@ impl ResolvedSequenceSpec {
 pub enum RouteDecision {
     /// Sequence を終える。その Sequence の Node は、本来の完了条件を満たす。
     Completed,
-    /// この定義の子を始める。
+    /// この定義の Node を始める。同じ Sequence の子か、どの Sequence と Fanout の子でもない Node である。
     TransitionTo(NodeDefinitionId),
 }
 
@@ -926,7 +960,7 @@ pub struct ResolvedSequenceChild {
 /// 辺の行き先。定義の ID か、Sequence の終わりである。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedTarget {
-    /// 同じ Sequence の子の定義。
+    /// 同じ Sequence の子の定義か、どの Sequence と Fanout の子でもない Node の定義。
     Node(NodeDefinitionId),
     /// Sequence を終え、その Sequence の Node を完了させる。
     Exit,

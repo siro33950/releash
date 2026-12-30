@@ -229,11 +229,17 @@ fn projection_definition(
             });
         }
         let kind = match n.kind {
-            NodeKindName::Session => NodeKind::Session(Default::default()),
-            NodeKindName::Command => NodeKind::Command(CommandSpec {
-                run: n.display_command.clone().unwrap(),
-                env: Default::default(),
-            }),
+            NodeKindName::Session => NodeKind::Session {
+                spec: Default::default(),
+                artifact: None,
+            },
+            NodeKindName::Command => NodeKind::Command {
+                spec: CommandSpec {
+                    run: n.display_command.clone().unwrap(),
+                    env: Default::default(),
+                },
+                artifact: None,
+            },
             NodeKindName::Sequence => NodeKind::Sequence(SequenceSpec { children }),
             NodeKindName::Fanout => NodeKind::Fanout(FanoutSpec {
                 children: children
@@ -424,10 +430,13 @@ pub(super) fn singleton_session_records() -> SingletonSessionRecords {
         SessionSpec,
     };
 
-    let mut workflow = single_node_workflow(NodeKind::Session(SessionSpec {
-        lifetime: SessionLifetime::Singleton,
-        ..Default::default()
-    }));
+    let mut workflow = single_node_workflow(NodeKind::Session {
+        spec: SessionSpec {
+            lifetime: SessionLifetime::Singleton,
+            ..Default::default()
+        },
+        artifact: None,
+    });
     workflow.entry = "main".into();
     workflow.nodes.push(NodeDefinition {
         name: "main".into(),

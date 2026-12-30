@@ -329,7 +329,7 @@ enum ExecutionTreeLaunchDetail {
     Session,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(remote = "TreeRootFact")]
 #[serde(rename_all = "camelCase")]
 struct TreeRootFactDetail {
@@ -505,9 +505,78 @@ impl Serialize for TreeRootFact {
         TreeRootFactDetail::serialize(self, serializer)
     }
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RootRecord {
+    #[serde(default)]
+    repository_root: Option<String>,
+    workspace_identity: String,
+    worktree_path: String,
+    request: String,
+    #[serde(default)]
+    workflow_name: String,
+    definition: Box<serde_json::value::RawValue>,
+    launched_as: ExecutionTreeLaunch,
+}
+
+impl RootRecord {
+    pub(super) fn restore(self) -> Result<TreeRootFact, String> {
+        use crate::domain::workflow::{NodeDefinitionId, ResolvedWorkflowDefinition};
+        let definition = match self.launched_as {
+            ExecutionTreeLaunch::Workflow => {
+                let mut deserializer = serde_json::Deserializer::from_str(self.definition.get());
+                workflow_definition_snapshot_serde::deserialize(&mut deserializer)
+                    .map_err(|e| e.to_string())?
+            }
+            ExecutionTreeLaunch::Session => {
+                #[derive(Deserialize)]
+                struct Snapshot {
+                    nodes: [Node; 1],
+                }
+                #[derive(Deserialize)]
+                struct Node {
+                    id: NodeDefinitionId,
+                    kind: Kind,
+                }
+                #[derive(Deserialize)]
+                struct Kind {
+                    session: Session,
+                }
+                #[derive(Deserialize)]
+                struct Session {
+                    provider: String,
+                }
+                let Snapshot { nodes: [node] } =
+                    serde_json::from_str(self.definition.get()).map_err(|e| e.to_string())?;
+                let provider = super::schema::provider_kind(&node.kind.session.provider)
+                    .ok_or("invalid session provider")?;
+                Some(ResolvedWorkflowDefinition::single_session(
+                    node.id, provider,
+                ))
+            }
+        };
+        Ok(self.into_root(definition))
+    }
+    pub(super) fn into_root(
+        self,
+        definition: Option<crate::domain::workflow::ResolvedWorkflowDefinition>,
+    ) -> TreeRootFact {
+        TreeRootFact {
+            repository_root: self.repository_root,
+            workspace_identity: self.workspace_identity,
+            worktree_path: self.worktree_path,
+            request: self.request,
+            workflow_name: self.workflow_name,
+            definition,
+            launched_as: self.launched_as,
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for TreeRootFact {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut root = TreeRootFactDetail::deserialize(deserializer)?;
+        let record = RootRecord::deserialize(deserializer)?;
+        let mut root = record.restore().map_err(serde::de::Error::custom)?;
         if root.workflow_name.is_empty() {
             root.workflow_name = root
                 .definition
@@ -546,6 +615,7 @@ struct StoredItemDefinitionRecord {
     id: NodeDefinitionId,
     #[serde(with = "node_definition_id_serde")]
     source: NodeDefinitionId,
+    child_index: usize,
     item_index: usize,
 }
 payload_serde!(ItemDefinitionRecord, StoredItemDefinitionRecord);
@@ -593,13 +663,16 @@ mod workflow_value_serde {
 
 use std::collections::BTreeMap;
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "ResolvedNodeDefinition", rename_all = "camelCase")]
+#[serde(
+    remote = "ResolvedNodeDefinition",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
 struct StoredResolvedNodeDefinition {
     id: NodeDefinitionId,
     name: String,
     source: Option<NodeDefinitionId>,
     kind: ResolvedNodeKind,
-    artifact: Option<String>,
     input: Vec<InputParam>,
     approval: bool,
     isolated: bool,
@@ -608,8 +681,16 @@ payload_serde!(ResolvedNodeDefinition, StoredResolvedNodeDefinition);
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "ResolvedNodeKind", rename_all = "camelCase")]
 enum StoredResolvedNodeKind {
-    Command(CommandSpec),
-    Session(SessionSpec),
+    Command {
+        #[serde(flatten)]
+        spec: CommandSpec,
+        artifact: Option<String>,
+    },
+    Session {
+        #[serde(flatten)]
+        spec: SessionSpec,
+        artifact: Option<String>,
+    },
     Fanout(ResolvedFanoutSpec),
     Sequence(ResolvedSequenceSpec),
 }

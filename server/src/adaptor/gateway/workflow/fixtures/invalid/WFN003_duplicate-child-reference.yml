@@ -1,0 +1,4 @@
+description: duplicate child reference
+nodes:
+  main: {fanout: {children: [step, step]}}
+  step: {command: {run: echo}}

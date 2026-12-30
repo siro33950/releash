@@ -170,17 +170,19 @@ struct AcceptanceWorkflowDefinitionResolver;
 fn acceptance_session_node(name: &str, provider: ProviderKind, completion: bool) -> NodeDefinition {
     NodeDefinition {
         name: name.to_string(),
-        kind: NodeKind::Session(SessionSpec {
-            lifetime: Default::default(),
-            provider,
-            model: None,
-            permission: None,
-            prompts: SessionPrompts {
-                user: vec!["facets/instructions/policy-confirmation.md".to_string()],
-                ..SessionPrompts::default()
+        kind: NodeKind::Session {
+            spec: SessionSpec {
+                lifetime: Default::default(),
+                provider,
+                model: None,
+                permission: None,
+                prompts: SessionPrompts {
+                    user: vec!["facets/instructions/policy-confirmation.md".to_string()],
+                    ..SessionPrompts::default()
+                },
             },
-        }),
-        artifact: None,
+            artifact: None,
+        },
         input: Vec::new(),
         approval: completion,
         isolated: false,
@@ -266,7 +268,7 @@ impl AcceptanceWorkflowDefinitionResolver {
                 .inputs
                 .push(("context".into(), ValueRef::new("request")));
             if workflow_name == "singleton-loop" {
-                let NodeKind::Session(session) = &mut agent.kind else {
+                let NodeKind::Session { spec: session, .. } = &mut agent.kind else {
                     unreachable!()
                 };
                 session.lifetime = SessionLifetime::Singleton;
@@ -296,7 +298,6 @@ impl AcceptanceWorkflowDefinitionResolver {
                 kind: NodeKind::Fanout(FanoutSpec {
                     children: child_names.iter().map(FanoutChild::reference).collect(),
                 }),
-                artifact: None,
                 input: Vec::new(),
                 approval: false,
                 isolated: false,
@@ -333,7 +334,6 @@ impl AcceptanceWorkflowDefinitionResolver {
                                 FanoutChild::reference("review-b"),
                             ],
                         }),
-                        artifact: None,
                         input: Vec::new(),
                         approval: false,
                         isolated: false,
@@ -357,7 +357,10 @@ impl AcceptanceWorkflowDefinitionResolver {
                 APPROVAL_ARTIFACT_CLAUDE_WORKFLOW | APPROVAL_ARTIFACT_CODEX_WORKFLOW
             );
             let mut node = acceptance_session_node("agent", provider, completion);
-            node.artifact = Some("acceptance-result".to_string());
+            let NodeKind::Session { artifact, .. } = &mut node.kind else {
+                unreachable!()
+            };
+            *artifact = Some("acceptance-result".to_string());
             return Ok(WorkflowDefinitionContent {
                 name: workflow_name.to_string(),
                 description: "Workflow control-plane product acceptance".to_string(),
@@ -410,7 +413,6 @@ impl AcceptanceWorkflowDefinitionResolver {
                             },
                         ],
                     }),
-                    artifact: None,
                     input: Vec::new(),
                     approval: false,
                     isolated: false,

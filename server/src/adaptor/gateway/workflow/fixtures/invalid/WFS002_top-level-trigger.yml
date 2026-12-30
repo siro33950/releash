@@ -1,0 +1,4 @@
+description: top level trigger
+trigger: main
+nodes:
+  main: {command: {run: echo}}

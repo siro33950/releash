@@ -18,7 +18,7 @@ pub(super) struct ReplayedNodeStart<'a> {
 pub(super) enum ReplayScope {
     Recorded,
     /// Artifact を導く部分木の root。root のスコープが持つ input の値を持つ。
-    ArtifactRoot(Vec<(String, WorkflowValue)>),
+    ArtifactRoot(Vec<(String, WorkflowValue)>, bool),
     ArtifactChild,
 }
 
@@ -32,6 +32,7 @@ impl ExecutionTree {
         &mut self,
         start: &NodeFactRecord,
         parameters: Vec<(String, WorkflowValue)>,
+        parallel_ancestor: bool,
     ) -> Result<(), String> {
         let crate::domain::workflow::NodeFact::Started(fact) = &start.fact else {
             return Err("artifact scope must begin with a started fact".into());
@@ -47,7 +48,7 @@ impl ExecutionTree {
                 inheritance: fact.inheritance.clone(),
                 timestamp: start.timestamp_ms as f64 / 1000.0,
             },
-            ReplayScope::ArtifactRoot(parameters),
+            ReplayScope::ArtifactRoot(parameters, parallel_ancestor),
         )
     }
 
@@ -104,7 +105,7 @@ impl ExecutionTree {
         }
     }
 
-    pub(crate) fn derive_empty_isolated_fanouts(
+    pub(crate) fn derive_pending_empty_fanout(
         &mut self,
         failing_node: Option<&str>,
     ) -> Result<(), String> {
@@ -114,13 +115,15 @@ impl ExecutionTree {
         let Some(node) = self.node_execution(&id) else {
             return Ok(());
         };
+        let (status, timestamp, definition_id) =
+            (node.status, node.started_at, node.definition_id.clone());
         if !self.is_active()
-            || node.status != RuntimeNodeExecutionStatus::Running
+            || status != RuntimeNodeExecutionStatus::Running
             || failing_node == Some(id.as_str())
+            || self.count_empty_fanout_completion(&definition_id).is_err()
         {
             return Ok(());
         }
-        let timestamp = node.started_at;
         self.complete_scope(&id, false, &mut AdvanceEffects::Derive, timestamp)
             .map_err(|error| error.to_string())
     }

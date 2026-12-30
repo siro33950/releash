@@ -1,0 +1,5 @@
+description: item input mismatch
+schemas: {list: {type: array, items: text}, text: string, number: {type: integer}}
+nodes:
+  main: {input: [{xs: list}], fanout: {children: [{step: {each: xs, inputs: {x: item}}}]}}
+  step: {input: [{x: number}], command: {run: echo}}

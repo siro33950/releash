@@ -77,13 +77,16 @@ pub(crate) mod tests {
             schemas: Default::default(),
             nodes: vec![NodeDefinition {
                 name: "main".to_string(),
-                kind: NodeKind::Session(SessionSpec {
-                    prompts: SessionPrompts {
-                        user: vec!["review-acceptance".to_string()],
+                kind: NodeKind::Session {
+                    spec: SessionSpec {
+                        prompts: SessionPrompts {
+                            user: vec!["review-acceptance".to_string()],
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                }),
+                    artifact: None,
+                },
                 ..NodeDefinition::default()
             }],
             entry: "main".to_string(),

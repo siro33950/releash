@@ -92,12 +92,18 @@ nodes:
                     required: ["summary".into()].into(),
                 },
             );
-            definition
+            let child = definition
                 .nodes
                 .iter_mut()
                 .find(|node| node.name == "child")
-                .unwrap()
-                .artifact = Some("result".into());
+                .unwrap();
+            let releashd::test_support::integration::workflow::NodeKind::Session {
+                artifact, ..
+            } = &mut child.kind
+            else {
+                unreachable!()
+            };
+            *artifact = Some("result".into());
         }
         let definition = definition.load(&mut new_definition_id).unwrap();
         let root_definition = if fanout {

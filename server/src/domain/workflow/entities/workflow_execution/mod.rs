@@ -641,6 +641,14 @@ pub enum ReplayOutcome {
     Rejected(TransitionRejection),
 }
 
+/// Session も Command も始まらないまま続けて完了できる、動かす子が 0 件の Fanout の数。
+const MAX_CONSECUTIVE_EMPTY_FANOUTS: usize = 1000;
+
+enum EmptyFanoutFact {
+    Started { parallel_ancestor: bool },
+    ItemDefinitionsCreated,
+}
+
 /// 完了伝播の出力先。
 ///
 /// live 経路は記録する事実と Node 起動要求を収集し、fold（事実からの導出）は
@@ -653,12 +661,16 @@ enum AdvanceEffects<'a> {
         facts: &'a mut Vec<PendingNodeFact>,
         starts: &'a mut Vec<NodeStart>,
     },
+    Deferred {
+        facts: &'a mut Vec<PendingNodeFact>,
+        next: Option<(NodeExecutionId, NodeDefinitionId)>,
+    },
     Derive,
 }
 
 impl AdvanceEffects<'_> {
     fn emit(&mut self, fact: PendingNodeFact) {
-        if let Self::Live { facts, .. } = self {
+        if let Self::Live { facts, .. } | Self::Deferred { facts, .. } = self {
             facts.push(fact);
         }
     }
@@ -805,6 +817,11 @@ pub struct ExecutionTree {
     archive: Option<crate::domain::workflow::ArchiveRequestedFact>,
     pending_restart: Option<PendingRestart>,
     pending_empty_fanout: Option<NodeExecutionId>,
+    /// 最後に Session か Command の NodeExecution を始めた後に、待たずに完了した、動かす子が 0 件の
+    /// Fanout の数。Session も Command も始めていない実行木では、実行木の最初から数える。
+    /// 0 に戻すのは、Session か Command の NodeExecution を始める操作と、その開始の事実の再生である。
+    /// 増やすのは [`Self::count_empty_fanout_completion`] だけである。
+    consecutive_empty_fanouts: usize,
     replayed: replayed_facts::ReplayedFacts,
     /// NodeExecution と Session の接続と、Session をいま使っている NodeExecution。
     /// 変えるのは、Session を最初に接続する操作（[`Self::attach_node_session`]）、引き継ぎの操作
@@ -931,6 +948,7 @@ impl ExecutionTree {
             archive: None,
             pending_restart: None,
             pending_empty_fanout: None,
+            consecutive_empty_fanouts: 0,
             replayed: Default::default(),
             session_connections: Default::default(),
             runtime: ExecutionTreeView {
@@ -1105,7 +1123,7 @@ impl ExecutionTree {
     }
 
     /// スコープ（または root）に、定義 `definition_id` の新しい実行インスタンスを生やす。
-    /// 合成子なら配下の開始まで再帰し、leaf なら起動対象として starts へ積む。
+    /// 合成子なら配下の開始まで進み、leaf なら起動対象として starts へ積む。
     ///
     /// sequence の子なら、スコープのカーソルと開始回数を定義の ID で進める。
     #[allow(clippy::too_many_arguments)]
@@ -1119,108 +1137,170 @@ impl ExecutionTree {
         facts: &mut Vec<PendingNodeFact>,
         starts: &mut Vec<NodeStart>,
     ) -> Result<(), crate::domain::workflow::WorkflowError> {
-        let node = self
-            .node_definition(definition_id)
-            .cloned()
-            .ok_or_else(|| {
-                crate::domain::workflow::WorkflowError::invalid_state(format!(
-                    "node '{definition_id}' is undefined"
-                ))
-            })?;
-        let attempt = match parent_scope_id {
-            Some(scope_id) => {
-                // sequence の子起動専用（fanout の子は start_fanout_child_instance）。
-                let sequence = self
-                    .scope_mut(scope_id)
-                    .and_then(ScopeRuntime::sequence_mut)
-                    .ok_or_else(|| {
-                        crate::domain::workflow::WorkflowError::invalid_state(format!(
-                            "sequence scope '{scope_id}' is not active"
-                        ))
-                    })?;
-                sequence.current_child = Some(definition_id.clone());
-                sequence.artifacts.remove(definition_id);
-                sequence.record_child_start(definition_id)
-            }
-            None => 1,
-        };
-        let id = new_id();
-        let parent = parent_scope_id.map(|id| ExecutionParentRef::sequence_child(id.clone()));
-        self.push_started_node(
-            &node,
-            attempt,
-            parent.clone(),
-            id.clone(),
-            ConversationInheritanceRequest::Inherit,
+        if let Some(id) = self.start_until_fanout(
+            parent_scope_id,
+            definition_id,
+            new_id,
             timestamp,
             facts,
-        )?;
-        let bindings = self.resolve_child_bindings(parent_scope_id, &node, None, None);
-        match node.kind_name() {
-            NodeKindName::Command | NodeKindName::Session => {
-                starts.push(NodeStart::Leaf(LeafStart {
-                    node_execution_id: id.clone(),
-                    node_name: node.name.clone(),
-                    kind: LeafKind::try_from(node.kind_name())?,
-                    bindings,
-                }));
-            }
-            NodeKindName::Sequence => {
-                let parameters = bindings;
-                self.runtime.scopes.push(ScopeRuntime {
-                    node_execution_id: id.clone(),
-                    definition_id: node.id.clone(),
-                    parent_scope_id: parent_scope_id.cloned(),
-                    parameters,
-                    kind: ScopeRuntimeKind::Sequence(SequenceScopeRuntime::default()),
-                });
-                if node.is_isolated() {
-                    starts.push(NodeStart::PrepareComposite(
-                        self.isolated_composite_start(&id)
-                            .expect("started isolated composite"),
-                    ));
-                    return Ok(());
-                }
-                let entry_child = node
-                    .sequence()
-                    .and_then(|sequence| sequence.first())
-                    .map(|child| child.node.clone())
-                    .ok_or_else(|| {
-                        crate::domain::workflow::WorkflowError::invalid_state(format!(
-                            "sequence '{}' has no children",
-                            node.name
-                        ))
-                    })?;
-                self.start_node_instance(
-                    Some(&id),
-                    &entry_child,
-                    new_id,
-                    new_definition_id,
-                    timestamp,
-                    facts,
-                    starts,
-                )?;
-            }
-            NodeKindName::Fanout => {
-                let parameters = bindings;
-                self.runtime.scopes.push(ScopeRuntime {
-                    node_execution_id: id.clone(),
-                    definition_id: node.id.clone(),
-                    parent_scope_id: parent_scope_id.cloned(),
-                    parameters,
-                    kind: ScopeRuntimeKind::Fanout(FanoutScopeRuntime::default()),
-                });
-                if node.is_isolated() {
-                    starts.push(NodeStart::PrepareComposite(
-                        self.isolated_composite_start(&id)
-                            .expect("started isolated composite"),
-                    ));
-                    return Ok(());
-                }
-                self.expand_fanout_scope(&id, new_id, new_definition_id, timestamp, facts, starts)?;
-            }
+            starts,
+        )? {
+            self.expand_fanout_scope(&id, new_id, new_definition_id, timestamp, facts, starts)?;
         }
         Ok(())
+    }
+
+    fn start_until_fanout(
+        &mut self,
+        parent_scope_id: Option<&NodeExecutionId>,
+        definition_id: &NodeDefinitionId,
+        new_id: &mut dyn FnMut() -> NodeExecutionId,
+        timestamp: f64,
+        facts: &mut Vec<PendingNodeFact>,
+        starts: &mut Vec<NodeStart>,
+    ) -> Result<Option<NodeExecutionId>, crate::domain::workflow::WorkflowError> {
+        let mut parent_scope = parent_scope_id.cloned();
+        let mut definition = definition_id.clone();
+        loop {
+            let parent_scope_id = parent_scope.as_ref();
+            let definition_id = &definition;
+            let node = self
+                .node_definition(definition_id)
+                .cloned()
+                .ok_or_else(|| {
+                    crate::domain::workflow::WorkflowError::invalid_state(format!(
+                        "node '{definition_id}' is undefined"
+                    ))
+                })?;
+            let attempt = match parent_scope_id {
+                Some(scope_id) => {
+                    // sequence の子起動専用（fanout の子は start_fanout_child_instance）。
+                    let sequence = self
+                        .scope_mut(scope_id)
+                        .and_then(ScopeRuntime::sequence_mut)
+                        .ok_or_else(|| {
+                            crate::domain::workflow::WorkflowError::invalid_state(format!(
+                                "sequence scope '{scope_id}' is not active"
+                            ))
+                        })?;
+                    sequence.current_child = Some(definition_id.clone());
+                    sequence.artifacts.remove(definition_id);
+                    sequence.record_child_start(definition_id)
+                }
+                None => 1,
+            };
+            let id = new_id();
+            let parent = parent_scope_id.map(|id| ExecutionParentRef::sequence_child(id.clone()));
+            self.push_started_node(
+                &node,
+                attempt,
+                parent.clone(),
+                id.clone(),
+                ConversationInheritanceRequest::Inherit,
+                timestamp,
+                facts,
+            )?;
+            let bindings = self.resolve_child_bindings(parent_scope_id, &node, None, None);
+            match node.kind_name() {
+                NodeKindName::Command | NodeKindName::Session => {
+                    starts.push(NodeStart::Leaf(LeafStart {
+                        node_execution_id: id.clone(),
+                        node_name: node.name.clone(),
+                        kind: LeafKind::try_from(node.kind_name())?,
+                        bindings,
+                    }));
+                }
+                NodeKindName::Sequence => {
+                    let parameters = bindings;
+                    self.runtime.scopes.push(ScopeRuntime {
+                        node_execution_id: id.clone(),
+                        definition_id: node.id.clone(),
+                        parent_scope_id: parent_scope_id.cloned(),
+                        parameters,
+                        kind: ScopeRuntimeKind::Sequence(SequenceScopeRuntime::default()),
+                    });
+                    if node.is_isolated() {
+                        starts.push(NodeStart::PrepareComposite(
+                            self.isolated_composite_start(&id)
+                                .expect("started isolated composite"),
+                        ));
+                        return Ok(None);
+                    }
+                    let entry_child = node
+                        .sequence()
+                        .and_then(|sequence| sequence.first())
+                        .map(|child| child.node.clone())
+                        .ok_or_else(|| {
+                            crate::domain::workflow::WorkflowError::invalid_state(format!(
+                                "sequence '{}' has no children",
+                                node.name
+                            ))
+                        })?;
+                    parent_scope = Some(id);
+                    definition = entry_child;
+                    continue;
+                }
+                NodeKindName::Fanout => {
+                    let parameters = bindings;
+                    self.runtime.scopes.push(ScopeRuntime {
+                        node_execution_id: id.clone(),
+                        definition_id: node.id.clone(),
+                        parent_scope_id: parent_scope_id.cloned(),
+                        parameters,
+                        kind: ScopeRuntimeKind::Fanout(FanoutScopeRuntime::default()),
+                    });
+                    if node.is_isolated() {
+                        starts.push(NodeStart::PrepareComposite(
+                            self.isolated_composite_start(&id)
+                                .expect("started isolated composite"),
+                        ));
+                        return Ok(None);
+                    }
+                    return Ok(Some(id));
+                }
+            }
+            return Ok(None);
+        }
+    }
+
+    /// 動かす子が 0 件の Fanout を完了にする前に呼び、待たない完了を 1 回数える。
+    ///
+    /// `definition_id` は、完了にする Fanout の定義である。数えるかどうかは、この定義から決める。
+    /// 承認を待つ Fanout（`approval: true`）は数えず、上限に達していても成功する。
+    ///
+    /// 承認を待たない Fanout は、Session も Command も待たずに完了する。辺がそういう Fanout だけを
+    /// 通って戻るループは、`loop_guard` が無いと終わらない。行き先による繰り返しも同じである。
+    /// 実行木は、その繰り返しをここで止める。
+    /// [`Self::consecutive_empty_fanouts`] が [`MAX_CONSECUTIVE_EMPTY_FANOUTS`] に達していれば、数を
+    /// 変えずに、`WorkflowError::Validation`
+    /// （`fanout without children to run completed 1000 times in a row`）で失敗する。
+    /// 達していなければ、数を 1 増やす。
+    ///
+    /// 呼ぶのは、動かす子が 0 件の Fanout を完了にする操作と、その完了を事実から導く再生である。
+    /// 事実から作り直した実行木でも、同じ数になる。
+    fn count_empty_fanout_completion(
+        &mut self,
+        definition_id: &NodeDefinitionId,
+    ) -> Result<(), crate::domain::workflow::WorkflowError> {
+        if self
+            .node_definition(definition_id)
+            .is_some_and(ResolvedNodeDefinition::requires_approval_completion)
+        {
+            return Ok(());
+        }
+        if self.consecutive_empty_fanouts >= MAX_CONSECUTIVE_EMPTY_FANOUTS {
+            return Err(crate::domain::workflow::WorkflowError::validation(format!(
+                "fanout without children to run completed {MAX_CONSECUTIVE_EMPTY_FANOUTS} times in a row"
+            )));
+        }
+        self.consecutive_empty_fanouts += 1;
+        Ok(())
+    }
+
+    fn record_node_start_for_fanout_limit(&mut self, kind: NodeKindName) {
+        if matches!(kind, NodeKindName::Session | NodeKindName::Command) {
+            self.consecutive_empty_fanouts = 0;
+        }
     }
 
     /// Fanout のスコープを展開し、子を開始する。
@@ -1228,6 +1308,7 @@ impl ExecutionTree {
     /// 子ごとの動く回数は、Fanout 自身の input の値から `FanoutExpansion::resolve` が決め、スコープに持つ。
     /// 子が受け取る要素は、同じ input の値から `ResolvedFanoutSpec::item` で引く。
     /// 動かす座標が無ければ（`each` を書いた子しか無く、どの配列も空）、Fanout は即座に完了する。
+    /// 完了にする前に [`Self::count_empty_fanout_completion`] を呼び、その失敗をそのまま返す。
     ///
     /// `each` を書いた子のある Fanout では、`ResolvedWorkflowDefinition::with_item_definitions` で
     /// item ごとの定義を加えた定義を作り、実行木の定義をそれに替える。
@@ -1243,108 +1324,132 @@ impl ExecutionTree {
         facts: &mut Vec<PendingNodeFact>,
         starts: &mut Vec<NodeStart>,
     ) -> Result<(), crate::domain::workflow::WorkflowError> {
-        let scope = self.scope(scope_id).ok_or_else(|| {
-            crate::domain::workflow::WorkflowError::invalid_state(format!(
-                "fanout scope '{scope_id}' is not active"
-            ))
-        })?;
-        let node = self
-            .node_definition(&scope.definition_id)
-            .cloned()
-            .ok_or_else(|| {
+        let mut current = scope_id.clone();
+        loop {
+            let scope_id = &current;
+            let scope = self.scope(scope_id).ok_or_else(|| {
                 crate::domain::workflow::WorkflowError::invalid_state(format!(
-                    "fanout node '{}' is undefined",
-                    scope.definition_id
+                    "fanout scope '{scope_id}' is not active"
                 ))
             })?;
-        let spec = node.fanout().ok_or_else(|| {
-            crate::domain::workflow::WorkflowError::invalid_state(format!(
-                "node '{}' is not a fanout",
-                node.name
-            ))
-        })?;
-        let expansion = crate::domain::workflow::FanoutExpansion::resolve(spec, &scope.parameters)?;
-        let slots = expansion.slots();
-        let items: Vec<Option<WorkflowValue>> = slots
-            .iter()
-            .map(|slot| spec.item(*slot, &scope.parameters).cloned())
-            .collect();
-        if let Some(fanout) = self.scope_mut(scope_id).and_then(ScopeRuntime::fanout_mut) {
-            fanout.expansion = Some(expansion.clone());
-        }
-        let mut item_definitions = HashMap::new();
-        if node.is_dynamic_fanout() {
-            let (workflow, records) = self.workflow_definition()?.with_item_definitions(
-                &node.id,
-                expansion.item_counts(),
-                new_definition_id,
-            )?;
-            item_definitions = records
+            let node = self
+                .node_definition(&scope.definition_id)
+                .cloned()
+                .ok_or_else(|| {
+                    crate::domain::workflow::WorkflowError::invalid_state(format!(
+                        "fanout node '{}' is undefined",
+                        scope.definition_id
+                    ))
+                })?;
+            let spec = node.fanout().ok_or_else(|| {
+                crate::domain::workflow::WorkflowError::invalid_state(format!(
+                    "node '{}' is not a fanout",
+                    node.name
+                ))
+            })?;
+            let expansion =
+                crate::domain::workflow::FanoutExpansion::resolve(spec, &scope.parameters)?;
+            let slots = expansion.slots();
+            let items: Vec<Option<WorkflowValue>> = slots
                 .iter()
-                .map(|r| ((r.item_index, r.source.clone()), r.id.clone()))
+                .map(|slot| spec.item(*slot, &scope.parameters).cloned())
                 .collect();
-            self.runtime.workflow = Some(workflow);
-            facts.push(self.node_fact(
-                scope_id,
-                NodeFact::ItemDefinitionsCreated(records),
-                timestamp,
-            )?);
-        }
-        let mut coordinates = Vec::new();
-        for (slot, item) in slots.into_iter().zip(items) {
-            let child = &spec.children[slot.child_index].node;
-            let definition = match slot.item_index {
-                Some(item_index) => item_definitions[&(item_index, child.clone())].clone(),
-                None => child.clone(),
-            };
-            coordinates.push((definition, item, slot.item_index, slot.child_index));
-        }
-        if coordinates.is_empty() {
-            return self.complete_scope(
-                scope_id,
-                false,
-                &mut AdvanceEffects::Live {
-                    new_id,
+            if let Some(fanout) = self.scope_mut(scope_id).and_then(ScopeRuntime::fanout_mut) {
+                fanout.expansion = Some(expansion.clone());
+            }
+            let mut item_definitions = HashMap::new();
+            if node.is_dynamic_fanout() {
+                let (workflow, records) = self.workflow_definition()?.with_item_definitions(
+                    &node.id,
+                    expansion.item_counts(),
                     new_definition_id,
+                )?;
+                item_definitions = records
+                    .iter()
+                    .map(|r| {
+                        (
+                            (r.child_index, r.item_index, r.source.clone()),
+                            r.id.clone(),
+                        )
+                    })
+                    .collect();
+                self.runtime.workflow = Some(workflow);
+                facts.push(self.node_fact(
+                    scope_id,
+                    NodeFact::ItemDefinitionsCreated(records),
+                    timestamp,
+                )?);
+            }
+            let mut coordinates = Vec::new();
+            for (slot, item) in slots.into_iter().zip(items) {
+                let child = &spec.children[slot.child_index].node;
+                let definition = match slot.item_index {
+                    Some(item_index) => {
+                        item_definitions[&(slot.child_index, item_index, child.clone())].clone()
+                    }
+                    None => child.clone(),
+                };
+                coordinates.push((definition, item, slot.item_index, slot.child_index));
+            }
+            if coordinates.is_empty() {
+                self.count_empty_fanout_completion(&node.id)?;
+                let mut effects = AdvanceEffects::Deferred { facts, next: None };
+                self.complete_scope(scope_id, false, &mut effects, timestamp)?;
+                let AdvanceEffects::Deferred {
+                    next: Some((parent, next)),
+                    ..
+                } = effects
+                else {
+                    return Ok(());
+                };
+                let Some(id) = self.start_until_fanout(
+                    Some(&parent),
+                    &next,
+                    new_id,
+                    timestamp,
                     facts,
                     starts,
-                },
-                timestamp,
-            );
-        }
-        // 展開は冪等: 既に slot が生えている座標は飛ばす（reconciliation が
-        // 途中で途切れた展開の続きだけを実行できるように）。
-        let occupied: std::collections::HashSet<(Option<usize>, usize)> = self
-            .runtime
-            .node_executions
-            .iter()
-            .filter_map(|execution| {
-                let parent = execution.parent.as_ref()?;
-                if parent.parent_id != scope_id {
-                    return None;
-                }
-                let slot = parent.fanout_slot()?;
-                Some((slot.item_index, slot.child_index))
-            })
-            .collect();
-        for (child_name, item, item_index, child_index) in coordinates {
-            if occupied.contains(&(item_index, child_index)) {
+                )?
+                else {
+                    return Ok(());
+                };
+                current = id;
                 continue;
             }
-            self.start_fanout_child_instance(
-                scope_id,
-                &child_name,
-                item,
-                item_index,
-                child_index,
-                new_id,
-                new_definition_id,
-                timestamp,
-                facts,
-                starts,
-            )?;
+            // 展開は冪等: 既に slot が生えている座標は飛ばす（reconciliation が
+            // 途中で途切れた展開の続きだけを実行できるように）。
+            let occupied: std::collections::HashSet<(Option<usize>, usize)> = self
+                .runtime
+                .node_executions
+                .iter()
+                .filter_map(|execution| {
+                    let parent = execution.parent.as_ref()?;
+                    if parent.parent_id != scope_id {
+                        return None;
+                    }
+                    let slot = parent.fanout_slot()?;
+                    Some((slot.item_index, slot.child_index))
+                })
+                .collect();
+            for (child_name, item, item_index, child_index) in coordinates {
+                if occupied.contains(&(item_index, child_index)) {
+                    continue;
+                }
+                self.start_fanout_child_instance(
+                    scope_id,
+                    &child_name,
+                    item,
+                    item_index,
+                    child_index,
+                    new_id,
+                    new_definition_id,
+                    timestamp,
+                    facts,
+                    starts,
+                )?;
+            }
+            return Ok(());
         }
-        Ok(())
     }
 
     /// fanout スコープに 1 slot を生やし、定義 `child` の子を開始する。
@@ -1388,7 +1493,7 @@ impl ExecutionTree {
             state: FanoutChildRuntimeState::Running,
             result: None,
             artifact: None,
-            contract: node.artifact.clone(),
+            contract: node.artifact().map(str::to_owned),
             token_usage: TokenUsage::default(),
             attempt,
             completed_at: None,
@@ -1714,6 +1819,7 @@ impl ExecutionTree {
                 ConversationInheritance::Never { worktree }
             }
         };
+        self.record_node_start_for_fanout_limit(node.kind_name());
         self.runtime.node_executions.push(RuntimeNodeExecution {
             inheritance,
             id: node_execution_id.clone(),
@@ -1858,7 +1964,9 @@ impl ExecutionTree {
         let route = self.advance_composite(scope_id, node, completed_child, &counts, slot_count)?;
         match route {
             Some(crate::domain::workflow::RouteDecision::TransitionTo(next)) => {
-                if let AdvanceEffects::Live {
+                if let AdvanceEffects::Deferred { next: pending, .. } = effects {
+                    *pending = Some((scope_id.clone(), next));
+                } else if let AdvanceEffects::Live {
                     new_id,
                     new_definition_id,
                     facts,
@@ -2597,7 +2705,7 @@ impl ExecutionTree {
         if !node.requires_approval_completion() {
             return Err(
                 crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-                    "node does not declare completion.require: approval".to_string(),
+                    "node does not declare approval: true".to_string(),
                 ),
             );
         }
@@ -2727,6 +2835,7 @@ impl ExecutionTree {
         {
             return Ok(id.to_string());
         }
+        self.record_node_start_for_fanout_limit(kind);
         self.runtime.node_executions.push(RuntimeNodeExecution {
             inheritance,
             id: id.clone(),
@@ -3600,7 +3709,7 @@ impl ExecutionTree {
 
     /// Command の実行結果を受け付け、NodeExecution を完了させて実行木を前進させる。
     ///
-    /// 定義が `completion.require: approval` のときは、完了させずに承認待ちにする。
+    /// 定義が `approval: true` のときは、完了させずに承認待ちにする。
     /// 記録する事実は、成果の事実（`ArtifactProduced`）を先頭に、承認待ちなら葉の決着の事実、
     /// 完了なら前進に伴う事実が続く。
     #[allow(clippy::too_many_arguments)]
@@ -3681,7 +3790,7 @@ impl ExecutionTree {
 
     /// fold: 完了二信号の充足から session leaf の決着を導出する。
     ///
-    /// 完了規則（Submit + Stop 揃いで完了・`completion.require: approval` は human
+    /// 完了規則（Submit + Stop 揃いで完了・`approval: true` は human
     /// 承認まで完了しない）は live 経路と共有する
     /// `decide_node_completion_handshake` だけが知る。前進（次 leaf の起動）は
     /// 事実列自身が started として語るため行わない。
@@ -3984,19 +4093,51 @@ impl ExecutionTree {
         node_execution_id: &NodeExecutionId,
         definitions: &[ItemDefinitionRecord],
     ) -> Result<(), crate::domain::workflow::WorkflowError> {
-        if self
+        let fanout = self
             .scope(node_execution_id)
             .and_then(ScopeRuntime::fanout)
-            .is_none()
-        {
-            return Err(crate::domain::workflow::WorkflowError::invalid_state(
-                "fanout scope not found",
-            ));
-        }
+            .ok_or_else(|| {
+                crate::domain::workflow::WorkflowError::invalid_state("fanout scope not found")
+            })?;
+        let empty = fanout
+            .expansion
+            .as_ref()
+            .is_some_and(|expansion| expansion.slot_count() == 0);
         self.runtime.workflow = Some(
             self.workflow_definition()?
                 .with_restored_item_definitions(definitions)?,
         );
+        if empty {
+            self.replay_empty_fanout(node_execution_id, EmptyFanoutFact::ItemDefinitionsCreated)?;
+        }
+        Ok(())
+    }
+
+    fn replay_empty_fanout(
+        &mut self,
+        id: &NodeExecutionId,
+        fact: EmptyFanoutFact,
+    ) -> Result<(), crate::domain::workflow::WorkflowError> {
+        let EmptyFanoutFact::Started { parallel_ancestor } = fact else {
+            self.pending_empty_fanout = Some(id.clone());
+            return self
+                .derive_pending_empty_fanout(None)
+                .map_err(crate::domain::workflow::WorkflowError::CorruptStoredState);
+        };
+        let scope = self.scope(id).expect("fanout scope was just created");
+        let isolated = self
+            .node_definition(&scope.definition_id)
+            .is_some_and(|node| node.is_isolated() && node.is_dynamic_fanout());
+        if isolated
+            && (parallel_ancestor
+                || std::iter::successors(scope.parent_scope_id.as_ref(), |parent| {
+                    self.scope(parent)?.parent_scope_id.as_ref()
+                })
+                .any(|parent| self.scope(parent).and_then(ScopeRuntime::fanout).is_some()))
+        {
+            return Ok(());
+        }
+        self.pending_empty_fanout = Some(id.clone());
         Ok(())
     }
 
@@ -4087,7 +4228,9 @@ impl ExecutionTree {
                         Some((execution.id.clone(), parent.fanout_slot()?))
                     })
                     .collect();
-            let contract = node.as_ref().and_then(|node| node.artifact.clone());
+            let contract = node
+                .as_ref()
+                .and_then(|node| node.artifact().map(str::to_owned));
             let scope = self
                 .scope_mut(&scope_id)
                 .ok_or_else(|| format!("parent scope '{scope_id}' is not active"))?;
@@ -4164,19 +4307,23 @@ impl ExecutionTree {
                         .as_ref()
                         .and_then(|scope_id| self.fanout_slot_item(scope_id, slot))
                 });
-            let parameters = match replay_scope {
-                artifact_replay::ReplayScope::ArtifactRoot(parameters) => parameters,
-                _ => node
-                    .as_ref()
-                    .map(|node| {
-                        self.resolve_child_bindings(
-                            parent_scope_id.as_ref(),
-                            node,
-                            parent.as_ref().and_then(ExecutionParentRef::fanout_slot),
-                            slot_item.as_ref(),
-                        )
-                    })
-                    .unwrap_or_default(),
+            let (parameters, parallel_ancestor) = match replay_scope {
+                artifact_replay::ReplayScope::ArtifactRoot(parameters, parallel) => {
+                    (parameters, parallel)
+                }
+                _ => (
+                    node.as_ref()
+                        .map(|node| {
+                            self.resolve_child_bindings(
+                                parent_scope_id.as_ref(),
+                                node,
+                                parent.as_ref().and_then(ExecutionParentRef::fanout_slot),
+                                slot_item.as_ref(),
+                            )
+                        })
+                        .unwrap_or_default(),
+                    false,
+                ),
             };
             let scope_kind = match kind {
                 NodeKindName::Sequence => {
@@ -4204,12 +4351,12 @@ impl ExecutionTree {
                 let expansion =
                     crate::domain::workflow::FanoutExpansion::resolve(spec, &scope.parameters)
                         .map_err(|error| error.to_string())?;
-                if expansion.slot_count() == 0
-                    && self
-                        .node_execution(node_execution_id)
-                        .is_some_and(|node| node.inheritance.worktree_to_create().is_some())
-                {
-                    self.pending_empty_fanout = Some(node_execution_id.clone());
+                if expansion.slot_count() == 0 {
+                    self.replay_empty_fanout(
+                        node_execution_id,
+                        EmptyFanoutFact::Started { parallel_ancestor },
+                    )
+                    .map_err(|error| error.to_string())?;
                 }
                 if let Some(fanout) = self
                     .scope_mut(node_execution_id)
