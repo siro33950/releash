@@ -332,6 +332,11 @@ pub fn compose_agent_sessions(
             input.subscriptions.clone(),
         )
         .with_program_statuses(input.terminal.clone())
+        .with_subagent_transcripts(Arc::new(
+            crate::adaptor::gateway::provider_lifecycle::LocalSubagentTranscriptReader::new(
+                input.codex_home.clone(),
+            ),
+        ))
         .with_usage(usage.clone()),
     );
     let launch_gateway = Arc::new(LocalProviderAgentLaunchGateway::new(

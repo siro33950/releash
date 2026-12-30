@@ -902,6 +902,7 @@ nodes:
                     .clone(),
                 timestamp: 2.0,
                 fact: NodeFact::StopReceived(StopReceivedFact {
+                    activity_after_stop: Default::default(),
                     result_summary: None,
                     token_usage: None,
                 }),
@@ -982,6 +983,7 @@ nodes:
                     NodeKindName::Session,
                     3.0,
                     NodeFact::StopReceived(StopReceivedFact {
+                        activity_after_stop: Default::default(),
                         result_summary: None,
                         token_usage: None,
                     }),
@@ -1346,6 +1348,7 @@ pub(crate) mod round_trip_tests {
                     NodeKindName::Session,
                     4.0,
                     NodeFact::StopReceived(StopReceivedFact {
+                        activity_after_stop: Default::default(),
                         result_summary: None,
                         token_usage: None,
                     }),
@@ -1649,6 +1652,7 @@ pub(crate) mod terminal_fact_tests {
             (
                 3_000,
                 NodeFact::StopReceived(StopReceivedFact {
+                    activity_after_stop: Default::default(),
                     result_summary: Some("done".into()),
                     token_usage: None,
                 }),

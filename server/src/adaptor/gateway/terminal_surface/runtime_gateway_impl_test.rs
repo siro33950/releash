@@ -38,6 +38,7 @@ struct BlockingFirstEventSink {
 
 #[derive(Default)]
 struct RecordingEventSink {
+    changes: StdMutex<Vec<(String, u64)>>,
     events: StdMutex<Vec<TerminalSurfaceOutputEvent>>,
 }
 
@@ -1168,7 +1169,12 @@ fn test_checkpoint保存_技術的な失敗の性質とメッセージを保持�
 }
 
 impl TerminalSurfaceEventSink for RecordingEventSink {
-    fn program_status_changed(&self, _: &str, _: u64) {}
+    fn program_status_changed(&self, key: &str, generation: u64) {
+        self.changes
+            .lock()
+            .unwrap()
+            .push((key.to_owned(), generation));
+    }
     fn publish(&self, event: TerminalSurfaceOutputEvent) {
         self.events.lock().unwrap().push(event);
     }
@@ -1969,5 +1975,77 @@ fn test_端末状態_終了した世代の記録を保ち次の世代は空で�
     assert_eq!(
         gateway.program_statuses(2),
         Some(TerminalProgramStatuses::new(2.into()))
+    );
+}
+
+#[test]
+fn test_端末状態_購読がなくても分割された問い合わせに応答する() {
+    // Given
+    let (gateway, context, input) = paste_session(None);
+    let (send, reads) = start_controlled_reader(context);
+    // When
+    for bytes in [b"\x1b]7501;?\x1b".as_slice(), b"\\"] {
+        send.send(bytes).unwrap();
+        reads.recv().unwrap();
+    }
+    drop(send);
+    drop(gateway);
+    // Then
+    assert_eq!(
+        input.into_iter().flatten().collect::<Vec<_>>(),
+        b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\"
+    );
+}
+
+#[test]
+fn test_端末状態_workspaceでは問い合わせに応答しない() {
+    // Given
+    let (gateway, context, input) = paste_session(None);
+    {
+        let mut registry = gateway.registry.lock();
+        let mut surface = registry.remove(1).unwrap();
+        surface.owner = workspace_owner("/repo");
+        registry.insert(surface);
+    }
+    // When
+    answer_program_status_query(&context);
+    // Then
+    assert_eq!(input.try_recv(), Err(mpsc::TryRecvError::Empty));
+}
+
+#[test]
+fn test_端末状態_完全リセットで操作待ちを消して変更を通知する() {
+    // Given
+    let (gateway, mut context, _input) = paste_session(None);
+    let sink = Arc::new(RecordingEventSink::default());
+    context.event_sink = Some(sink.clone());
+    let (send, reads) = start_controlled_reader(context);
+    send.send(b"\x1b]7501;state=blocked\x07").unwrap();
+    reads.recv().unwrap();
+    assert!(gateway.program_statuses(1).unwrap().has_blocked());
+    sink.changes.lock().unwrap().clear();
+    // When
+    send.send(b"\x1bc").unwrap();
+    reads.recv().unwrap();
+    // Then
+    assert!(!gateway.program_statuses(1).unwrap().has_blocked());
+    assert_eq!(*sink.changes.lock().unwrap(), [("key".to_owned(), 1)]);
+}
+
+#[test]
+fn test_端末状態_一度の読み取りに含まれる問い合わせ件数分の応答を書き込む() {
+    // Given
+    let (gateway, context, input) = paste_session(None);
+    let (send, reads) = start_controlled_reader(context);
+    // When
+    send.send(b"\x1b]7501;?\x07\x1b]7501;?\x07").unwrap();
+    reads.recv().unwrap();
+    drop(send);
+    drop(gateway);
+    // Then
+    assert_eq!(
+        input.into_iter().flatten().collect::<Vec<_>>(),
+        b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\"
+            .repeat(2)
     );
 }

@@ -479,6 +479,8 @@ pub(crate) struct WorkspaceNodeClassification {
     /// 行の NodeExecution と、その NodeExecution が接続した Session の関わり。
     pub session: NodeSessionUse,
     pub completion_signals: NodeCompletionSignalState,
+    /// 新しい attempt に置き換えられた NodeExecution の行か。親の行の表示状態に数えず、Session が出す
+    /// 表示状態も持たない。
     pub hidden: bool,
 }
 
@@ -541,6 +543,9 @@ impl WorkspaceNodeClassification {
 
     /// 行のうち、Session が出す表示状態を決める。Session の行でなければ None を返す。
     ///
+    /// 新しい attempt に置き換えられた NodeExecution の行（`hidden`）は None を返す。Session をいま使っている
+    /// 行でも、活動が何であっても同じである。置き換えられた実行は進まず、利用者の対応が要るかは、後を継いだ
+    /// attempt の行が表すからである。
     /// Session を引き継がれた行（`NodeSessionUse::HandedOver`）は None を返す。その Session が出す表示状態は、
     /// Session をいま使っている NodeExecution の行にだけ出る。
     /// Session をまだ接続していない行（`NodeSessionUse::NotConnected`）は `Active` にする。
@@ -553,7 +558,7 @@ impl WorkspaceNodeClassification {
     /// 再開しても変わらない。
     fn session_classification(&self) -> Option<WorkspaceNodeStatusClassification> {
         use WorkspaceNodeStatusClassification as C;
-        if self.kind != WorkspaceNodeKind::WorkflowSession {
+        if self.hidden || self.kind != WorkspaceNodeKind::WorkflowSession {
             return None;
         }
         match self.session {

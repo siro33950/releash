@@ -156,11 +156,15 @@ impl AgentSessionRepository for MemoryAgentSessions {
         if let Some(gate) = gate {
             gate.notified().await;
         }
+        let reads = self.reads.lock().unwrap();
         let stored = self.stored.lock().unwrap();
-        if stored.session().id() != id {
+        let Some(session) = std::iter::once(&*stored)
+            .chain(reads.other_session.iter())
+            .map(|s| s.session())
+            .find(|s| s.id() == id)
+        else {
             return Ok(None);
         };
-        let session = stored.session();
         let fact = self.activity.lock().unwrap().map(|activity| {
             crate::domain::workflow::NodeFact::AgentActivityObserved(
                 crate::domain::workflow::AgentActivityObservedFact { activity },
@@ -178,7 +182,19 @@ impl AgentSessionRepository for MemoryAgentSessions {
         &self,
         observation: AcceptedActivityObservation,
         _caller_request_id: &str,
-    ) -> Result<(), AgentSessionRepositoryError> {
+    ) -> Result<crate::domain::agent_session::SessionActivityRecording, AgentSessionRepositoryError>
+    {
+        let fact = crate::domain::workflow::NodeFact::AgentActivityObserved(
+            crate::domain::workflow::AgentActivityObservedFact {
+                activity: observation.activity(),
+            },
+        );
+        let recording = crate::domain::agent_session::SessionActivityRecording::restore(
+            observation.agent_session_id().to_owned(),
+            observation.location().clone(),
+            observation.workspace().clone(),
+            [&fact],
+        );
         let mut reads = self.reads.lock().unwrap();
         if reads.remaining_save_failures > 0 {
             reads.remaining_save_failures -= 1;
@@ -194,7 +210,7 @@ impl AgentSessionRepository for MemoryAgentSessions {
         let mut stored = self.stored.lock().unwrap();
         *stored = VersionedAgentSession::restored(stored.session().clone(), stored.revision() + 1);
         *self.activity.lock().unwrap() = Some(observation.activity());
-        Ok(())
+        Ok(recording)
     }
 
     async fn remove(
@@ -259,10 +275,11 @@ impl ProviderExecutionTreeStopTransaction for MemoryWorkflowStops {
     ) -> Result<super::ProviderStopCommit, super::ProviderLifecycleIngressUsecaseError> {
         let received_stop = (!self.missing_tree).then(|| {
             if let Some(session) = &self.session {
-                *session.activity.lock().unwrap() = Some(AgentSessionActivity::AwaitingInstruction);
+                *session.activity.lock().unwrap() =
+                    Some(command.conversation_after_stop.activity());
             }
             crate::domain::workflow::ReceivedProviderStop::for_test(
-                command.agent_session_id.clone(),
+                command.conversation_after_stop.clone(),
             )
         });
         self.commits

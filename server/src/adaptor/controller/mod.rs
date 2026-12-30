@@ -10,6 +10,7 @@ pub(crate) mod provider_session_title;
 pub(crate) mod repository_scan;
 pub(crate) mod state;
 pub(crate) mod state_subscription;
+pub(crate) mod subagent_observer;
 pub(crate) mod terminal_checkpoint;
 pub(crate) mod terminal_subscription;
 pub(crate) mod terminal_surface_runtime;

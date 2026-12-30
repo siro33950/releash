@@ -336,7 +336,7 @@ pub async fn test_workspace_tree_query_作業中に終了した単独sessionは�
         .await
         .unwrap();
     sessions
-        .observe_process_exit(session_id, Some(0), "observe-exit-before-resume")
+        .observe_process_exit(session_id, None, Some(0), "observe-exit-before-resume")
         .await
         .unwrap();
     sessions
@@ -562,6 +562,7 @@ pub async fn test_workspace_tree_query_stop事実と後続活動を一覧と詳�
             &store,
             &meta,
             &NodeFact::StopReceived(StopReceivedFact {
+                activity_after_stop: Default::default(),
                 result_summary: None,
                 token_usage: None,
             }),
@@ -624,6 +625,7 @@ pub async fn test_workspace_tree_query_stop事実と後続活動を一覧と詳�
                 &reopened,
                 &meta,
                 &NodeFact::StopReceived(StopReceivedFact {
+                    activity_after_stop: Default::default(),
                     result_summary: None,
                     token_usage: None,
                 }),

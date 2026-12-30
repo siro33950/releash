@@ -923,7 +923,10 @@ mod signals {
         {
             let commits = transaction.commits.lock().unwrap();
             assert_eq!(commits.len(), 1);
-            assert_eq!(commits[0].0.agent_session_id, "agent-workflow-stop");
+            assert_eq!(
+                commits[0].0.conversation_after_stop.agent_session_id(),
+                "agent-workflow-stop"
+            );
             assert_eq!(commits[0].0.tree_id, "workflow-1");
             assert_eq!(commits[0].0.node_execution_id, "node-execution-1");
             assert_eq!(commits[0].0.binding_id, armed.binding_id());
@@ -1555,7 +1558,10 @@ mod signals {
         assert_eq!(result, ProviderLifecycleIngressResult::Applied);
         let commits = transaction.commits.lock().unwrap();
         assert_eq!(commits.len(), 1);
-        assert_eq!(commits[0].0.agent_session_id, "agent-standalone-stop");
+        assert_eq!(
+            commits[0].0.conversation_after_stop.agent_session_id(),
+            "agent-standalone-stop"
+        );
         assert_eq!(commits[0].0.tree_id, "agent-standalone-stop");
         assert_eq!(commits[0].0.node_execution_id, "agent-standalone-stop");
     }
@@ -2307,7 +2313,7 @@ async fn test_端末通知_会話がなければ活動を読まず変更しな�
 }
 
 #[tokio::test]
-async fn test_端末通知_claudeは活動を保ち同じ版の再通知と再照合で会話を読み直さない() {
+async fn test_端末通知_claudeの確認画面を反映し同じ版の再通知と再照合で会話を読み直さない() {
     // Given
     let terminal = Arc::new(Terminal::default());
     let (usecase, repository, _, _) =
@@ -2334,11 +2340,18 @@ async fn test_端末通知_claudeは活動を保ち同じ版の再通知と再�
             .unwrap();
         // Then
         if blocked {
-            assert!(first.is_empty());
+            assert_eq!(first, [("find_for_activity", "session".into())]);
+            assert_eq!(activity, Some(AgentSessionActivity::AwaitingAnswer));
         } else {
-            assert_eq!(first, [("find", "session".into())]);
+            assert_eq!(
+                first,
+                [
+                    ("find", "session".into()),
+                    ("find_for_activity", "session".into())
+                ]
+            );
+            assert_eq!(activity, Some(AgentSessionActivity::AwaitingInstruction));
         }
-        assert_eq!(activity, Some(AgentSessionActivity::AwaitingInstruction));
         assert!(repository.reads.lock().unwrap().calls.is_empty());
         assert_eq!(*repository.activity.lock().unwrap(), activity);
     }
@@ -2416,10 +2429,15 @@ async fn test_端末の再照合_反映済みか未通知の会話の排他を�
         *repository.activity.lock().unwrap() = Some(AgentSessionActivity::Working);
         let guard = ingress.sessions.lock_operation("first").await.unwrap();
         if !unreported {
-            ingress.sessions.stop_received_after_program_statuses(
-                &ReceivedProviderStop::for_test("first"),
-                &terminal.records[&first],
-            );
+            ingress
+                .sessions
+                .stop_received(ReceivedProviderStop::for_test(
+                    ingress.sessions.conversation_after_stop(
+                        "first",
+                        Some(&terminal.records[&first]),
+                        BackgroundWorkAtStop::NotReported,
+                    ),
+                ));
         }
         // When
         for owner in usecase.reconciliation_targets() {
@@ -2491,10 +2509,15 @@ async fn test_端末通知_排他を待つ間に停止を受領した版で指�
     assert!(futures_util::poll!(&mut receive).is_pending());
     let statuses = terminal.current_program_statuses(&owner).unwrap();
     *repository.activity.lock().unwrap() = Some(AgentSessionActivity::AwaitingInstruction);
-    ingress.sessions.stop_received_after_program_statuses(
-        &ReceivedProviderStop::for_test("session"),
-        &statuses,
-    );
+    ingress
+        .sessions
+        .stop_received(ReceivedProviderStop::for_test(
+            ingress.sessions.conversation_after_stop(
+                "session",
+                Some(&statuses),
+                BackgroundWorkAtStop::NotReported,
+            ),
+        ));
     drop(guard);
     receive.await.unwrap();
     // Then
@@ -2506,4 +2529,407 @@ async fn test_端末通知_排他を待つ間に停止を受領した版で指�
         *repository.activity.lock().unwrap(),
         Some(AgentSessionActivity::AwaitingInstruction)
     );
+}
+
+#[tokio::test]
+async fn test_子の記録_停止前の読取失敗でも停止を保存し次の照合で終了を反映する() {
+    use crate::domain::agent_session::SubagentTurn;
+    use crate::domain::failure::TechnicalFailure;
+    struct Reader(std::sync::atomic::AtomicUsize);
+    #[async_trait::async_trait]
+    impl ProviderSubagentTranscriptReader for Reader {
+        async fn current_turn(
+            &self,
+            _: ProviderKind,
+            _: &str,
+        ) -> Result<Option<SubagentTurn>, TechnicalFailure> {
+            if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                Err(TechnicalFailure {
+                    nature: TechnicalFailureNature::Other,
+                    message: "test".into(),
+                })
+            } else {
+                Ok(Some(SubagentTurn::Ended))
+            }
+        }
+    }
+    // Given
+    let (ingress, repo, slot, capability, stop) =
+        ProviderLifecycleIngressUsecase::with_running_child(Arc::new(Reader(0.into()))).await;
+    // When
+    let result = ingress.receive(&slot, &capability, stop).await;
+    // Then
+    assert_eq!(result, Ok(ProviderLifecycleIngressResult::Applied));
+    assert_eq!(
+        *repo.activity.lock().unwrap(),
+        Some(AgentSessionActivity::Working)
+    );
+    // When
+    let failures = ingress.observe_awaited_subagents("first").await;
+    // Then
+    assert!(matches!(
+        failures.as_slice(),
+        [ProviderLifecycleIngressUsecaseError::Technical(_)]
+    ));
+    assert_eq!(
+        *repo.activity.lock().unwrap(),
+        Some(AgentSessionActivity::Working)
+    );
+    // When
+    let failures = ingress.observe_awaited_subagents("read").await;
+    // Then
+    assert!(failures.is_empty());
+    assert_eq!(
+        *repo.activity.lock().unwrap(),
+        Some(AgentSessionActivity::AwaitingInstruction)
+    );
+    assert!(ingress.sessions.sessions_awaiting_subagents().is_empty());
+}
+
+#[tokio::test]
+async fn test_子の通知_認可した許可待ちと進行と終了だけを記録する() {
+    use crate::domain::provider_lifecycle::ProviderPayloadInterpretation;
+    // Given
+    let (status, repo, ingress, _) = program_status_fixture_with_tree(
+        Arc::new(Terminal::default()),
+        ProviderKind::Claude,
+        false,
+        false,
+    );
+    drop(status);
+    let mut ingress = Arc::into_inner(ingress).unwrap();
+    let slot = ProviderLifecycleSlotId::new("slot").unwrap();
+    let scope = ProviderLifecycleScope::new("session").unwrap();
+    let armed = ingress
+        .lifecycle
+        .arm(slot.clone(), ProviderKind::Claude, scope.clone())
+        .await
+        .unwrap();
+    let start = ProviderLifecycleSignal::session_started(
+        armed.binding_id(),
+        ProviderKind::Claude,
+        scope.clone(),
+        "provider",
+        Some("/transcript"),
+    )
+    .unwrap();
+    ingress
+        .receive(&slot, armed.capability(), start)
+        .await
+        .unwrap();
+    for notice in [
+        SubagentNotice::AwaitsPermission,
+        SubagentNotice::Progressed,
+        SubagentNotice::AwaitsPermission,
+        SubagentNotice::Stopped,
+    ] {
+        let waiting = notice == SubagentNotice::AwaitsPermission;
+        ingress.interpreter = Arc::new(PayloadInterpreter {
+            calls: Default::default(),
+            result: Ok(ProviderPayloadInterpretation::SubagentNoticed {
+                subagent: SubagentId::parse("child").unwrap(),
+                notice,
+            }),
+        });
+        let input = || ProviderPayloadInput {
+            provider: ProviderKind::Claude,
+            binding_id: armed.binding_id(),
+            scope: scope.clone(),
+            payload: b"child",
+        };
+        let before = *repo.activity.lock().unwrap();
+        // When
+        let denied = ingress
+            .receive_payload(&slot, "invalid", input())
+            .await
+            .unwrap();
+        // Then
+        assert!(matches!(
+            denied,
+            (ProviderLifecycleIngressResult::Rejected(_), false)
+        ));
+        assert_eq!(*repo.activity.lock().unwrap(), before);
+        // When
+        let accepted = ingress
+            .receive_payload(&slot, armed.capability(), input())
+            .await
+            .unwrap();
+        // Then
+        assert_eq!(accepted, (ProviderLifecycleIngressResult::Applied, false));
+        assert_eq!(
+            *repo.activity.lock().unwrap(),
+            Some(if waiting {
+                AgentSessionActivity::AwaitingAnswer
+            } else {
+                AgentSessionActivity::AwaitingInstruction
+            })
+        );
+    }
+}
+
+impl ProviderLifecycleIngressUsecase {
+    pub(crate) async fn stopped_with_child(
+        reader: Arc<dyn ProviderSubagentTranscriptReader>,
+    ) -> (
+        Arc<Self>,
+        Arc<MemoryAgentSessions>,
+        Result<ProviderLifecycleIngressResult, ProviderLifecycleIngressUsecaseError>,
+    ) {
+        let (ingress, repo, slot, capability, stop) = Self::with_running_child(reader).await;
+        let result = ingress.receive(&slot, &capability, stop).await;
+        (Arc::new(ingress), repo, result)
+    }
+
+    async fn with_running_child(
+        reader: Arc<dyn ProviderSubagentTranscriptReader>,
+    ) -> (
+        Self,
+        Arc<MemoryAgentSessions>,
+        ProviderLifecycleSlotId,
+        String,
+        ProviderLifecycleSignal,
+    ) {
+        let (status, repo, ingress) = program_status_fixture(Arc::new(Terminal::default()), false);
+        drop(status);
+        let ingress = Arc::into_inner(ingress)
+            .unwrap()
+            .with_subagent_transcripts(reader);
+        let slot = ProviderLifecycleSlotId::new("slot").unwrap();
+        let scope = ProviderLifecycleScope::new("session").unwrap();
+        let armed = ingress
+            .lifecycle
+            .arm(slot.clone(), ProviderKind::Codex, scope.clone())
+            .await
+            .unwrap();
+        let start = ProviderLifecycleSignal::session_started(
+            armed.binding_id(),
+            ProviderKind::Codex,
+            scope.clone(),
+            "provider",
+            Some("/transcript"),
+        )
+        .unwrap();
+        ingress
+            .receive(&slot, armed.capability(), start)
+            .await
+            .unwrap();
+        ingress
+            .receive_subagent_notice(
+                &slot,
+                armed.capability(),
+                ProviderKind::Codex,
+                armed.binding_id(),
+                &scope,
+                SubagentId::parse("child").unwrap(),
+                SubagentNotice::Started {
+                    transcript_ref: "child.jsonl".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let stop = ProviderLifecycleSignal::stop_observed(
+            armed.binding_id(),
+            ProviderKind::Codex,
+            scope,
+            "provider",
+            None,
+        )
+        .unwrap();
+        (ingress, repo, slot, armed.capability().to_owned(), stop)
+    }
+}
+
+#[tokio::test]
+async fn test_停止の認可_無効な通知では子の記録を読まず活動を変えない() {
+    struct Reader;
+    #[async_trait::async_trait]
+    impl ProviderSubagentTranscriptReader for Reader {
+        async fn current_turn(
+            &self,
+            _: ProviderKind,
+            _: &str,
+        ) -> Result<
+            Option<crate::domain::agent_session::SubagentTurn>,
+            crate::domain::failure::TechnicalFailure,
+        > {
+            panic!("拒否する通知で会話の記録を読んだ")
+        }
+    }
+    // Given
+    let (ingress, repo, slot, _, stop) =
+        ProviderLifecycleIngressUsecase::with_running_child(Arc::new(Reader)).await;
+    let activity = *repo.activity.lock().unwrap();
+    // When
+    let result = ingress.receive(&slot, "invalid", stop).await.unwrap();
+    // Then
+    assert!(matches!(
+        result,
+        ProviderLifecycleIngressResult::Rejected(_)
+    ));
+    assert_eq!(*repo.activity.lock().unwrap(), activity);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_子の照合_先の会話の排他待ちが次の会話の終了を妨げない() {
+    use crate::domain::agent_session::SubagentTurn;
+    #[derive(Default)]
+    struct Reader(std::sync::Mutex<Vec<String>>);
+    #[async_trait::async_trait]
+    impl ProviderSubagentTranscriptReader for Reader {
+        async fn current_turn(
+            &self,
+            _: ProviderKind,
+            path: &str,
+        ) -> Result<Option<SubagentTurn>, crate::domain::failure::TechnicalFailure> {
+            let mut reads = self.0.lock().unwrap();
+            reads.push(path.to_owned());
+            Ok(Some(if reads.len() == 1 {
+                SubagentTurn::Running
+            } else {
+                SubagentTurn::Ended
+            }))
+        }
+    }
+    // Given
+    let (status, repo, ingress) = program_status_fixture(Arc::new(Terminal::default()), false);
+    drop(status);
+    let reader = Arc::new(Reader::default());
+    let ingress = Arc::into_inner(ingress)
+        .unwrap()
+        .with_subagent_transcripts(reader.clone());
+    repo.add_waiting_session("other", false);
+    for id in ["session", "other"] {
+        ingress
+            .sessions
+            .observe_subagent_notice(
+                id,
+                SubagentId::parse("child").unwrap(),
+                SubagentNotice::Started {
+                    transcript_ref: id.into(),
+                },
+                "start",
+            )
+            .await
+            .unwrap();
+        let stop =
+            ingress
+                .sessions
+                .conversation_after_stop(id, None, BackgroundWorkAtStop::NotReported);
+        ingress
+            .sessions
+            .stop_received(ReceivedProviderStop::for_test(stop));
+    }
+    let ids = ingress.sessions.sessions_awaiting_subagents();
+    assert_eq!(ids.len(), 2);
+    let guard = ingress.hold_session_operation(&ids[0]).await;
+    // When
+    for (request, expected) in [("running", &ids[..]), ("ended", &ids[..1])] {
+        let failures = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            ingress.observe_awaited_subagents(request),
+        )
+        .await
+        .expect("別の会話の排他待ちで照合が止まった");
+        // Then
+        assert!(failures.is_empty());
+        assert!(reader.0.lock().unwrap().iter().all(|path| path == &ids[1]));
+        assert_eq!(ingress.sessions.sessions_awaiting_subagents(), expected);
+    }
+    // When
+    drop(guard);
+    let failures = ingress.observe_awaited_subagents("retry").await;
+    // Then
+    assert!(failures.is_empty());
+    assert!(ingress.sessions.sessions_awaiting_subagents().is_empty());
+}
+
+#[tokio::test]
+async fn test_子の照合_終了と再開をまとめて反映し途中の指示待ちを保存も通知もしない() {
+    use crate::domain::agent_session::SubagentTurn;
+    use crate::test_support::state_subscription::{changes, take_changes};
+    struct Reader;
+    #[async_trait::async_trait]
+    impl ProviderSubagentTranscriptReader for Reader {
+        async fn current_turn(
+            &self,
+            _: ProviderKind,
+            path: &str,
+        ) -> Result<Option<SubagentTurn>, crate::domain::failure::TechnicalFailure> {
+            Ok(Some(match path {
+                "a" => SubagentTurn::Ended,
+                "b" => SubagentTurn::Running,
+                _ => panic!("unexpected transcript"),
+            }))
+        }
+    }
+    // Given
+    let (status, repo, ingress) = program_status_fixture(Arc::new(Terminal::default()), false);
+    drop(status);
+    let ingress = Arc::into_inner(ingress)
+        .unwrap()
+        .with_subagent_transcripts(Arc::new(Reader));
+    for id in ["a", "b"] {
+        ingress
+            .sessions
+            .observe_subagent_notice(
+                "session",
+                SubagentId::parse(id).unwrap(),
+                SubagentNotice::Started {
+                    transcript_ref: id.into(),
+                },
+                "start",
+            )
+            .await
+            .unwrap();
+    }
+    ingress
+        .sessions
+        .observe_subagent_turns(
+            "session",
+            &[(SubagentId::parse("b").unwrap(), SubagentTurn::Ended)],
+            "end",
+        )
+        .await
+        .unwrap();
+    let stop = ingress.sessions.conversation_after_stop(
+        "session",
+        None,
+        BackgroundWorkAtStop::NotReported,
+    );
+    assert_eq!(stop.activity(), AgentSessionActivity::Working);
+    *repo.activity.lock().unwrap() = Some(stop.activity());
+    ingress
+        .sessions
+        .stop_received(ReceivedProviderStop::for_test(stop));
+    let mut notifications = changes(&ingress.subscriptions);
+    let revision = repo.stored.lock().unwrap().revision();
+    let reads = repo.reads_for("session");
+    // When
+    let failures = ingress.observe_awaited_subagents("swap").await;
+    // Then
+    assert!(failures.is_empty());
+    assert_eq!(repo.reads_for("session"), reads + 2);
+    assert_eq!(repo.stored.lock().unwrap().revision(), revision);
+    assert_eq!(
+        *repo.activity.lock().unwrap(),
+        Some(AgentSessionActivity::Working)
+    );
+    assert!(take_changes(&mut notifications).is_empty());
+    // When
+    let last = ingress
+        .sessions
+        .observe_subagent_turns(
+            "session",
+            &[(SubagentId::parse("b").unwrap(), SubagentTurn::Ended)],
+            "last",
+        )
+        .await
+        .unwrap();
+    // Then
+    assert!(last.is_some());
+    assert_eq!(
+        *repo.activity.lock().unwrap(),
+        Some(AgentSessionActivity::AwaitingInstruction)
+    );
+    assert!(ingress.sessions.sessions_awaiting_subagents().is_empty());
 }

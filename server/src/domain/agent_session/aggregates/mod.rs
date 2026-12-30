@@ -1,6 +1,7 @@
 pub(crate) mod agent_session;
 mod agent_session_openings;
-mod reflected_program_statuses;
+mod conversation_progress;
+mod conversation_progresses;
 
 pub(crate) mod provider_registry;
 
@@ -17,8 +18,13 @@ pub(crate) use agent_session_openings::{
     AgentSessionAccess, AgentSessionOpeningTrial, AgentSessionOpenings, AgentSessionWithheldExit,
 };
 pub use agent_session_openings::{AgentSessionOpenFailure, AgentSessionOpenOutcome};
+pub(crate) use conversation_progress::{
+    ConversationNotice, ConversationProgress, ConversationReading, TranscribedSubagent,
+};
+pub(crate) use conversation_progresses::{
+    ConversationAdvance, ConversationAfterStop, ConversationProgresses,
+};
 pub(crate) use provider_registry::{
     ProviderAvailability, ProviderExecutable, ProviderRegistry, ProviderRegistryEntry,
     ProviderUnavailableReason, ResolvedProviderExecutable,
 };
-pub(crate) use reflected_program_statuses::ReflectedProgramStatuses;

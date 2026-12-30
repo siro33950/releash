@@ -81,6 +81,13 @@ pub trait ProviderAgentTerminalInputGateway: Send + Sync {
     ) -> Result<(), ProviderAgentTerminalGatewayError>;
 }
 
+/// AgentSession の Terminal と、そのプロセスが知らせた状態を観測する。
+///
+/// Terminal は、プロセスが Program Status Protocol（OSC 7501）の対応を問い合わせたら、自分で応答する。
+/// 利用者が Session のタブを開いているかによらない。画面を表示している client の応答を待たない。
+/// Claude は、起動時に 1 回だけ問い合わせ、端末が応答したときにだけ状態を知らせる。応答が無いと、
+/// Claude が起動時の確認画面で利用者を待っていることは、どこにも現れない。Codex は、問い合わせずに
+/// 状態を知らせる。
 pub(crate) trait ProviderAgentTerminalObservationGateway: Send + Sync {
     fn owner_for_runtime_generation(
         &self,

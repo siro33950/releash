@@ -269,7 +269,12 @@ pub async fn test_agent_session_repository_活動遷移だけをnode行へ追記
         .unwrap();
 
     // Then: 最後に観測した活動状態が復元される
-    assert!(loaded.observe(AgentSessionActivity::Working).is_none());
+    assert!(releashd::test_support::integration::sessions::observe(
+        loaded,
+        "agent-session-activity",
+        AgentSessionActivity::Working
+    )
+    .is_none());
 }
 
 #[tokio::test]
@@ -324,6 +329,7 @@ pub async fn test_agent_session_repository_process_exit前の活動を保持し�
     sessions
         .observe_process_exit(
             "agent-session-activity-exit",
+            None,
             Some(0),
             "activity-process-exit",
         )
@@ -445,6 +451,7 @@ pub async fn test_agent_session_repository_stop事実後のworking再観測をbo
         &store,
         &meta,
         &NodeFact::StopReceived(StopReceivedFact {
+            activity_after_stop: Default::default(),
             result_summary: None,
             token_usage: None,
         }),
@@ -458,9 +465,12 @@ pub async fn test_agent_session_repository_stop事実後のworking再観測をbo
         .await
         .unwrap()
         .unwrap();
-    assert!(restored
-        .observe(AgentSessionActivity::AwaitingInstruction)
-        .is_none());
+    assert!(releashd::test_support::integration::sessions::observe(
+        restored,
+        session_id,
+        AgentSessionActivity::AwaitingInstruction
+    )
+    .is_none());
 
     // When: Stop より後に Working を観測する
     let observation = sessions
@@ -1283,13 +1293,16 @@ pub async fn test_agent_session_repository_restore後も最後に観測した活
         .session_mut()
         .associate_provider_session("provider-session-restore-activity", None)
         .unwrap();
-    let observation = repository
-        .find_for_activity(saved.session().id())
-        .await
-        .unwrap()
-        .unwrap()
-        .observe(AgentSessionActivity::Working)
-        .unwrap();
+    let observation = releashd::test_support::integration::sessions::observe(
+        repository
+            .find_for_activity(saved.session().id())
+            .await
+            .unwrap()
+            .unwrap(),
+        saved.session().id(),
+        AgentSessionActivity::Working,
+    )
+    .unwrap();
     repository
         .save_activity(observation, "working")
         .await
@@ -1319,7 +1332,12 @@ pub async fn test_agent_session_repository_restore後も最後に観測した活
         .await
         .unwrap()
         .unwrap();
-    assert!(restored.observe(AgentSessionActivity::Working).is_none());
+    assert!(releashd::test_support::integration::sessions::observe(
+        restored,
+        "agent-session-restore-activity",
+        AgentSessionActivity::Working
+    )
+    .is_none());
     let activities = releashd::test_support::integration::workflow::read_tree_records(
         &store,
         "agent-session-restore-activity",
@@ -2813,7 +2831,7 @@ nodes:
         let stopped = tree
             .record_provider_stop(
                 &id,
-                session_id,
+                releashd::test_support::integration::sessions::conversation_after_stop(session_id),
                 &mut new_id,
                 &mut wf::new_definition_id,
                 now,

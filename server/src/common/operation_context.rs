@@ -48,6 +48,20 @@ impl OperationContext {
             clock: None,
         }
     }
+    pub(crate) fn with_cancellation(mut self, cancellation: Arc<dyn Cancellation>) -> Self {
+        struct Either(Arc<dyn Cancellation>, Arc<dyn Cancellation>);
+        impl Cancellation for Either {
+            fn is_cancelled(&self) -> bool {
+                self.0.is_cancelled() || self.1.is_cancelled()
+            }
+        }
+        self.cancellation = Some(match self.cancellation {
+            Some(parent) => Arc::new(Either(parent, cancellation)),
+            None => cancellation,
+        });
+        self
+    }
+
     pub fn with_deadline(&self, deadline: Deadline) -> Self {
         Self {
             deadline: Some(

@@ -7,6 +7,7 @@ fn test_活動観測_初回と変化と再開後の初回だけを受け付け�
     // Given
     let working = NodeFact::AgentActivityObserved(AgentActivityObservedFact { activity: Working });
     let stop = NodeFact::StopReceived(StopReceivedFact {
+        activity_after_stop: Default::default(),
         result_summary: None,
         token_usage: None,
     });
@@ -78,6 +79,7 @@ fn test_agent_session活動導出_終了と再開は活動を保ち観測時に�
     // Given
     let working = SessionActivity::default().observed(AgentSessionActivity::Working);
     let stop = NodeFact::StopReceived(StopReceivedFact {
+        activity_after_stop: Default::default(),
         result_summary: None,
         token_usage: None,
     });
@@ -122,6 +124,23 @@ fn test_端末の活動_最後の確認画面が閉じると会話の状態に�
         (Some(S::Blocked), AwaitingAnswer),
     ] {
         // Given
+        use crate::domain::{
+            agent_session::aggregates::{ConversationProgresses, ConversationReading},
+            provider_lifecycle::ProviderKind,
+            terminal_surface::entities::TerminalProgramStatuses,
+        };
+        let reported_by = |statuses: &TerminalProgramStatuses| {
+            ConversationProgresses::default()
+                .read(
+                    "agent",
+                    ConversationReading::ProgramStatuses {
+                        provider: ProviderKind::Codex,
+                        statuses,
+                    },
+                )
+                .unwrap()
+                .activity()
+        };
         let mut statuses = TerminalProgramStatuses::new(1.into());
         let screen = Id::parse("startup").unwrap();
         statuses.apply(Report::Set {
@@ -134,10 +153,39 @@ fn test_端末の活動_最後の確認画面が閉じると会話の状態に�
                 status,
             });
         }
-        assert_eq!(AgentSessionActivity::reported_by(&statuses), AwaitingAnswer);
+        assert_eq!(reported_by(&statuses), AwaitingAnswer);
         // When
         statuses.apply(Report::Clear { record: screen });
         // Then
-        assert_eq!(AgentSessionActivity::reported_by(&statuses), expected);
+        assert_eq!(reported_by(&statuses), expected);
     }
+}
+
+#[test]
+fn test_初回指示_再接続で停止時の活動を上書きしない() {
+    // Given
+    let mut attachment = crate::domain::workflow::SessionAttachedFact {
+        session_id: "s".into(),
+        provider_session_id: None,
+        transcript_ref: None,
+        initial_instruction_admitted: false,
+    };
+    let initial =
+        SessionActivity::default().after_fact(&NodeFact::SessionAttached(attachment.clone()));
+    attachment.initial_instruction_admitted = true;
+    let attached = NodeFact::SessionAttached(attachment);
+    // When
+    let launched = initial.after_fact(&attached);
+    let stopped = launched.after_fact(&NodeFact::StopReceived(StopReceivedFact {
+        result_summary: None,
+        token_usage: None,
+        activity_after_stop: AgentSessionActivity::AwaitingAnswer,
+    }));
+    // Then
+    assert_eq!(initial.current(), AgentSessionActivity::AwaitingInstruction);
+    assert_eq!(launched.current(), AgentSessionActivity::Working);
+    assert_eq!(
+        stopped.after_fact(&attached).current(),
+        AgentSessionActivity::AwaitingAnswer
+    );
 }

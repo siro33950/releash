@@ -378,6 +378,8 @@ fn push_result_facts(
             NodeFact::StopReceived(StopReceivedFact {
                 result_summary: None,
                 token_usage: None,
+                activity_after_stop:
+                    crate::domain::agent_session::AgentSessionActivity::AwaitingInstruction,
             }),
             end,
         );

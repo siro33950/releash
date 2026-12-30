@@ -601,10 +601,16 @@ pub struct SubmitReceivedFact {
     pub request_id: Option<String>,
 }
 
+/// 実行木が、provider の Stop を受け付けた事実。
 #[derive(Debug, Clone, PartialEq)]
 pub struct StopReceivedFact {
     pub result_summary: Option<String>,
     pub token_usage: Option<TokenUsage>,
+    /// Stop を受けた後の Session の活動。Stop を受けたときに、会話の進み具合から決めた値である
+    /// （`ConversationProgresses::stopped`）。親が応答を終えても、サブエージェントが動作中か、
+    /// サブエージェントが利用者の許可を待っている Session は、`AwaitingInstruction` にならない。
+    /// この値を持たない古い記録は、`AwaitingInstruction` として読む。
+    pub activity_after_stop: crate::domain::agent_session::AgentSessionActivity,
 }
 
 #[derive(Debug, Clone, PartialEq)]

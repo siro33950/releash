@@ -261,6 +261,8 @@ fn scoped_dynamic_fanout_records() -> Vec<crate::domain::workflow::NodeFactRecor
             NodeFact::StopReceived(StopReceivedFact {
                 result_summary: None,
                 token_usage: None,
+                activity_after_stop:
+                    crate::domain::agent_session::AgentSessionActivity::AwaitingInstruction,
             }),
         ] {
             push(206420 + index, "producer", Some(parent.clone()), fact);
@@ -308,6 +310,8 @@ fn scoped_dynamic_fanout_records() -> Vec<crate::domain::workflow::NodeFactRecor
             NodeFact::StopReceived(StopReceivedFact {
                 result_summary: None,
                 token_usage: None,
+                activity_after_stop:
+                    crate::domain::agent_session::AgentSessionActivity::AwaitingInstruction,
             }),
         ] {
             push(206440 + index, "judge", Some(parent.clone()), fact);
@@ -601,6 +605,8 @@ pub fn session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord>
             NodeFact::StopReceived(StopReceivedFact {
                 result_summary: None,
                 token_usage: None,
+                activity_after_stop:
+                    crate::domain::agent_session::AgentSessionActivity::AwaitingInstruction,
             }),
         ),
         (
@@ -859,6 +865,8 @@ pub fn isolated_session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFa
         NodeFact::StopReceived(StopReceivedFact {
             result_summary: None,
             token_usage: None,
+            activity_after_stop:
+                crate::domain::agent_session::AgentSessionActivity::AwaitingInstruction,
         }),
     ]
     .into_iter()

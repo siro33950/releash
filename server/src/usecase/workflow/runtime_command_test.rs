@@ -1,4 +1,6 @@
 pub(crate) mod tests {
+    use crate::test_support::agent_session::conversation_after_stop;
+
     use super::super::*;
     use std::sync::Mutex;
 
@@ -29,7 +31,7 @@ pub(crate) mod tests {
             assert_eq!(ProviderExecutionTreeStopTransaction::commit_provider_stop(
                 &usecase, ProviderExecutionTreeStopCommand {
                     tree_id: TREE.into(), node_execution_id: "node".into(),
-                    agent_session_id: "session".into(), binding_id: "binding".into(),
+                    conversation_after_stop: conversation_after_stop("session"), binding_id: "binding".into(),
                 }, Vec::new(),
             ).await.err().unwrap(), crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::InvalidInput);
             assert_eq!(
@@ -101,7 +103,7 @@ pub(crate) mod tests {
                     ProviderExecutionTreeStopCommand {
                         tree_id: TREE.into(),
                         node_execution_id: "node".into(),
-                        agent_session_id: "session".into(),
+                        conversation_after_stop: conversation_after_stop("session"),
                         binding_id: "binding".into(),
                     },
                     Vec::new(),
@@ -412,7 +414,7 @@ pub(crate) mod tests {
                     ProviderExecutionTreeStopCommand {
                         tree_id: TREE.into(),
                         node_execution_id: "node".into(),
-                        agent_session_id: "session".into(),
+                        conversation_after_stop: conversation_after_stop("session"),
                         binding_id: "binding".into(),
                     },
                     Vec::new(),
@@ -453,7 +455,7 @@ pub(crate) mod tests {
                 ProviderExecutionTreeStopCommand {
                     tree_id: TREE.into(),
                     node_execution_id: "node".into(),
-                    agent_session_id: "session".into(),
+                    conversation_after_stop: conversation_after_stop("session"),
                     binding_id: "binding".into(),
                 },
                 Vec::new(),

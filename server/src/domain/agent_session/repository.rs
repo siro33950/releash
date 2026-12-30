@@ -102,12 +102,17 @@ pub trait AgentSessionRepository: Send + Sync {
         caller_request_id: &str,
     ) -> Result<VersionedAgentSession, AgentSessionRepositoryError>;
 
-    /// 受け付けた活動の観測 `observation` を、それが持つ記録先に記録する。
+    /// 受け付けた活動の観測 `observation` を、それが持つ記録先に記録し、記録した後の、活動を
+    /// 記録する先を返す。
+    ///
+    /// 返す値の AgentSession、記録先、workspace は、`observation` が持つものである。返す値の活動は、
+    /// 記録した観測の事実から復元する（`SessionActivityRecording::restore`）。
+    /// 記録に失敗したら、その失敗を返す。
     async fn save_activity(
         &self,
         observation: AcceptedActivityObservation,
         caller_request_id: &str,
-    ) -> Result<(), AgentSessionRepositoryError>;
+    ) -> Result<SessionActivityRecording, AgentSessionRepositoryError>;
 
     async fn save_provider_session_title(
         &self,

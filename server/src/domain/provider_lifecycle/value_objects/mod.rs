@@ -13,7 +13,7 @@ pub(crate) mod scoped_provider_lifecycle_event;
 
 pub(crate) use armed_provider_lifecycle::ArmedProviderLifecycle;
 pub(crate) use issued_provider_lifecycle_credential::IssuedProviderLifecycleCredential;
-pub(crate) use provider_kind::{ActivitySource, ProviderKind};
+pub(crate) use provider_kind::{ActivitySource, BackgroundWorkSource, ProviderKind};
 pub(crate) use provider_lifecycle_capability_hash::ProviderLifecycleCapabilityHash;
 pub(crate) use provider_lifecycle_event::ProviderLifecycleEvent;
 pub(crate) use provider_lifecycle_ingress_result::ProviderLifecycleIngressResult;

@@ -118,13 +118,13 @@ Operation Surface は domain state を所有しない。同じ backend usecase �
 
 実行木に対する操作はアーカイブと復元だけである。アーカイブすると実行木のプロセスは止まり、実行木と Node の状態は保たれる。サーバはアーカイブ中の実行木を進めない。未完了の実行木を復元すると、続きから進められる。
 
-WorkflowExecution は木全体の `Running` / `Completed` を所有する。NodeExecution は `Running` / `WaitingApproval` / `Completed` と completion signal を所有する。新しい attempt が古い実行を置き換えると、古い実行は `Completed` になり、新しい実行の ID を保持する。プロセスの在否は状態と別に読み取り、終わっていない Node のプロセスが居ない場合は介入待ちとして分類する。workflow aggregate だけが transition を決める。
+WorkflowExecution は木全体の `Running` / `Completed` を所有する。NodeExecution は `Running` / `WaitingApproval` / `Completed` と completion signal を所有する。新しい attempt が古い実行を置き換えると、古い実行は `Completed` になり、新しい実行の ID を保持する。古い実行の行は、Session が出す色を持たない。プロセスの在否は状態と別に読み取り、終わっていない Node のプロセスが居ない場合は介入待ちとして分類する。workflow aggregate だけが transition を決める。
 
 ## Session の会話とプロセス
 
 同じ実行木で同じ定義の `singleton` の Session を呼び直すと、親の Sequence を実行し直した場合も、最初の会話と作業場所を引き継ぐ。隔離した worktree も作り直さない。`items` のある Fanout では item ごとに会話を分け、Fanout を実行し直すと新しい会話を始める。サーバは Node の完了時に、この Session のプロセスを止める。実行木の完了時には、利用者が Terminal を開いて起こしたプロセスを止めず、アーカイブ時に止める。次に呼ばれたときにプロセスが居なければ、同じ会話でプロセスを起こす。`transient` では呼び出しごとに会話を始め、Node の完了時にプロセスを止める。
 
-呼び出しごとに行と Artifact が残る。会話の Terminal、Session が出す色、利用者が Session に付けた名前を持つのは、その会話を最後に使った呼び出しの行だけである。次の呼び出しが会話を引き継ぐと、持つ行はその呼び出しの行に替わる。引き継ぐまでは、前の呼び出しの行が持つ。それより前の行は Terminal を開かず、その呼び出しの Artifact を出す。会話を作り直すと、新しい会話は作り直した呼び出しの行が持ち、前の会話は前の行が持ち続ける。初回だけ facet の指示を送り、以後は今回の入力と提出手順を送る。実行木は、開始時に、定義が参照する facet の本文を記録する。facet の指示は、この本文から組み立てる。開始の後に facet のファイルが変わっても、サーバを再起動しても、実行木をアーカイブして復元しても、同じ本文を使う。サーバは受け付けを記録してから書き込む。再起動後は未受付の入力だけを届ける。提出した応答が終わると今回の Node が完了する。提出せずに応答を終えると介入待ちになる。
+呼び出しごとに行と Artifact が残る。会話の Terminal、Session が出す色、利用者が Session に付けた名前を持つのは、その会話を最後に使った呼び出しの行だけである。次の呼び出しが会話を引き継ぐと、持つ行はその呼び出しの行に替わる。引き継ぐまでは、前の呼び出しの行が持つ。それより前の行は Terminal を開かず、その呼び出しの Artifact を出す。会話を作り直すと、新しい会話は作り直した呼び出しの行が持ち、前の会話は前の行が持ち続ける。初回だけ facet の指示を送り、以後は今回の入力と提出手順を送る。実行木は、開始時に、定義が参照する facet の本文を記録する。facet の指示は、この本文から組み立てる。開始の後に facet のファイルが変わっても、サーバを再起動しても、実行木をアーカイブして復元しても、同じ本文を使う。サーバは受け付けを記録してから書き込む。再起動後は未受付の入力だけを届ける。提出した応答が終わると今回の Node が完了する。提出せずに応答を終えると介入待ちになる。ただし、応答を終えた後も AgentSession の活動状態が `Working` の間は、介入待ちにならない。
 
 Resume 操作はない。サーバが不在のプロセスを起こすのは、アーカイブされていない Session の Terminal を開くとき、または workflow が再呼び出しの入力を渡すときだけである。
 Terminal を開くときとは、client が Session のタブを表示して、その Session の配信の購読を始めるときである。
@@ -151,6 +151,16 @@ Node の詳細には、押せない状態で Retry が表示される。
 ### AgentSession
 
 AgentSession は provider、provider session identity、opaque transcript reference、Terminal ownership、open / paused / archived lifecycle、および agent の活動状態を持つ。活動状態は `Working` / `AwaitingAnswer` / `AwaitingInstruction` の3値であり、lifecycle とは独立して AgentSession が所有する。NodeExecution / WorkflowExecution はこの活動状態を持たない。conversation 本文と provider UI は provider CLI / transcript が所有する。単独 Session の lifecycle も実行木から分離した別の作業モデルにはしない。
+
+活動状態は、会話の進み具合から決まる。
+会話の進み具合は、Session の会話そのもの（親）の応答の様子、サブエージェントの様子、provider が Terminal に知らせている状態からなる。
+サブエージェントは、provider が親から起こして、親とは別に動かすエージェントである。
+最初の指示を渡して起動した AgentSession の活動状態は、接続した時点から `Working` である。
+指示を渡さずに開いた AgentSession の活動状態は、利用者が最初の入力を送るまで `AwaitingInstruction` である。
+親が応答を正常に終えたときに、サブエージェント（Claude では、Claude の workflow を含む）が動作中なら、活動状態は `Working` のままである。
+親かサブエージェントが、利用者の回答、許可、操作を待っている間、活動状態は `AwaitingAnswer` である。
+会話の進み具合は agent_session が所有する。
+会話の進み具合は保存しない。サーバが再起動すると無くなり、保存した活動状態は、最後に決めた値のまま残る。
 
 サーバは、Terminal を開くときに、AgentSession を使える状態にする試みを始め、AgentSession ごとに、その試みの記録を持つ。
 記録が持つのは、試みが終わっていないことと、できずに終わったことと、その理由である。

@@ -219,3 +219,98 @@ async fn test_異常終了_再起動の依頼が失敗しても起動の紐付�
     assert_eq!(active, None);
     assert_eq!(*fixture.launches.cleanups.lock().unwrap(), ["agent"]);
 }
+
+#[tokio::test]
+async fn test_プロセス終了_保存に成功した世代の端末通知だけを反映対象から外す() {
+    use crate::domain::terminal_surface::TerminalProgramStatusesVersion;
+    // Given
+    let fixture = before_conversation();
+    let sessions = &fixture.lifecycle.sessions;
+    let exited = TerminalProgramStatusesVersion::new(7.into(), 1);
+    let next = TerminalProgramStatusesVersion::new(8.into(), 1);
+    // When
+    let failed = fixture
+        .lifecycle
+        .observe_process_exit("agent", 7, Some(1), "failed")
+        .await;
+    // Then
+    assert!(failed.is_err());
+    assert!(sessions.awaits_program_statuses("agent", exited));
+    // When
+    fixture
+        .repository
+        .save_success
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    fixture
+        .lifecycle
+        .observe_process_exit("agent", 7, Some(1), "exit")
+        .await
+        .unwrap();
+    // Then
+    assert!(!sessions.awaits_program_statuses("agent", exited));
+    assert!(sessions.awaits_program_statuses("agent", next));
+}
+
+#[tokio::test]
+async fn test_終了後の再照合_終了直前に保存できなかった端末の記録で活動を上書きしない() {
+    use crate::domain::agent_session::AgentSessionActivity;
+    use crate::domain::terminal_surface::{
+        entities::TerminalProgramStatuses, ProgramStatus, ProgramStatusRecordId,
+        ProgramStatusReport,
+    };
+    use crate::usecase::agent_session::{
+        test_helpers::resume_fixture, AgentSessionUsecaseError, SessionResumeOutcome,
+    };
+    use std::sync::atomic::Ordering;
+
+    // Given
+    let fixture = resume_fixture(SessionResumeOutcome::ConversationResumed);
+    let sessions = &fixture.sessions;
+    let session = sessions
+        .program_status_session("agent")
+        .await
+        .unwrap()
+        .unwrap();
+    let mut statuses = TerminalProgramStatuses::new(7.into());
+    statuses.apply(ProgramStatusReport::Set {
+        record: ProgramStatusRecordId::root(),
+        status: ProgramStatus::Blocked,
+    });
+    let saves = &fixture.repository.save_success;
+    {
+        let _operation = sessions.lock_operation("agent").await.unwrap();
+        saves.store(true, Ordering::SeqCst);
+        sessions
+            .observe_activity("agent", AgentSessionActivity::Working, "working")
+            .await
+            .unwrap();
+        saves.store(false, Ordering::SeqCst);
+        for request in ["status", "before-exit"] {
+            let result = sessions
+                .observe_program_statuses("agent", session.clone(), &statuses, request)
+                .await;
+            assert!(matches!(result, Err(AgentSessionUsecaseError::Unavailable)));
+        }
+    }
+    assert!(sessions.awaits_program_statuses("agent", statuses.version()));
+    saves.store(true, Ordering::SeqCst);
+
+    // When
+    fixture
+        .lifecycle
+        .observe_process_exit("agent", 7, Some(0), "exit")
+        .await
+        .unwrap();
+    let _operation = sessions.lock_operation("agent").await.unwrap();
+    let result = sessions
+        .observe_program_statuses("agent", session, &statuses, "reconcile")
+        .await
+        .unwrap();
+
+    // Then
+    assert!(!sessions.awaits_program_statuses("agent", statuses.version()));
+    assert!(result.is_none());
+    let saved = fixture.repository.observations.lock().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].activity(), AgentSessionActivity::Working);
+}

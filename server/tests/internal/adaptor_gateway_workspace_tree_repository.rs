@@ -340,6 +340,7 @@ fn reported_fanout_events(execution_id: &str, workspace: &str) -> Vec<PendingNod
     facts.append(
         REPORTED_FANOUT_CHILD_1_ID,
         NodeFact::StopReceived(wf::StopReceivedFact {
+            activity_after_stop: Default::default(),
             result_summary: None,
             token_usage: None,
         }),
@@ -397,6 +398,7 @@ fn reported_fanout_events(execution_id: &str, workspace: &str) -> Vec<PendingNod
     facts.append(
         REPORTED_FIX_STEP_ID,
         NodeFact::StopReceived(wf::StopReceivedFact {
+            activity_after_stop: Default::default(),
             result_summary: None,
             token_usage: None,
         }),
@@ -470,6 +472,7 @@ fn reported_fanout_events(execution_id: &str, workspace: &str) -> Vec<PendingNod
     facts.append(
         REPORTED_FANOUT_CHILD_2_ID,
         NodeFact::StopReceived(wf::StopReceivedFact {
+            activity_after_stop: Default::default(),
             result_summary: None,
             token_usage: None,
         }),
@@ -732,6 +735,7 @@ fn dynamic_fanout_with_sequence_child_events(
     facts.append(
         &format!("{execution_id}-source"),
         NodeFact::StopReceived(wf::StopReceivedFact {
+            activity_after_stop: Default::default(),
             result_summary: None,
             token_usage: None,
         }),
@@ -1003,6 +1007,7 @@ pub async fn test_ツリー読み出し_command形のsession成果物を含む�
             facts.append(
                 &node_execution_id,
                 NodeFact::StopReceived(wf::StopReceivedFact {
+                    activity_after_stop: Default::default(),
                     result_summary: None,
                     token_usage: None,
                 }),
@@ -2179,6 +2184,7 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                         request_id: None,
                     }),
                     NodeFact::StopReceived(StopReceivedFact {
+                        activity_after_stop: Default::default(),
                         result_summary: None,
                         token_usage: None,
                     }),

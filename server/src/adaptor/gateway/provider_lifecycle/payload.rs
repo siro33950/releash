@@ -1,4 +1,4 @@
-use crate::domain::agent_session::AgentSessionActivity;
+use crate::domain::agent_session::{AgentSessionActivity, BackgroundTaskKind, SubagentNotice};
 use crate::domain::provider_lifecycle::{
     ProviderKind, ProviderLifecycleScope, ProviderLifecycleSignal, ProviderPayloadError,
     ProviderPayloadInterpretation, ProviderPayloadInterpreter,
@@ -25,8 +25,18 @@ pub(crate) fn parse_provider_payload(
 ) -> Result<ProviderPayloadInterpretation, ProviderPayloadError> {
     let payload = serde_json::from_slice::<ProviderPayload>(payload)
         .map_err(|_| ProviderPayloadError::InvalidPayload)?;
-    if provider == ProviderKind::Claude && payload.agent_id.is_some() {
-        return Ok(ProviderPayloadInterpretation::Subagent);
+    if let Some(id) = payload.agent_id.as_deref() {
+        let notice = match payload.hook_event_name.as_str() {
+            "SubagentStart" => match payload.transcript_path {
+                Some(transcript_ref) => SubagentNotice::Started { transcript_ref },
+                None => return Ok(ProviderPayloadInterpretation::Subagent),
+            },
+            "PermissionRequest" => SubagentNotice::AwaitsPermission,
+            "PreToolUse" | "PostToolUse" => SubagentNotice::Progressed,
+            "SubagentStop" => SubagentNotice::Stopped,
+            _ => return Ok(ProviderPayloadInterpretation::Subagent),
+        };
+        return ProviderPayloadInterpretation::subagent(provider, id, notice).map_err(Into::into);
     }
     let transcript_ref = payload.transcript_path.as_deref();
 
@@ -42,12 +52,13 @@ pub(crate) fn parse_provider_payload(
             .map_err(Into::into)
         }
         (ProviderKind::Claude | ProviderKind::Codex, "Stop") => {
-            ProviderLifecycleSignal::stop_observed(
+            return ProviderPayloadInterpretation::stop(
                 binding_id,
                 provider,
                 scope,
                 payload.session_id,
                 transcript_ref,
+                &payload.background_tasks,
             )
             .map_err(Into::into)
         }
@@ -116,6 +127,8 @@ fn is_question_tool(tool_name: &str) -> bool {
 
 #[derive(Debug, Deserialize)]
 struct ProviderPayload {
+    #[serde(default, deserialize_with = "background_tasks")]
+    background_tasks: Vec<BackgroundTaskKind>,
     session_id: String,
     #[serde(default)]
     transcript_path: Option<String>,
@@ -128,6 +141,24 @@ struct ProviderPayload {
     agent_id: Option<String>,
     #[serde(default)]
     tool_name: Option<String>,
+}
+
+fn background_tasks<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<BackgroundTaskKind>, D::Error> {
+    #[derive(Deserialize)]
+    struct Task {
+        r#type: String,
+    }
+    Ok(Option::<Vec<Task>>::deserialize(deserializer)?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|task| match task.r#type.as_str() {
+            "subagent" => BackgroundTaskKind::Subagent,
+            "workflow" => BackgroundTaskKind::ProviderWorkflow,
+            _ => BackgroundTaskKind::Other,
+        })
+        .collect())
 }
 
 #[cfg(test)]

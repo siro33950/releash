@@ -84,6 +84,24 @@ impl TerminalSurfaceOwner {
         }
     }
 
+    /// 持ち主が AgentSession なら、その AgentSession の ID を返す。workspace と、workspace の Terminal
+    /// では、None を返す。持ち主の種類を見分けるのは、この型の操作だけである。
+    pub fn agent_session_id(&self) -> Option<&str> {
+        match self {
+            Self::Session { session_id, .. } => Some(session_id),
+            Self::Workspace { .. } | Self::WorkspaceTerminal { .. } => None,
+        }
+    }
+
+    /// この持ち主の Terminal で、provider が Terminal に知らせる状態（OSC 7501）を受け付けるか。
+    ///
+    /// 受け付けるのは、持ち主が AgentSession の Terminal だけである。workspace の Terminal では、
+    /// 受け付けない。受け付ける Terminal だけ、provider の状態の問い合わせに応答し、知らせた状態を
+    /// AgentSession の活動に反映する。問い合わせに応答するかと、活動に反映するかは、どちらもこれで決める。
+    pub fn accepts_program_status(&self) -> bool {
+        self.agent_session_id().is_some()
+    }
+
     pub fn stable_key(&self) -> String {
         let workspace = self.workspace_identity().as_str();
         match self {

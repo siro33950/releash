@@ -62,6 +62,7 @@ async fn stored_meta(store: &Arc<LocalEventStore>, tree: &str, node: &str) -> fa
 
 fn stopped() -> NodeFact {
     NodeFact::StopReceived(facts::StopReceivedFact {
+        activity_after_stop: Default::default(),
         result_summary: None,
         token_usage: None,
     })
@@ -570,7 +571,10 @@ pub async fn test_workflow永続化_本番構成で起動と完了の記録か�
             let recorded = control
                 .record_provider_stop(
                     ProviderExecutionTreeStopCommand {
-                        agent_session_id: snapshot.connected_session(&node.id).unwrap().to_owned(),
+                        conversation_after_stop:
+                            releashd::test_support::integration::sessions::conversation_after_stop(
+                                snapshot.connected_session(&node.id).unwrap(),
+                            ),
                         tree_id: execution_id.clone(),
                         node_execution_id: node.id.to_string(),
                         binding_id: "binding-persistence-test".into(),
@@ -921,7 +925,10 @@ pub async fn test_実行木archive_終了済みは状態を保持しrestoreで�
                 .runtime
                 .commit_provider_stop(
                     ProviderExecutionTreeStopCommand {
-                        agent_session_id: state.connected_session(&node.id).unwrap().to_owned(),
+                        conversation_after_stop:
+                            releashd::test_support::integration::sessions::conversation_after_stop(
+                                state.connected_session(&node.id).unwrap(),
+                            ),
                         tree_id: id.clone(),
                         node_execution_id: node.id.to_string(),
                         binding_id: "archive-complete".into(),
@@ -1505,7 +1512,8 @@ pub async fn test_記録からの操作_完了済み単独sessionは再開後も
     let recorded = control
         .record_provider_stop(
             ProviderExecutionTreeStopCommand {
-                agent_session_id: id.into(),
+                conversation_after_stop:
+                    releashd::test_support::integration::sessions::conversation_after_stop(id),
                 tree_id: id.into(),
                 node_execution_id: id.into(),
                 binding_id: "binding-resumed".into(),
@@ -1679,6 +1687,7 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
             ),
             NodeFact::StopReceived(
                 releashd::test_support::integration::workflow::StopReceivedFact {
+                    activity_after_stop: Default::default(),
                     result_summary: None,
                     token_usage: None,
                 },
@@ -2115,6 +2124,7 @@ pub async fn test_commit結果不明_一部や別内容は競合とし保存済�
             pending(
                 3.0,
                 wf::NodeFact::StopReceived(wf::StopReceivedFact {
+                    activity_after_stop: Default::default(),
                     result_summary: None,
                     token_usage: None,
                 }),
@@ -2258,6 +2268,7 @@ pub async fn test_commit競合_候補作成後に外部が保存した事実を�
         &records[0].meta,
         &NodeFact::StopReceived(
             releashd::test_support::integration::workflow::StopReceivedFact {
+                activity_after_stop: Default::default(),
                 result_summary: None,
                 token_usage: None,
             },
@@ -3357,7 +3368,10 @@ pub async fn test_provider停止_完了済みworkflowと単独sessionはプロ�
     // Given
     let fixture = sequential_runtime_effect_fixture().await;
     let workflow_stop = ProviderExecutionTreeStopCommand {
-        agent_session_id: fixture.first_agent_session_id.clone(),
+        conversation_after_stop:
+            releashd::test_support::integration::sessions::conversation_after_stop(
+                &fixture.first_agent_session_id,
+            ),
         tree_id: fixture.execution_id.clone(),
         node_execution_id: fixture.first_node_execution_id.clone(),
         binding_id: "binding-completed-workflow".to_string(),
@@ -3503,7 +3517,10 @@ pub async fn test_provider停止_完了済みworkflowと単独sessionはプロ�
         .control_plane
         .record_provider_stop(
             ProviderExecutionTreeStopCommand {
-                agent_session_id: standalone_id.to_string(),
+                conversation_after_stop:
+                    releashd::test_support::integration::sessions::conversation_after_stop(
+                        standalone_id,
+                    ),
                 tree_id: standalone_id.to_string(),
                 node_execution_id: standalone_id.to_string(),
                 binding_id: "binding-completed-standalone".to_string(),
@@ -4691,7 +4708,7 @@ nodes:
                     let recorded = control_plane
                         .record_provider_stop(
                             ProviderExecutionTreeStopCommand {
-                                agent_session_id: node_session_id.to_string(),
+                                conversation_after_stop: releashd::test_support::integration::sessions::conversation_after_stop(node_session_id),
                                 tree_id: execution_id,
                                 node_execution_id: node_execution_id.to_string(),
                                 binding_id: "binding-stop-during-activation".to_string(),
@@ -5106,7 +5123,10 @@ nodes:
             fixture: &RuntimeEffectFixture,
         ) -> ProviderExecutionTreeStopCommand {
             ProviderExecutionTreeStopCommand {
-                agent_session_id: EFFECT_AGENT_SESSION_ID.to_string(),
+                conversation_after_stop:
+                    releashd::test_support::integration::sessions::conversation_after_stop(
+                        EFFECT_AGENT_SESSION_ID,
+                    ),
                 tree_id: fixture.execution_id.clone(),
                 node_execution_id: fixture.node_execution_id.clone(),
                 binding_id: "binding-effect-test".to_string(),
@@ -5285,7 +5305,10 @@ nodes:
                 .control_plane
                 .record_provider_stop(
                     ProviderExecutionTreeStopCommand {
-                        agent_session_id: session_id.to_string(),
+                        conversation_after_stop:
+                            releashd::test_support::integration::sessions::conversation_after_stop(
+                                session_id,
+                            ),
                         tree_id: session_id.to_string(),
                         node_execution_id: session_id.to_string(),
                         binding_id: "binding-reserved-before-commit".to_string(),
@@ -5611,7 +5634,10 @@ nodes:
                 .control_plane
                 .record_provider_stop(
                     ProviderExecutionTreeStopCommand {
-                        agent_session_id: standalone_id.to_string(),
+                        conversation_after_stop:
+                            releashd::test_support::integration::sessions::conversation_after_stop(
+                                standalone_id,
+                            ),
                         tree_id: standalone_id.to_string(),
                         node_execution_id: standalone_id.to_string(),
                         binding_id: "binding-standalone-stop".to_string(),
@@ -5888,7 +5914,10 @@ nodes:
                 .control_plane
                 .record_provider_stop(
                     ProviderExecutionTreeStopCommand {
-                        agent_session_id: fixture.first_agent_session_id.clone(),
+                        conversation_after_stop:
+                            releashd::test_support::integration::sessions::conversation_after_stop(
+                                &fixture.first_agent_session_id,
+                            ),
                         tree_id: fixture.execution_id.clone(),
                         node_execution_id: fixture.first_node_execution_id.clone(),
                         binding_id: "binding-order-test".to_string(),

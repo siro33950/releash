@@ -1174,6 +1174,7 @@ impl AgentSessionLaunchUsecase {
             .observe_process_exit(
                 agent_session_id,
                 None,
+                None,
                 &format!("{}.paused", request.caller_request_id),
             )
             .await

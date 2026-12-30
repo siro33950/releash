@@ -379,7 +379,12 @@ async fn test_引き継ぎ_実行木の追記後に索引から三回目の接�
         .unwrap();
         // When
         let recording = repo.find_for_activity("agent").await.unwrap().unwrap();
-        let observation = recording.observe(AgentSessionActivity::Working).unwrap();
+        let observation = releashd::test_support::integration::sessions::observe(
+            recording,
+            "agent",
+            AgentSessionActivity::Working,
+        )
+        .unwrap();
         // Then
         assert_eq!(
             observation.location(),
@@ -398,9 +403,12 @@ async fn test_引き継ぎ_実行木の追記後に索引から三回目の接�
     repo.save(current, "pause").await.unwrap();
     // When
     let recording = repo.find_for_activity("agent").await.unwrap().unwrap();
-    let observation = recording
-        .observe(AgentSessionActivity::AwaitingAnswer)
-        .unwrap();
+    let observation = releashd::test_support::integration::sessions::observe(
+        recording,
+        "agent",
+        AgentSessionActivity::AwaitingAnswer,
+    )
+    .unwrap();
     assert!(matches!(
         repo.save_activity(observation.clone(), " ").await,
         Err(AgentSessionRepositoryError::InvalidRequest)

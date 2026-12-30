@@ -393,7 +393,7 @@ fn submit_implementation(
     let stopped = execution
         .record_provider_stop(
             id,
-            &session_id,
+            releashd::test_support::integration::sessions::conversation_after_stop(&session_id),
             new_id,
             &mut wf::new_definition_id,
             timestamp,
@@ -434,7 +434,9 @@ fn settle_session_leaf(
     let stopped = execution
         .record_provider_stop(
             &node,
-            node_execution_id,
+            releashd::test_support::integration::sessions::conversation_after_stop(
+                node_execution_id,
+            ),
             new_id,
             &mut wf::new_definition_id,
             timestamp,

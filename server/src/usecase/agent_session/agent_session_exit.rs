@@ -36,7 +36,7 @@ impl AgentSessionExitUsecase {
     ) -> Option<TerminalSurfaceOwner> {
         self.terminal
             .owner_for_runtime_generation(session_key, runtime_generation)
-            .filter(|owner| matches!(owner, TerminalSurfaceOwner::Session { .. }))
+            .filter(|owner| owner.agent_session_id().is_some())
     }
 
     pub(crate) fn exited_sessions(
@@ -45,7 +45,7 @@ impl AgentSessionExitUsecase {
         self.terminal
             .exited_session_owners()
             .into_iter()
-            .filter(|(_, owner, _)| matches!(owner, TerminalSurfaceOwner::Session { .. }))
+            .filter(|(_, owner, _)| owner.agent_session_id().is_some())
     }
 
     pub(crate) fn exit_code(&self, owner: &TerminalSurfaceOwner) -> Option<i32> {
@@ -59,7 +59,7 @@ impl AgentSessionExitUsecase {
         exit_code: Option<i32>,
         caller_request_id: &str,
     ) -> Result<(), AgentSessionLifecycleUsecaseError> {
-        let TerminalSurfaceOwner::Session { session_id, .. } = owner else {
+        let Some(session_id) = owner.agent_session_id() else {
             return Ok(());
         };
         self.sessions

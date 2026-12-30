@@ -488,6 +488,34 @@ pub mod process {
     pub use crate::infrastructure::process::search_path::SearchPathSource;
 }
 pub mod providers {
+    pub use crate::domain::agent_session::SubagentTurn;
+    pub struct SubagentReader(
+        crate::adaptor::gateway::provider_lifecycle::LocalSubagentTranscriptReader,
+    );
+    impl SubagentReader {
+        pub fn new(home: &std::path::Path) -> Self {
+            Self(
+                crate::adaptor::gateway::provider_lifecycle::LocalSubagentTranscriptReader::new(
+                    home.to_path_buf(),
+                ),
+            )
+        }
+        pub async fn read(
+            &self,
+            path: &std::path::Path,
+        ) -> Result<Option<SubagentTurn>, crate::domain::failure::TechnicalFailure> {
+            use crate::domain::agent_session::ProviderSubagentTranscriptReader;
+            self.0
+                .current_turn(ProviderKind::Codex, path.to_str().unwrap())
+                .await
+        }
+    }
+    pub async fn subagent_turn(
+        home: &std::path::Path,
+        path: &std::path::Path,
+    ) -> Result<Option<SubagentTurn>, crate::domain::failure::TechnicalFailure> {
+        SubagentReader::new(home).read(path).await
+    }
     pub use crate::adaptor::gateway::provider_lifecycle::LocalProviderPayloadInterpreter;
     pub use crate::usecase::provider_lifecycle::ingress::ProviderPayloadInput;
     pub use crate::usecase::provider_lifecycle::ingress::ProviderPayloadReceiver;
@@ -599,6 +627,28 @@ pub mod review {
     pub use crate::domain::code::value_objects::review::ReviewBase;
 }
 pub mod sessions {
+    pub use crate::test_support::agent_session::conversation_after_stop;
+    pub fn observe(
+        recording: SessionActivityRecording,
+        id: &str,
+        activity: crate::domain::agent_session::AgentSessionActivity,
+    ) -> Option<AcceptedActivityObservation> {
+        use crate::domain::agent_session::{
+            aggregates::{ConversationNotice, ConversationProgresses},
+            ObservedConversationAdvance,
+        };
+        let advance = ConversationProgresses::default()
+            .notified(id, ConversationNotice::ParentActivity(activity));
+        match recording
+            .observe_advance(advance)
+            .expect("matching session")
+        {
+            ObservedConversationAdvance::Unrecorded(candidate) => {
+                Some(candidate.observation().clone())
+            }
+            ObservedConversationAdvance::AlreadyRecorded(_) => None,
+        }
+    }
     pub use crate::domain::agent_session::aggregates::AgentSessionOpenFailure;
     pub type AgentSessionAccess = crate::domain::agent_session::aggregates::AgentSessionAccess<
         crate::usecase::agent_session::AgentSessionLifecycleUsecaseError,

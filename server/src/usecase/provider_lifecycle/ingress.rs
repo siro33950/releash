@@ -1,11 +1,16 @@
 use crate::domain::provider_usage::UsageError;
 use std::sync::Arc;
 
-use crate::domain::agent_session::aggregates::AgentSessionMutationOutcome;
+use crate::domain::agent_session::aggregates::{
+    AgentSessionMutationOutcome, ConversationAfterStop,
+};
 use crate::domain::agent_session::repository::{
     AgentSessionRepositoryError, VersionedAgentSession,
 };
-use crate::domain::agent_session::{AgentSessionActivity, ProviderAgentTerminalObservationGateway};
+use crate::domain::agent_session::{
+    AgentSessionActivity, BackgroundWorkAtStop, ProviderAgentTerminalObservationGateway,
+    ProviderSubagentTranscriptReader, SubagentId, SubagentNotice,
+};
 use crate::domain::provider_lifecycle::{
     ProviderLifecycleIngressResult, ProviderLifecycleSignal, ProviderLifecycleSignalKind,
     ProviderLifecycleSlotId, ScopedProviderLifecycleEvent,
@@ -31,6 +36,18 @@ pub enum ProviderLifecycleIngressUsecaseError {
     Corrupt,
 }
 
+impl ProviderLifecycleIngressUsecaseError {
+    pub(crate) fn retryable(&self) -> bool {
+        use ProviderLifecycleIngressUsecaseError::*;
+        match self {
+            StorageUnavailable | Conflict => true,
+            Store(error) => crate::usecase::failure::next_attempt(error.into()).is_some(),
+            Technical(error) => crate::usecase::failure::next_attempt(error.into()).is_some(),
+            InvalidInput | Payload(_) | Corrupt => false,
+        }
+    }
+}
+
 #[async_trait::async_trait]
 pub trait ProviderSessionStartTransaction: Send + Sync {
     async fn commit_session_started(
@@ -43,10 +60,12 @@ pub trait ProviderSessionStartTransaction: Send + Sync {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderExecutionTreeStopCommand {
-    pub agent_session_id: String,
     pub tree_id: String,
     pub node_execution_id: String,
     pub binding_id: String,
+    /// Stop を受けた後の会話の進み具合の候補。Stop を受けた AgentSession と、Stop の後の活動を持つ。
+    /// 実行木が、Stop と一緒に受け取る（`WorkflowExecution::record_provider_stop`）。
+    pub conversation_after_stop: ConversationAfterStop,
 }
 
 /// provider の Stop を記録したあとに行う、実行木を先へ進める処理。
@@ -103,6 +122,8 @@ pub struct ProviderLifecycleIngressUsecase {
     usage: Option<Arc<crate::usecase::provider_usage::ProviderUsageUsecase>>,
     /// provider が Terminal に知らせている状態の記録を読む先。渡されていなければ、記録は読まない。
     terminal: Option<Arc<dyn ProviderAgentTerminalObservationGateway>>,
+    /// サブエージェントの会話の記録を読む先。渡されていなければ、記録は読まない。
+    subagent_transcripts: Option<Arc<dyn ProviderSubagentTranscriptReader>>,
 }
 
 pub struct ProviderPayloadInput<'a> {
@@ -124,8 +145,9 @@ pub trait ProviderPayloadReceiver: Send + Sync {
     ) -> Result<ProviderLifecycleIngressResult, ProviderLifecycleIngressUsecaseError>;
     /// provider の通知を解釈し、Session に反映する。
     ///
-    /// Session に反映しない通知（`ProviderPayloadInterpretation` の `Signal` 以外）は、何も変えずに
-    /// `(Ignored, false)` を返す。反映する通知は、signal を受けた結果と、その signal が開始通知かを返す。
+    /// Session に反映しない通知（`ProviderPayloadInterpretation` の `Subagent`、
+    /// `SessionStartWithoutTranscript`、`HookActivityNotUsed`）は、何も変えずに `(Ignored, false)` を返す。
+    /// 反映する通知は、受けた結果と、その通知が開始通知かを返す。
     async fn receive_payload(
         &self,
         slot_id: &ProviderLifecycleSlotId,
@@ -159,7 +181,20 @@ impl ProviderLifecycleIngressUsecase {
             subscriptions,
             usage: None,
             terminal: None,
+            subagent_transcripts: None,
         }
+    }
+
+    /// サブエージェントの会話の記録を読む先を渡す。
+    ///
+    /// 渡していない間、サブエージェントの応答の様子は変わらない。サーバを組み立てるときは、会話の記録を
+    /// 読む実装を渡す。
+    pub(crate) fn with_subagent_transcripts(
+        mut self,
+        subagent_transcripts: Arc<dyn ProviderSubagentTranscriptReader>,
+    ) -> Self {
+        self.subagent_transcripts = Some(subagent_transcripts);
+        self
     }
 
     /// provider が Terminal に知らせている状態の記録を読む先を渡す。
@@ -182,11 +217,53 @@ impl ProviderLifecycleIngressUsecase {
         self
     }
 
+    /// signal を受ける。Stop の signal は、背景の作業を知らせない Stop
+    /// （`BackgroundWorkAtStop::NotReported`）として受ける。
     pub async fn receive(
         &self,
         slot_id: &ProviderLifecycleSlotId,
         capability: &str,
         signal: ProviderLifecycleSignal,
+    ) -> Result<ProviderLifecycleIngressResult, ProviderLifecycleIngressUsecaseError> {
+        self.receive_signal(
+            slot_id,
+            capability,
+            signal,
+            BackgroundWorkAtStop::NotReported,
+        )
+        .await
+    }
+
+    /// signal を受ける。`background_work` は、Stop の通知から決めた背景の作業である。Stop の signal の
+    /// ときだけ使う。
+    ///
+    /// Stop の signal は、次の順に受ける。
+    /// 1. 通知が、その起動の紐付けのものかを確かめる（`ProviderLifecycleUsecase::authorize_usage`）。
+    ///    違えば、何も読まず、何も変えずに、拒否の結果を返す。2 が活動を記録するので、記録の前に
+    ///    確かめる。
+    /// 2. サブエージェントの会話の記録を読み、応答の様子を進める（[`Self::observe_subagent_turns`]）。
+    ///    親の応答の間に、サブエージェントが応答を終えたことと、応答を終えていたサブエージェントが
+    ///    次の応答を始めたことを、Stop の後の活動に数えるためである。Codex は、同じサブエージェントの
+    ///    2 回目以降の応答の開始を通知しない。
+    /// 3. Stop を記録する前に、Terminal の記録を読む。
+    /// 4. Stop を受けた後の会話の進み具合の候補を作る（`AgentSessionUsecase::conversation_after_stop`）。
+    /// 5. 候補を、Stop と一緒に実行木へ渡して記録する
+    ///    （`ProviderExecutionTreeStopCommand::conversation_after_stop`）。
+    /// 6. 実行木が Stop を受け付けたら、受け付けた Stop を渡して、会話の進み具合を、その Stop が持つ
+    ///    候補に替える（`AgentSessionUsecase::stop_received`）。受け付けなかったら、候補は残らない。
+    ///
+    /// 返すのは、Stop の受領の結果である。2 の失敗は、Stop の失敗として返さない。記録を読めなくても、
+    /// 3 から先へ進む。2 の失敗は、common の包み（`common::telemetry::warn_on_failure`）を 2 の呼び出しに
+    /// 掛けて記録する。この手順の中では、ログを書かない。読めなかったサブエージェントの様子は、
+    /// 変わらない。
+    /// サブエージェントの会話の記録を読めるかは、Stop を受け付けるかと、Node が完了するかに関わらない。
+    /// 通知元が受け取る結果を、今までどおり、Stop の受領の結果だけで決めるためである。
+    async fn receive_signal(
+        &self,
+        slot_id: &ProviderLifecycleSlotId,
+        capability: &str,
+        signal: ProviderLifecycleSignal,
+        background_work: BackgroundWorkAtStop,
     ) -> Result<ProviderLifecycleIngressResult, ProviderLifecycleIngressUsecaseError> {
         let provider = signal.provider();
         let agent_session_id = signal.scope().agent_session_id().to_string();
@@ -268,12 +345,25 @@ impl ProviderLifecycleIngressUsecase {
                         .ok_or(ProviderLifecycleIngressUsecaseError::InvalidInput)?;
                     let tree_location = session.session().tree_location().clone();
                     let transaction = self.execution_tree_stop_transaction.clone();
-                    let command = ProviderExecutionTreeStopCommand {
-                        agent_session_id,
-                        tree_id: tree_location.tree_id().to_string(),
-                        node_execution_id: tree_location.node_execution_id().to_string(),
-                        binding_id,
-                    };
+                    let authorization = self
+                        .lifecycle
+                        .authorize_usage(slot_id, capability, &binding_id, provider, signal.scope())
+                        .await
+                        .map_err(ProviderLifecycleIngressUsecaseError::from)?;
+                    if let Err(reason) = authorization {
+                        return Ok(ProviderLifecycleIngressResult::Rejected(reason));
+                    }
+                    let _ = crate::common::telemetry::warn_on_failure(
+                        self.observe_subagent_turns(
+                            &agent_session_id,
+                            provider,
+                            &format!("provider-subagent-turn.{binding_id}"),
+                        ),
+                        "Observing subagent turns before Stop of AgentSession",
+                        &agent_session_id,
+                        |_| true,
+                    )
+                    .await;
                     // Stop を記録する前に、Terminal の記録を読む。実行木が Stop を記録したら、この版を
                     // 反映し終えた版にする。Stop より前に provider が知らせた状態は、Stop の後で読み直しても
                     // 反映しない。記録の後で読むと、Stop の後に知らせた状態まで反映しなくなる。
@@ -281,8 +371,20 @@ impl ProviderLifecycleIngressUsecase {
                         terminal
                             .current_program_statuses(&session.session().terminal_surface_owner())
                     });
+                    let conversation_after_stop = self.sessions.conversation_after_stop(
+                        &agent_session_id,
+                        statuses_before_stop.as_ref(),
+                        background_work,
+                    );
+                    let command = ProviderExecutionTreeStopCommand {
+                        tree_id: tree_location.tree_id().to_string(),
+                        node_execution_id: tree_location.node_execution_id().to_string(),
+                        binding_id,
+                        conversation_after_stop,
+                    };
                     let sessions = &self.sessions;
-                    self.lifecycle
+                    let (result, follow_up) = self
+                        .lifecycle
                         .receive_with_commit(
                             slot_id,
                             capability,
@@ -291,15 +393,14 @@ impl ProviderLifecycleIngressUsecase {
                                 let commit = transaction
                                     .commit_provider_stop(command, lifecycle_events)
                                     .await?;
-                                if let (Some(stop), Some(statuses)) =
-                                    (&commit.received_stop, &statuses_before_stop)
-                                {
-                                    sessions.stop_received_after_program_statuses(stop, statuses);
+                                if let Some(stop) = commit.received_stop {
+                                    sessions.stop_received(stop);
                                 }
                                 Ok::<_, ProviderLifecycleIngressUsecaseError>(commit.follow_up)
                             },
                         )
-                        .await?
+                        .await?;
+                    (result, follow_up)
                 };
                 if let Some(follow_up) = follow_up {
                     follow_up.await?;
@@ -399,11 +500,7 @@ impl ProviderLifecycleIngressUsecase {
         owner: &TerminalSurfaceOwner,
         caller_request_id: &str,
     ) -> Result<(), ProviderLifecycleIngressUsecaseError> {
-        let TerminalSurfaceOwner::Session {
-            session_id: agent_session_id,
-            ..
-        } = owner
-        else {
+        let Some(agent_session_id) = owner.agent_session_id() else {
             return Ok(());
         };
         let Some(terminal) = &self.terminal else {
@@ -447,8 +544,186 @@ impl ProviderLifecycleIngressUsecase {
         Ok(())
     }
 
+    /// サブエージェント `subagent` についての通知 `notice` を受ける。
+    ///
+    /// 通知を送った起動の紐付けと capability を確かめる（`ProviderLifecycleUsecase::authorize_usage`）。
+    /// 確かめられなければ、何も変えずに `Rejected` を返す。確かめられたら、通知を AgentSession の会話の
+    /// 進み具合に受けさせ（`AgentSessionUsecase::observe_subagent_notice`）、活動を記録したら worktree の
+    /// 購読へ知らせて、`Applied` を返す。
+    /// サブエージェントの通知は、provider lifecycle の event として記録しない。会話の進み具合は保存しない
+    /// 値であり、サブエージェントの会話の記録への参照は、Session の会話の記録への参照と違うからである。
+    #[allow(clippy::too_many_arguments)]
+    async fn receive_subagent_notice(
+        &self,
+        slot_id: &ProviderLifecycleSlotId,
+        capability: &str,
+        provider: crate::domain::provider_lifecycle::ProviderKind,
+        binding_id: &str,
+        scope: &crate::domain::provider_lifecycle::ProviderLifecycleScope,
+        subagent: SubagentId,
+        notice: SubagentNotice,
+    ) -> Result<ProviderLifecycleIngressResult, ProviderLifecycleIngressUsecaseError> {
+        let agent_session_id = scope.agent_session_id().to_string();
+        let _mutation = self.begin_session_mutation(&agent_session_id).await?;
+        let _operation = self
+            .sessions
+            .lock_operation(&agent_session_id)
+            .await
+            .map_err(map_session_error)?;
+        let authorization = self
+            .lifecycle
+            .authorize_usage(slot_id, capability, binding_id, provider, scope)
+            .await
+            .map_err(ProviderLifecycleIngressUsecaseError::from)?;
+        if let Err(reason) = authorization {
+            return Ok(ProviderLifecycleIngressResult::Rejected(reason));
+        }
+        let observation = self
+            .sessions
+            .observe_subagent_notice(
+                &agent_session_id,
+                subagent,
+                notice,
+                &format!(
+                    "provider-subagent-notice.{binding_id}.{}",
+                    self.identities.issue()
+                ),
+            )
+            .await
+            .map_err(map_session_error)?;
+        self.notify_activity(&observation);
+        Ok(ProviderLifecycleIngressResult::Applied)
+    }
+
+    /// サブエージェントの応答の終わりを待っている AgentSession
+    /// （`AgentSessionUsecase::sessions_awaiting_subagents`）について、サブエージェントの会話の記録を読み、
+    /// 活動に反映する。AgentSession ごと、サブエージェントごとの失敗を集めて返す。1 つの失敗で、ほかの
+    /// AgentSession と、同じ AgentSession のほかのサブエージェントの反映を止めない。
+    ///
+    /// 呼び出し側は、これを繰り返し呼ぶ。Codex のサブエージェントは、エラーで終えたときと、中断された
+    /// ときに、何も通知しない。応答の終わりは、会話の記録を読んだときに分かる。呼ぶ間隔は、終わってから
+    /// 活動に現れるまでの遅れになるだけで、活動を決める材料にはしない。
+    pub(crate) async fn observe_awaited_subagents(
+        &self,
+        caller_request_id: &str,
+    ) -> Vec<ProviderLifecycleIngressUsecaseError> {
+        use futures_util::StreamExt;
+        let mut pending = futures_util::stream::FuturesUnordered::new();
+        for id in self.sessions.sessions_awaiting_subagents() {
+            pending.push(async move {
+                self.observe_awaited_session_subagents(&id, caller_request_id)
+                    .await
+            });
+        }
+        let mut failures = Vec::new();
+        while let Some(result) = pending.next().await {
+            match result {
+                Ok(subagent_failures) => failures.extend(subagent_failures),
+                Err(error) => failures.push(error),
+            }
+        }
+        failures
+    }
+
+    /// AgentSession `agent_session_id` のサブエージェントの会話の記録を読み、活動に反映する
+    /// （[`Self::observe_subagent_turns`]）。サブエージェントごとの失敗を集めて返す。
+    /// AgentSession が無いときは、何も変えない。その AgentSession の workspace と worktree の変更を
+    /// 受け付けてから、Session の操作の排他を取る。hook の通知を受けるとき（[`Self::receive`]）と同じ順である。
+    /// Session の操作の排他は、待たない。すぐに取れなければ、何も読まず、何も変えずに終える。失敗には
+    /// しない。同じ Session の hook の通知を受けている間は取れない。その通知が Stop なら、Stop を受ける
+    /// 手順が会話の記録を読む。それ以外でも、次に呼ばれたときに読む。
+    /// 記録を読み始める前の失敗（AgentSession を読めない、worktree を削除している）は、失敗として返す。
+    async fn observe_awaited_session_subagents(
+        &self,
+        agent_session_id: &str,
+        caller_request_id: &str,
+    ) -> Result<Vec<ProviderLifecycleIngressUsecaseError>, ProviderLifecycleIngressUsecaseError>
+    {
+        let Some(session) = self
+            .sessions
+            .program_status_session(agent_session_id)
+            .await
+            .map_err(map_session_error)?
+        else {
+            return Ok(Vec::new());
+        };
+        let _mutation =
+            self.begin_worktree_mutations(&session.workspace, &session.worktree_path)?;
+        use futures_util::FutureExt;
+        let Some(operation) = self
+            .sessions
+            .lock_operation(agent_session_id)
+            .now_or_never()
+        else {
+            return Ok(Vec::new());
+        };
+        let _operation = operation.map_err(map_session_error)?;
+        Ok(self
+            .observe_subagent_turns(agent_session_id, session.provider, caller_request_id)
+            .await
+            .err()
+            .unwrap_or_default())
+    }
+
+    /// AgentSession `agent_session_id` の、会話の記録を読むサブエージェント
+    /// （`AgentSessionUsecase::transcribed_subagents`）の会話の記録を、すべて読む
+    /// （`ProviderSubagentTranscriptReader::current_turn`）。読めた応答の様子を、まとめて会話の進み具合に
+    /// 受けさせる（`AgentSessionUsecase::observe_subagent_turns`）。活動を記録したら、worktree の購読へ
+    /// 知らせる。記録する活動は、読めた様子をすべて受けた後の 1 つだけである。サブエージェントを
+    /// 1 つ受けるたびには記録しない。あるサブエージェントが応答を終え、別のサブエージェントが応答を
+    /// 始めていたときに、途中の活動を保存も通知もしないためである。
+    ///
+    /// 応答がまだ 1 件も記録されていないサブエージェントと、記録を読めなかったサブエージェントの
+    /// 様子は、変えない。記録を読めなかった失敗と、活動を記録できなかった失敗が 1 つでもあれば、
+    /// 集めて `Err` で返す。
+    /// 1 つの記録を読めなくても、ほかのサブエージェントの反映を止めない。
+    /// 記録を読む先が渡されていないときは、何も変えない。
+    /// 呼び出し元が、その Session の操作の排他を取っていること。
+    async fn observe_subagent_turns(
+        &self,
+        agent_session_id: &str,
+        provider: crate::domain::provider_lifecycle::ProviderKind,
+        caller_request_id: &str,
+    ) -> Result<(), Vec<ProviderLifecycleIngressUsecaseError>> {
+        let Some(transcripts) = &self.subagent_transcripts else {
+            return Ok(());
+        };
+        let mut failures = Vec::new();
+        let mut turns = Vec::new();
+        for subagent in self.sessions.transcribed_subagents(agent_session_id) {
+            match transcripts
+                .current_turn(provider, subagent.transcript_ref())
+                .await
+            {
+                Ok(Some(turn)) => turns.push((subagent.id().clone(), turn)),
+                Ok(None) => {}
+                Err(failure) => {
+                    failures.push(ProviderLifecycleIngressUsecaseError::Technical(failure))
+                }
+            }
+        }
+        match self
+            .sessions
+            .observe_subagent_turns(
+                agent_session_id,
+                &turns,
+                &format!("{caller_request_id}.{}", self.identities.issue()),
+            )
+            .await
+        {
+            Ok(Some(observation)) => self.notify_activity(&observation),
+            Ok(None) => {}
+            Err(error) => failures.push(map_session_error(error)),
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures)
+        }
+    }
+
     /// 活動 `activity` の観測を AgentSession に記録し、記録したら worktree の購読へ知らせる。
-    /// 記録するかは `AgentSessionUsecase::observe_activity` が決める。
+    /// 記録する活動は `AgentSessionUsecase::observe_activity` が決める。
     async fn record_activity(
         &self,
         agent_session_id: &str,
@@ -563,11 +838,33 @@ impl ProviderPayloadReceiver for ProviderLifecycleIngressUsecase {
         input: ProviderPayloadInput<'_>,
     ) -> Result<(ProviderLifecycleIngressResult, bool), ProviderLifecycleIngressUsecaseError> {
         use crate::domain::provider_lifecycle::ProviderPayloadInterpretation;
+        let scope = input.scope.clone();
         match self
             .interpreter
             .interpret(input.provider, input.binding_id, input.scope, input.payload)
             .map_err(ProviderLifecycleIngressUsecaseError::Payload)?
         {
+            ProviderPayloadInterpretation::Stop {
+                signal,
+                background_work,
+            } => Ok((
+                self.receive_signal(slot_id, capability, signal, background_work)
+                    .await?,
+                false,
+            )),
+            ProviderPayloadInterpretation::SubagentNoticed { subagent, notice } => Ok((
+                self.receive_subagent_notice(
+                    slot_id,
+                    capability,
+                    input.provider,
+                    input.binding_id,
+                    &scope,
+                    subagent,
+                    notice,
+                )
+                .await?,
+                false,
+            )),
             ProviderPayloadInterpretation::Subagent
             | ProviderPayloadInterpretation::SessionStartWithoutTranscript
             | ProviderPayloadInterpretation::HookActivityNotUsed => {

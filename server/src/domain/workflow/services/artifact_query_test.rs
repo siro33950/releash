@@ -105,6 +105,7 @@ impl Log {
         self.fact(
             id,
             NodeFact::StopReceived(StopReceivedFact {
+                activity_after_stop: Default::default(),
                 result_summary: None,
                 token_usage: None,
             }),

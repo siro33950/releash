@@ -497,11 +497,11 @@ async fn test_provider停止_永続化後の処理が同じsessionの操作lock�
                 received_stop: None,
                 follow_up: Box::pin(async move {
                     let _operation = sessions
-                        .lock_operation(&command.agent_session_id)
+                        .lock_operation(command.conversation_after_stop.agent_session_id())
                         .await
                         .unwrap();
                     let session = sessions
-                        .find(&command.agent_session_id)
+                        .find(command.conversation_after_stop.agent_session_id())
                         .await
                         .unwrap()
                         .unwrap();
@@ -511,7 +511,10 @@ async fn test_provider停止_永続化後の処理が同じsessionの操作lock�
                     );
                     let saved = events
                         .load_scope(
-                            &ProviderLifecycleScope::new(&command.agent_session_id).unwrap(),
+                            &ProviderLifecycleScope::new(
+                                command.conversation_after_stop.agent_session_id(),
+                            )
+                            .unwrap(),
                         )
                         .await
                         .unwrap();
@@ -733,4 +736,154 @@ async fn test_codex開始通知_会話ファイルのパスなしの通知が先
         )
     );
     host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_子の会話記録_作成前と追記中は確定行だけを読み最後の応答を返す() {
+    use releashd::test_support::integration::providers::{subagent_turn, SubagentTurn};
+    // Given
+    let home = tempdir().unwrap();
+    let sessions = home.path().join("sessions");
+    fs::create_dir(&sessions).unwrap();
+    let path = sessions.join("child.jsonl");
+    let read = || subagent_turn(home.path(), &path);
+    assert_eq!(read().await.unwrap(), None);
+    let start = r#"{"type":"event_msg","payload":{"type":"task_started"}}"#;
+    let end = r#"{"type":"event_msg","payload":{"type":"turn_aborted"}}"#;
+    let other = r#"{"type":"response_item","payload":{"type":"message","content":"private"}}"#;
+    // When
+    fs::write(&path, format!("{other}\n")).unwrap();
+    let unknown = read().await;
+    fs::write(&path, format!("{start}\nbroken\n{end}\n{other}\n")).unwrap();
+    let ended = read().await;
+    fs::write(&path, format!("{end}\n{start}\n{other}\npartial")).unwrap();
+    let running = read().await;
+    // Then
+    assert_eq!(unknown, Ok(None));
+    assert_eq!(ended, Ok(Some(SubagentTurn::Ended)));
+    assert_eq!(running, Ok(Some(SubagentTurn::Running)));
+    let outside = home.path().join("other.jsonl");
+    fs::write(&outside, format!("{start}\n")).unwrap();
+    assert!(subagent_turn(home.path(), &outside).await.is_err());
+}
+
+#[tokio::test]
+async fn test_子の会話記録_リンクをたどらず未完の巨大な行を無視する() {
+    use releashd::test_support::integration::providers::subagent_turn;
+    // Given
+    let home = tempdir().unwrap();
+    let sessions = home.path().join("sessions");
+    fs::create_dir(&sessions).unwrap();
+    let outside = home.path().join("outside");
+    fs::write(&outside, b"").unwrap();
+    let link = sessions.join("link");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let large = sessions.join("large");
+    fs::write(&large, vec![b'a'; 4 * 1024 * 1024 + 1]).unwrap();
+    // When
+    let linked = subagent_turn(home.path(), &link).await;
+    let oversized = subagent_turn(home.path(), &large).await;
+    // Then
+    assert!(linked.is_err());
+    assert_eq!(oversized, Ok(None));
+}
+
+#[tokio::test]
+async fn test_子の会話記録_大きな追記でも一度で再開と長い行の後の終了を読む() {
+    use releashd::test_support::integration::providers::{SubagentReader, SubagentTurn};
+    use std::io::Write;
+    // Given
+    let home = tempdir().unwrap();
+    let sessions = home.path().join("sessions");
+    fs::create_dir(&sessions).unwrap();
+    let path = sessions.join("child");
+    let reader = SubagentReader::new(home.path());
+    let mut file = fs::File::create(&path).unwrap();
+    let end = r#"{"type":"event_msg","payload":{"type":"turn_complete"}}"#;
+    let start = r#"{"type":"event_msg","payload":{"type":"turn_started"}}"#;
+    let record = format!(
+        r#"{{"type":"response_item","payload":"{}"}}"#,
+        "x".repeat(1024)
+    );
+    let batch = format!("{record}\n").repeat(4096);
+    writeln!(file, "{end}").unwrap();
+    assert_eq!(reader.read(&path).await, Ok(Some(SubagentTurn::Ended)));
+    // When
+    writeln!(file, "{end}\n{batch}{start}").unwrap();
+    let running = reader.read(&path).await;
+    writeln!(file, "{}\n{end}", "x".repeat(4 * 1024 * 1024 + 1)).unwrap();
+    let ended = reader.read(&path).await;
+    writeln!(file, "{start}\n{batch}{end}").unwrap();
+    let completed = reader.read(&path).await;
+    writeln!(file, "{start}").unwrap();
+    file.write_all(batch.as_bytes()).unwrap();
+    let resumed = reader.read(&path).await;
+    let unchanged = reader.read(&path).await;
+    // Then
+    assert_eq!(running, Ok(Some(SubagentTurn::Running)));
+    assert_eq!(ended, Ok(Some(SubagentTurn::Ended)));
+    assert_eq!(completed, Ok(Some(SubagentTurn::Ended)));
+    assert_eq!(resumed, Ok(Some(SubagentTurn::Running)));
+    assert_eq!(unchanged, resumed);
+}
+
+#[tokio::test]
+async fn test_子の会話記録_置換と切り詰めと同じ長さでの更新で前の位置を捨てる() {
+    use releashd::test_support::integration::providers::{SubagentReader, SubagentTurn};
+    // Given
+    let home = tempdir().unwrap();
+    let sessions = home.path().join("sessions");
+    fs::create_dir(&sessions).unwrap();
+    let path = sessions.join("child");
+    let reader = SubagentReader::new(home.path());
+    let start = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_started\"}}\n";
+    let end = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\"}}\n";
+    fs::write(&path, start).unwrap();
+    assert_eq!(reader.read(&path).await, Ok(Some(SubagentTurn::Running)));
+    // When
+    let other = sessions.join("replacement");
+    fs::write(&other, format!("{end}\n")).unwrap();
+    fs::rename(other, &path).unwrap();
+    let replaced = reader.read(&path).await;
+    fs::write(&path, start).unwrap();
+    let truncated = reader.read(&path).await;
+    fs::write(&path, end).unwrap();
+    fs::File::open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let rewritten = reader.read(&path).await;
+    // Then
+    assert_eq!(replaced, Ok(Some(SubagentTurn::Ended)));
+    assert_eq!(truncated, Ok(Some(SubagentTurn::Running)));
+    assert_eq!(rewritten, Ok(Some(SubagentTurn::Ended)));
+}
+
+#[tokio::test]
+async fn test_子の会話記録_未完の終了行が追記で完成すると同じ読み手が終了を返す() {
+    use releashd::test_support::integration::providers::{SubagentReader, SubagentTurn};
+    use std::io::Write;
+    // Given
+    let home = tempdir().unwrap();
+    let sessions = home.path().join("sessions");
+    fs::create_dir(&sessions).unwrap();
+    let path = sessions.join("child");
+    let reader = SubagentReader::new(home.path());
+    let mut file = fs::File::create(&path).unwrap();
+    writeln!(
+        file,
+        r#"{{"type":"event_msg","payload":{{"type":"turn_started"}}}}"#
+    )
+    .unwrap();
+    file.write_all(br#"{"type":"event_msg","payload":{"type":"turn_com"#)
+        .unwrap();
+    // When
+    let partial = reader.read(&path).await;
+    let unchanged = reader.read(&path).await;
+    file.write_all(b"plete\"}}\n").unwrap();
+    let completed = reader.read(&path).await;
+    // Then
+    assert_eq!(partial, Ok(Some(SubagentTurn::Running)));
+    assert_eq!(unchanged, partial);
+    assert_eq!(completed, Ok(Some(SubagentTurn::Ended)));
 }

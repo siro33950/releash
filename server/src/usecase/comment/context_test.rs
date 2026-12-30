@@ -125,7 +125,10 @@ impl AgentSessionRepository for FailedSessions {
         &self,
         _: crate::domain::agent_session::AcceptedActivityObservation,
         _: &str,
-    ) -> Result<(), crate::domain::agent_session::repository::AgentSessionRepositoryError> {
+    ) -> Result<
+        crate::domain::agent_session::SessionActivityRecording,
+        crate::domain::agent_session::repository::AgentSessionRepositoryError,
+    > {
         panic!("unexpected activity write")
     }
 

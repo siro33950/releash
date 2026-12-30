@@ -354,6 +354,12 @@ pub async fn compose(
     let agent_session_exit = agent_sessions.exit.clone();
     let provider_availability = agent_sessions.availability_reader.clone();
     let provider_lifecycle_ingress = agent_sessions.lifecycle_ingress.clone();
+    tokio::spawn(adaptor::controller::subagent_observer::observe_subagents(
+        provider_lifecycle_ingress.clone(),
+        Box::pin(infrastructure::timer::ticks(
+            std::time::Duration::from_secs(1),
+        )),
+    ));
     let provider_execution_tree_stops = agent_sessions.execution_tree_stops.clone();
     let started_execution_tree_registrations = agent_sessions.execution_tree_registrations.clone();
     let provider_session_title_ingestion = agent_sessions.provider_session_title_ingestion.clone();

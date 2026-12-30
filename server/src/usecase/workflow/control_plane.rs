@@ -740,10 +740,14 @@ impl WorkflowControlPlaneUsecase {
         let mut candidate = current.clone();
         let mut new_id = self.node_execution_id_source();
         let mut new_definition_id = self.definition_id_source();
+        let agent_session_id = command
+            .conversation_after_stop
+            .agent_session_id()
+            .to_string();
         let accepted = candidate
             .record_provider_stop(
                 &node_execution_id,
-                &command.agent_session_id,
+                command.conversation_after_stop,
                 &mut new_id,
                 &mut new_definition_id,
                 timestamp,
@@ -752,7 +756,7 @@ impl WorkflowControlPlaneUsecase {
                 rejection.into_workflow_error(
                     &command.tree_id,
                     &node_execution_id,
-                    &command.agent_session_id,
+                    &agent_session_id,
                 )
             })?;
         let outcome = accepted.advance;
