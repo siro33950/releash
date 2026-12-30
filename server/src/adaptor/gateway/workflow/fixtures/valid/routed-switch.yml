@@ -1,3 +1,4 @@
+---
 description: valid switch routing
 schemas:
   verdict:
@@ -15,27 +16,32 @@ nodes:
     sequence:
       children:
       - judge:
-          rules:
-          - switch:
-              on: decision
-              cases:
-                done: done
-                retry: retry
-      - done
-      - retry
+          next:
+            match: judge.decision
+            cases:
+              done: done
+              retry: retry
+            default: exit
+      - done:
+          next: retry
+      - retry:
+          next: exit
   judge:
     artifact: verdict
     session:
       provider: claude
-      facets:
-        instruction: judge
+      prompts:
+        user:
+        - judge
   done:
     session:
       provider: claude
-      facets:
-        instruction: done
+      prompts:
+        user:
+        - done
   retry:
     session:
       provider: claude
-      facets:
-        instruction: retry
+      prompts:
+        user:
+        - retry

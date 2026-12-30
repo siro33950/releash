@@ -67,8 +67,8 @@ impl WorkflowReviewAcceptanceHost {
         let archives = Arc::new(ExecutionTreeArchiveFactRepository::new(store.clone()));
         let sessions = Arc::new(AcceptanceSessions::default());
         use crate::adaptor::gateway::workflow::{
-            facet_repository::WorkflowFacetFileRepository,
             node_process::WorkflowNodeProcesses,
+            prompt_file_repository::WorkflowPromptFileRepository,
             runtime_command_gateway::{
                 ExecutionTreeFactRepository, NodeDefinitionIds, NodeExecutionIds,
             },
@@ -99,7 +99,7 @@ impl WorkflowReviewAcceptanceHost {
             data_dir.into(),
             None,
         ));
-        let facets = Arc::new(WorkflowFacetFileRepository);
+        let prompts = Arc::new(WorkflowPromptFileRepository);
         let progress = ExecutionProgressUsecase::new(ExecutionProgressDependencies {
             retrying: work.retrying.clone(),
             trees: Arc::new(ExecutionTreeFactRepository::new(Some(store.clone()))),
@@ -126,7 +126,7 @@ impl WorkflowReviewAcceptanceHost {
             crate::usecase::workspace_state::session_tabs::SessionTabsUsecase::new(
                 Arc::new(crate::adaptor::gateway::workspace_state::WorkspaceStateStore::with_store(store.clone())),
                 SqliteWorkspaceTreeRepository::with_reads(execution_reads.clone(), work.failures.clone()), dependencies.state_changes.clone()),
-            Arc::new(crate::usecase::agent_session::test_helpers::FixedAvailability { available: true, checks: Default::default() }), facets, crate::domain::workflow::DefinitionOrigins::new(
+            Arc::new(crate::usecase::agent_session::test_helpers::FixedAvailability { available: true, checks: Default::default() }), prompts, crate::domain::workflow::DefinitionOrigins::new(
                 crate::domain::workflow::WorkflowDirectory::new(workflows_dir.clone()),
                 crate::test_support::integration::workflow::builtin_directory(),
             ),

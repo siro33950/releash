@@ -1237,9 +1237,9 @@ pub async fn test_command詳細_記録から実行環境と過去attemptの出�
         let new_id = format!("{tree_id}-command-retry");
         let parent_id = format!("{tree_id}-sequence");
         let source = if child {
-            "name: retry\ndescription: test\nnodes:\n  main: {sequence: {children: [{child: {}}]}}\n  child: {command: 'printf kept'}\n"
+            "name: retry\ndescription: test\nnodes:\n  main: {sequence: {children: [{child: {next: exit}}]}}\n  child: {command: {run: 'printf kept'}}\n"
         } else {
-            "name: retry\ndescription: test\nnodes:\n  main: {command: 'printf kept'}\n"
+            "name: retry\ndescription: test\nnodes:\n  main: {command: {run: 'printf kept'}}\n"
         };
         let definition: WorkflowDefinitionContent =
             releashd::test_support::integration::workflow::parse_workflow_yaml(source).unwrap();
@@ -1388,7 +1388,7 @@ pub async fn test_command起動失敗_差分読取と再読込で詳細と過去
     let new_id = format!("{tree_id}-retry");
     let definition: WorkflowDefinitionContent =
         releashd::test_support::integration::workflow::parse_workflow_yaml(
-            "name: retry\ndescription: test\nnodes:\n  main: {command: 'true'}\n",
+            "name: retry\ndescription: test\nnodes:\n  main: {command: {run: 'true'}}\n",
         )
         .unwrap();
     let first = root_start(tree_id, &old_id, "/repo", definition, 2.0);
@@ -1487,7 +1487,7 @@ pub async fn test_完了後のコマンド詳細_実行木の識別子とアー�
     let node_id = format!("{tree_id}-command");
     let definition: WorkflowDefinitionContent =
         releashd::test_support::integration::workflow::parse_workflow_yaml(
-            "name: completed\ndescription: test\nnodes:\n  main: {command: 'printf kept'}\n",
+            "name: completed\ndescription: test\nnodes:\n  main: {command: {run: 'printf kept'}}\n",
         )
         .unwrap();
     let start = root_start(tree_id, &node_id, "/repo", definition, 2.0);
@@ -2793,7 +2793,7 @@ pub async fn test_workflow一覧_fact_storeから項目と順序と絞り込み�
     ] {
         let definition: WorkflowDefinitionContent =
             releashd::test_support::integration::workflow::parse_workflow_yaml(
-                "name: listed\ndescription: test\nnodes:\n  main: {command: 'true'}\n",
+                "name: listed\ndescription: test\nnodes:\n  main: {command: {run: 'true'}}\n",
             )
             .unwrap();
         let start = root_start(id, &format!("{id}-main"), workspace, definition, started);

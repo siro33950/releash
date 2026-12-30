@@ -11,18 +11,6 @@ pub struct SchemaViolation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoutingFieldKind {
-    Boolean,
-    Enum,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RoutingFieldError {
-    NotRequired { field: String },
-    NotBooleanOrEnum { field: String },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldPathResolutionErrorKind {
     NonObject,
     MissingProperty,
@@ -123,27 +111,6 @@ pub fn validate(
     }
 }
 
-pub fn routing_field_kind(
-    schema: &SchemaDef,
-    required: bool,
-    field: &str,
-) -> Result<RoutingFieldKind, RoutingFieldError> {
-    if !required {
-        return Err(RoutingFieldError::NotRequired {
-            field: field.to_string(),
-        });
-    }
-    match schema {
-        SchemaDef::Boolean => Ok(RoutingFieldKind::Boolean),
-        SchemaDef::String {
-            r#enum: Some(values),
-        } if !values.is_empty() => Ok(RoutingFieldKind::Enum),
-        _ => Err(RoutingFieldError::NotBooleanOrEnum {
-            field: field.to_string(),
-        }),
-    }
-}
-
 pub fn schema_declares_command_reserved_field(schema: &SchemaDef) -> Option<String> {
     let SchemaDef::Object { properties, .. } = schema else {
         return None;
@@ -152,15 +119,6 @@ pub fn schema_declares_command_reserved_field(schema: &SchemaDef) -> Option<Stri
         .iter()
         .find(|field| properties.contains_key(**field))
         .map(|field| (*field).to_string())
-}
-
-pub fn is_safe_identifier(value: &str) -> bool {
-    let mut chars = value.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    first.is_ascii_alphanumeric()
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn validate_at(

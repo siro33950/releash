@@ -73,6 +73,81 @@ impl Fixture {
         self.start_at(nodes, "/repo-worktrees/development").await
     }
 
+    pub(crate) async fn start_empty_isolated_fanout(&self, root: &str, follow: bool) -> String {
+        use releashd::test_support::integration::providers::{
+            ProviderExecutionTreeStopCommand, ProviderExecutionTreeStopTransaction,
+        };
+        let (target, child, node) = if follow {
+            (
+                "after",
+                "        - after: {next: exit}",
+                "  after: {session: {provider: codex}}",
+            )
+        } else {
+            ("exit", "", "")
+        };
+        let source = format!(
+            r#"description: test
+nodes:
+  main:
+    sequence:
+      children:
+        - produce: {{next: empty}}
+        - empty: {{inputs: {{files: produce.files}}, next: {target}}}
+{child}
+  produce: {{session: {{provider: codex}}, artifact: result}}
+  empty: {{input: [files], isolated: true, fanout: {{children: [{{work: {{each: files}}}}]}}}}
+  work: {{session: {{provider: codex}}}}
+{node}
+schemas:
+  result: {{type: object, properties: {{files: {{type: array, items: file}}}}, required: [files]}}
+  file: {{type: string}}"#
+        );
+        let result = workflow::diagnose_workflow_source(&source, Some("isolated"));
+        assert!(!result.has_errors(), "{:?}", result.diagnostics);
+        let id = self
+            .host
+            .start(result.workflow.unwrap(), root, None)
+            .await
+            .unwrap();
+        let execution = self.host.progress.test_load_execution(&id).await.unwrap();
+        let producer = execution
+            .node_executions
+            .iter()
+            .find(|node| node.node_name == "produce")
+            .unwrap();
+        self.host
+            .runtime
+            .submit_output(workflow::SubmitOutputCommand {
+                node_execution_id: producer.id.to_string(),
+                artifact: Some(workflow::SubmitOutputArtifact {
+                    contract: "result".into(),
+                    value: workflow::workflow_value_from_json(serde_json::json!({"files":[]})),
+                }),
+            })
+            .await
+            .unwrap();
+        let recorded = self
+            .host
+            .runtime
+            .commit_provider_stop(
+                ProviderExecutionTreeStopCommand {
+                    conversation_after_stop:
+                        releashd::test_support::integration::sessions::conversation_after_stop(
+                            execution.connected_session(&producer.id).unwrap(),
+                        ),
+                    tree_id: id.clone(),
+                    node_execution_id: producer.id.to_string(),
+                    binding_id: "binding".into(),
+                },
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        recorded.follow_up.await.unwrap();
+        id
+    }
+
     pub(crate) async fn wait_startup_retries(&self) {
         wait_startup_retries(&self.host).await;
     }
@@ -286,7 +361,7 @@ pub(crate) fn archive_fixture_with_resolver(
 }
 
 pub(crate) async fn archive_workflow(fixture: &ArchiveFixture) -> String {
-    let workflow = workflow::parse_workflow_yaml("name: archive\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}").unwrap();
+    let workflow = workflow::parse_workflow_yaml("name: archive\ndescription: test\nnodes:\n  main: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}").unwrap();
     Box::pin(
         fixture
             .host

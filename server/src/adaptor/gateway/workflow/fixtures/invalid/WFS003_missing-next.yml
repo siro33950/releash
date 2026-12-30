@@ -1,0 +1,4 @@
+description: missing next
+nodes:
+  main: {sequence: {children: [step]}}
+  step: {command: {run: echo}}

@@ -1,3 +1,4 @@
+---
 description: session reducer folds a fanout Artifact map into an enum Artifact
 schemas:
   review-verdict:
@@ -21,41 +22,46 @@ nodes:
   main:
     sequence:
       children:
-      - dispatch
+      - dispatch:
+          next: judge
       - judge:
           inputs:
             reviews: dispatch
-          rules:
-          - switch:
-              on: verdict
-              cases:
-                READY: ready
-                NEEDS_FIX: fix
+          next:
+            match: judge.verdict
+            cases:
+              READY: ready
+              NEEDS_FIX: fix
+            default: exit
       - ready:
-          rules: []
-      - fix
+          next: exit
+      - fix:
+          next: exit
   dispatch:
     fanout:
       children:
       - review-a
       - review-b
   review-a:
-    command: >-
-      printf '{"lgtm":true}'
+    command:
+      run: printf '{"lgtm":true}'
     artifact: review-verdict
   review-b:
-    command: >-
-      printf '{"lgtm":false}'
+    command:
+      run: printf '{"lgtm":false}'
     artifact: review-verdict
   judge:
     session:
       provider: claude
-      facets:
-        instruction: reduce-review-verdicts
+      prompts:
+        user:
+        - reduce-review-verdicts
     input:
     - reviews
     artifact: review-decision
   ready:
-    command: printf ready
+    command:
+      run: printf ready
   fix:
-    command: printf fix
+    command:
+      run: printf fix

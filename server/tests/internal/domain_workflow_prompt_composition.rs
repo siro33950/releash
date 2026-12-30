@@ -1,6 +1,6 @@
 use releashd::test_support::integration::process::spawn_shell_command;
 use releashd::test_support::integration::process::OutputLimit;
-use releashd::test_support::integration::workflow::render_parameter_references;
+use releashd::test_support::integration::workflow::resolve_command_environment;
 use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
 use releashd::test_support::integration::workflow::WorkflowValue;
 use serde_json::json;
@@ -16,7 +16,11 @@ pub async fn test_fanout集約command_fixtureのjqがmapの全slotのlgtmを判�
             "/src/adaptor/gateway/workflow/fixtures/valid/fanout-command-reducer.yml"
         )))
         .unwrap();
-    let command = workflow.node_by_name("judge").unwrap().command().unwrap();
+    let command = workflow
+        .node_by_name("judge")
+        .unwrap()
+        .command_spec()
+        .unwrap();
     let cwd = TempDir::new().unwrap();
 
     for expected in [true, false] {
@@ -38,11 +42,13 @@ pub async fn test_fanout集約command_fixtureのjqがmapの全slotのlgtmを判�
         let bindings = [("reviews".to_string(), reviews)];
 
         // When
-        let rendered = render_parameter_references(command, &bindings);
+        let rendered = resolve_command_environment(&command.env, &bindings).unwrap();
         let output = spawn_shell_command(
             cwd.path(),
-            &rendered,
-            std::iter::empty::<(String, String)>(),
+            &command.run,
+            rendered
+                .into_iter()
+                .map(|(k, v)| (k.as_str().to_string(), v)),
             "fanout command reducer",
             OutputLimit {
                 max_bytes: 4096,

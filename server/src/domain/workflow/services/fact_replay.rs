@@ -219,7 +219,7 @@ impl TreeFold {
                 .map_err(|reason| format!("tree {} seq {}: {reason}", self.tree_id, submit.seq))?;
         }
         if !self.terminal_seen {
-            folded.aggregate.derive_empty_isolated_fanouts(None)?;
+            folded.aggregate.derive_pending_empty_fanout(None)?;
         }
         Ok(folded)
     }
@@ -466,9 +466,11 @@ fn apply_except_connection(
     use crate::domain::workflow::{services::transition, NodeCompletionSignal};
     if !matches!(
         record.fact,
-        NodeFact::ArchiveRequested(_) | NodeFact::RestoreRequested
+        NodeFact::ArchiveRequested(_)
+            | NodeFact::RestoreRequested
+            | NodeFact::ItemDefinitionsCreated(_)
     ) {
-        aggregate.derive_empty_isolated_fanouts(
+        aggregate.derive_pending_empty_fanout(
             matches!(record.fact, NodeFact::RuntimeFailureObserved(_))
                 .then_some(record.meta.node_execution_id.as_str()),
         )?;

@@ -1,6 +1,0 @@
-description: timers do not belong to WorkflowDefinition
-timer:
-  every: 5m
-nodes:
-  main:
-    command: printf done

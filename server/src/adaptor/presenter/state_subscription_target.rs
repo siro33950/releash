@@ -1,6 +1,6 @@
 use crate::domain::code::ReviewBase;
 
-use crate::domain::workflow::FacetKind;
+use crate::domain::workflow::PromptKind;
 use crate::usecase::notion::usecase::NotionTaskListRequest;
 use crate::usecase::state_subscription::{SubscriptionError, SubscriptionTarget};
 
@@ -212,13 +212,13 @@ impl SubscriptionTarget {
                 rest.first().map(|p| (*p).into()),
                 (*name).into(),
             )),
-            ("facets", [kind, rest @ ..]) if rest.len() <= 1 => Ok(Self::Facets(
+            ("prompts", [kind, rest @ ..]) if rest.len() <= 1 => Ok(Self::Prompts(
                 rest.first().map(|p| (*p).into()),
-                facet_kind(kind)?,
+                prompt_kind(kind)?,
             )),
-            ("facet", [kind, path, rest @ ..]) if rest.len() <= 1 => Ok(Self::Facet(
+            ("prompt", [kind, path, rest @ ..]) if rest.len() <= 1 => Ok(Self::PromptFile(
                 rest.first().map(|p| (*p).into()),
-                facet_kind(kind)?,
+                prompt_kind(kind)?,
                 (*path).into(),
             )),
             ("desktop-settings", []) => Ok(Self::DesktopSettings),
@@ -364,13 +364,13 @@ impl SubscriptionTarget {
             Self::RepositoryLayer(p) => ("repository-layer", vec![p.clone()]),
             Self::RepositoryTrust(p) => ("repository-trust", vec![p.clone()]),
             Self::Workflow(p, name) => ("workflow", with_worktree(vec![name.clone()], p)),
-            Self::Facets(p, kind) => (
-                "facets",
-                with_worktree(vec![facet_kind_name(*kind).into()], p),
+            Self::Prompts(p, kind) => (
+                "prompts",
+                with_worktree(vec![prompt_kind_name(*kind).into()], p),
             ),
-            Self::Facet(p, kind, path) => (
-                "facet",
-                with_worktree(vec![facet_kind_name(*kind).into(), path.clone()], p),
+            Self::PromptFile(p, kind, path) => (
+                "prompt",
+                with_worktree(vec![prompt_kind_name(*kind).into(), path.clone()], p),
             ),
             Self::DesktopSettings => ("desktop-settings", vec![]),
             Self::NotionConfig(p) => ("notion-config", vec![p.clone()]),
@@ -516,16 +516,12 @@ fn with_worktree(mut args: Vec<String>, path: &Option<String>) -> Vec<String> {
     args
 }
 
-fn facet_kind(kind: &str) -> Result<FacetKind, SubscriptionError> {
+fn prompt_kind(kind: &str) -> Result<PromptKind, SubscriptionError> {
     kind.parse().map_err(|_| SubscriptionError::InvalidId)
 }
 
-fn facet_kind_name(kind: FacetKind) -> &'static str {
-    match kind {
-        FacetKind::Policy => "policy",
-        FacetKind::Knowledge => "knowledge",
-        FacetKind::Instruction => "instruction",
-    }
+fn prompt_kind_name(kind: PromptKind) -> &'static str {
+    kind.canonical_name()
 }
 
 impl std::fmt::Display for SubscriptionTarget {

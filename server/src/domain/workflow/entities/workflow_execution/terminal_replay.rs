@@ -28,6 +28,7 @@ impl ExecutionTree {
             archive: None,
             pending_restart: None,
             pending_empty_fanout: None,
+            consecutive_empty_fanouts: 0,
             replayed: Default::default(),
             session_connections: Default::default(),
             runtime: ExecutionTreeView {

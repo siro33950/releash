@@ -6,7 +6,6 @@ use std::path::Path;
 
 const RELEASH_STUB: &str = r#"---@meta
 
----@class ReleashPredicate
 ---@class ReleashSource
 ---@class ReleashArtifactField: ReleashSource
 ---@field [string] ReleashArtifactField
@@ -14,21 +13,25 @@ const RELEASH_STUB: &str = r#"---@meta
 ---@field [string] ReleashArtifactField
 ---@class ReleashSession: ReleashNode
 ---@class ReleashChild
----@class ReleashRule
 ---@class ReleashInput: ReleashSource
 ---@field [string] ReleashInput
 ---@class ReleashInputDeclaration: ReleashInput
 ---@class ReleashSchema
 ---@class ReleashObjectSchema: ReleashSchema
----@class ReleashProvider
----@class ReleashWorktree
----@class ReleashWorktreeModule
----@field shared ReleashWorktree
----@field isolated ReleashWorktree
----@class ReleashCompletionRequirement
+---@class ReleashExit
+---@class ReleashCheck
+---@field check ReleashArtifactField
+---@field pass ReleashNode|ReleashExit
+---@field fail ReleashNode|ReleashExit
+---@class ReleashMatch
+---@field match ReleashArtifactField
+---@field cases table<string,ReleashNode|ReleashExit>
+---@field default ReleashNode|ReleashExit
+---@class ReleashLoopGuard
+---@field max_iterations integer
+---@field on_exhausted ReleashNode|ReleashExit
 ---@class ReleashWorkflow
 
----@alias ReleashLiteral boolean | number | string | ReleashLiteral[] | table<string, ReleashLiteral> # numbers must be finite
 ---@alias ReleashPermission "manual" | "auto" | "bypass" | "read-only"
 
 {options}---@class ReleashSchemaModule
@@ -39,31 +42,16 @@ const RELEASH_STUB: &str = r#"---@meta
 ---@field integer fun(): ReleashSchema
 ---@field number fun(): ReleashSchema
 
----@class ReleashProviderModule
----@field claude ReleashProvider
----@field codex ReleashProvider
-
----@class ReleashCompletionModule
----@field approval ReleashCompletionRequirement
-
 ---@class ReleashModule
 ---@field command fun(options: ReleashCommandOptions): ReleashNode
 ---@field session fun(options: ReleashSessionOptions): ReleashSession
 ---@field fanout fun(options: ReleashFanoutOptions): ReleashNode
 ---@field sequence fun(options: ReleashSequenceOptions): ReleashNode
 ---@field child fun(options: ReleashChildOptions): ReleashChild
----@field next fun(node: ReleashNode): ReleashRule
----@field when fun(options: ReleashWhenOptions): ReleashRule
----@field all fun(elements: (ReleashArtifactField|ReleashPredicate)[]): ReleashPredicate
----@field any fun(elements: (ReleashArtifactField|ReleashPredicate)[]): ReleashPredicate
----@field switch fun(options: ReleashSwitchOptions): ReleashRule
----@field loop_guard fun(options: ReleashLoopGuardOptions): ReleashRule
 ---@field input fun(name: string, contract?: ReleashSchema): ReleashInputDeclaration
 ---@field request ReleashSource
----@field items ReleashSource
----@field completion ReleashCompletionModule
----@field worktree ReleashWorktreeModule
----@field provider ReleashProviderModule
+---@field item ReleashSource
+---@field exit ReleashExit
 ---@field schema ReleashSchemaModule
 ---@field workflow fun(options: ReleashWorkflowOptions): ReleashWorkflow
 

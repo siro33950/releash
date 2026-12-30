@@ -1,4 +1,6 @@
-description: canonical Contract, reference, permission, facet, completion, sequence, fanout, and routing surface
+---
+description: canonical Contract, reference, permission, facet, completion, sequence,
+  fanout, and routing surface
 schemas:
   text: string
   target:
@@ -45,29 +47,33 @@ nodes:
       - collect:
           inputs:
             goal: request
-      - dispatch
+          next: dispatch
+      - dispatch:
+          next: judge
+          inputs:
+            targets: collect.targets
       - judge:
           inputs:
             results: dispatch
-          rules:
-          - switch:
-              on: verdict
-              cases:
-                SHIP: approved
-            next: review
+          next:
+            match: judge.verdict
+            cases:
+              SHIP: approved
+            default: review
       - approved:
-          rules: []
+          next: exit
       - review:
-          rules:
-          - loop_guard:
-              max_iterations: 2
-              on_exhausted: done
-          - next: judge
+          next: judge
+          loop_guard:
+            max_iterations: 2
+            on_exhausted: done
       - done:
           inputs:
             outcome: judge
+          next: exit
   collect:
-    command: "printf '%s' '{{ goal }}'"
+    command:
+      run: printf '%s' '{{ goal }}'
     input:
     - goal
     artifact: target-list
@@ -75,11 +81,14 @@ nodes:
     fanout:
       children:
       - worker:
+          each: targets
           inputs:
-            target: items
-      items: collect.targets
+            target: item
+    input:
+    - targets
   worker:
-    command: "printf '%s' '{{ target }} {{ target.path }}'"
+    command:
+      run: printf '%s' '{{ target }} {{ target.path }}'
     input:
     - target: target
   judge:
@@ -87,26 +96,30 @@ nodes:
       provider: claude
       model: claude-opus-5
       permission: auto
-      facets:
-        policy: reviewing
-        knowledge: releash-thread
-        instruction: choose-route
+      prompts:
+        system:
+        - reviewing
+        user:
+        - releash-thread
+        - choose-route
     input:
     - results
     artifact: route
   approved:
     session:
       provider: claude
-      facets:
-        instruction: approved
+      prompts:
+        user:
+        - approved
   review:
     session:
       provider: claude
-      facets:
-        instruction: review
-    completion:
-      require: approval
+      prompts:
+        user:
+        - review
+    approval: true
   done:
-    command: "printf '%s' '{{ outcome.verdict }}'"
+    command:
+      run: printf '%s' '{{ outcome.verdict }}'
     input:
     - outcome: route

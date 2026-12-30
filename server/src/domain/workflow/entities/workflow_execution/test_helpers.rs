@@ -45,6 +45,29 @@ pub fn execution_id_of(execution: &ExecutionTree, node_name: &str) -> NodeExecut
 
 #[cfg(test)]
 impl ExecutionTree {
+    pub(crate) fn start_seeded(
+        &mut self,
+        count: usize,
+        new_id: &mut dyn FnMut() -> NodeExecutionId,
+    ) -> AppliedAdvance {
+        let started = self
+            .start_root(new_id, &mut new_definition_id, 1.0)
+            .unwrap();
+        let ExecutionAdvanceDecision::StartNodes(nodes) = started.decision else {
+            panic!("expected seed")
+        };
+        assert_eq!(nodes[0].node_name(), "seed");
+        let id = nodes[0].node_execution_id();
+        self.record_pending_result(
+            id,
+            None,
+            Some(definition_fixture::values(count)),
+            None,
+            None,
+            1.1,
+        );
+        self.complete_test_leaf(id, new_id, 1.2).unwrap()
+    }
     pub(crate) fn complete_test_leaf(
         &mut self,
         id: &NodeExecutionId,
@@ -77,6 +100,49 @@ pub(crate) mod definition_fixture {
     use crate::domain::provider_lifecycle::ProviderKind;
     use crate::domain::workflow::*;
 
+    pub(crate) fn seeded_sequence(child: &str) -> NodeDefinition {
+        sequence(
+            "main",
+            vec![
+                SequenceChild {
+                    name: "seed".into(),
+                    inputs: vec![],
+                    next: Next::To(Target::Node(child.into())),
+                    loop_guard: None,
+                },
+                SequenceChild {
+                    name: child.into(),
+                    inputs: vec![("list".into(), ValueRef::new("seed.values"))],
+                    next: Next::To(Target::Exit),
+                    loop_guard: None,
+                },
+            ],
+        )
+    }
+    pub(crate) fn seeded(mut source: WorkflowDefinitionContent) -> WorkflowDefinitionContent {
+        let fan = source.nodes.iter_mut().find(|n| n.name == "main").unwrap();
+        fan.name = "dispatch".into();
+        fan.input.push(InputParam {
+            name: "list".into(),
+            contract: None,
+        });
+        source.nodes.insert(0, seeded_sequence("dispatch"));
+        source.nodes.push(command("seed", "true"));
+        source
+    }
+    pub(crate) fn values(count: usize) -> WorkflowValue {
+        WorkflowValue::Object(
+            [(
+                "values".into(),
+                WorkflowValue::List(
+                    (0..count)
+                        .map(|i| WorkflowValue::String(i.to_string()))
+                        .collect(),
+                ),
+            )]
+            .into(),
+        )
+    }
     pub(crate) fn workflow(name: &str, nodes: Vec<NodeDefinition>) -> WorkflowDefinitionContent {
         WorkflowDefinitionContent {
             name: name.into(),
@@ -85,47 +151,55 @@ pub(crate) mod definition_fixture {
             ..Default::default()
         }
     }
+    pub(crate) fn with_artifact(mut node: NodeDefinition, name: &str) -> NodeDefinition {
+        match &mut node.kind {
+            NodeKind::Session { artifact, .. } | NodeKind::Command { artifact, .. } => {
+                *artifact = Some(name.into())
+            }
+            _ => panic!("expected leaf"),
+        }
+        node
+    }
     pub(crate) fn codex_session(name: &str) -> NodeDefinition {
         session(name, ProviderKind::Codex)
     }
     pub(crate) fn session(name: &str, provider: ProviderKind) -> NodeDefinition {
         NodeDefinition {
             name: name.into(),
-            kind: NodeKind::Session(SessionSpec {
-                provider,
-                ..Default::default()
-            }),
+            kind: NodeKind::Session {
+                spec: SessionSpec {
+                    provider,
+                    ..Default::default()
+                },
+                artifact: None,
+            },
             ..Default::default()
         }
     }
     pub(crate) fn command(name: &str, command: &str) -> NodeDefinition {
         NodeDefinition {
             name: name.into(),
-            kind: NodeKind::Command(CommandSpec {
-                command: command.into(),
-                env: Default::default(),
-            }),
+            kind: NodeKind::Command {
+                spec: CommandSpec {
+                    run: command.into(),
+                    env: Default::default(),
+                },
+                artifact: None,
+            },
             ..Default::default()
         }
     }
-    pub(crate) fn sequence(name: &str, children: Vec<ChildEntry>) -> NodeDefinition {
+    pub(crate) fn sequence(name: &str, children: Vec<SequenceChild>) -> NodeDefinition {
         NodeDefinition {
             name: name.into(),
-            kind: NodeKind::Sequence(SequenceSpec {
-                children,
-                entry: None,
-            }),
+            kind: NodeKind::Sequence(SequenceSpec { children }),
             ..Default::default()
         }
     }
-    pub(crate) fn fanout(
-        name: &str,
-        children: Vec<ChildEntry>,
-        items: Option<ItemsSource>,
-    ) -> NodeDefinition {
+    pub(crate) fn fanout(name: &str, children: Vec<FanoutChild>) -> NodeDefinition {
         NodeDefinition {
             name: name.into(),
-            kind: NodeKind::Fanout(FanoutSpec { children, items }),
+            kind: NodeKind::Fanout(FanoutSpec { children }),
             ..Default::default()
         }
     }
@@ -139,12 +213,25 @@ pub fn node_session_launch(
     node: &str,
     instruction: &str,
 ) -> crate::domain::workflow::NodeSessionLaunch {
+    node_session_launch_with_system(spec, workspace, path, tree, node, None, instruction)
+}
+
+pub fn node_session_launch_with_system(
+    spec: &crate::domain::workflow::SessionSpec,
+    workspace: &str,
+    path: &str,
+    tree: &str,
+    node: &str,
+    system: Option<String>,
+    instruction: &str,
+) -> crate::domain::workflow::NodeSessionLaunch {
     crate::domain::workflow::NodeSessionLaunch::new(
         spec,
         workspace,
         path,
         crate::domain::workflow::ExecutionTreeId::new(tree).unwrap(),
         &NodeExecutionId::new(node.to_owned()).unwrap(),
+        system,
         instruction.to_owned(),
     )
 }
@@ -172,15 +259,15 @@ pub fn continuation(
     }
 }
 
-pub fn instruction_for(tree: &ExecutionTree) -> StartedFacets<'_> {
+pub fn instruction_for(tree: &ExecutionTree) -> StartedPrompts<'_> {
     let contents = tree
         .workflow_definition()
         .unwrap()
-        .referenced_facets()
+        .referenced_prompts()
         .into_iter()
         .map(|path| (path, "test".into()))
         .collect();
-    tree.started_facets(contents).unwrap()
+    tree.started_prompts(contents).unwrap()
 }
 
 pub fn prepared_for_node(

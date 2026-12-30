@@ -1,3 +1,4 @@
+---
 description: valid fanout with artifact field items
 schemas:
   target:
@@ -14,17 +15,27 @@ nodes:
   main:
     sequence:
       children:
-      - source
-      - dispatch
+      - source:
+          next: dispatch
+      - dispatch:
+          next: exit
+          inputs:
+            targets: source.targets
   source:
-    command: echo source
+    command:
+      run: echo source
     artifact: source-output
   dispatch:
     fanout:
       children:
-      - worker
-      items: source.targets
+      - worker:
+          each: targets
+          inputs:
+            task: item
+    input:
+    - targets
   worker:
     input:
-    - item: target
-    command: echo {{ item }}
+    - task: target
+    command:
+      run: echo {{ item }}

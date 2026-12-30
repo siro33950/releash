@@ -145,8 +145,8 @@ pub enum StateValue {
             Vec<crate::domain::workflow::value_objects::diagnostic::DiagnosticItem>,
         )>,
     ),
-    Facets(Vec<crate::domain::workflow::services::facet_loading::ReferencedFacet>),
-    Facet(Option<crate::domain::workflow::services::facet_loading::ReferencedFacet>),
+    Prompts(Vec<crate::domain::workflow::services::prompt_loading::ReferencedPrompt>),
+    PromptFile(Option<crate::domain::workflow::services::prompt_loading::ReferencedPrompt>),
     Diagnostics(crate::domain::workflow::value_objects::diagnostic::DiagnosticReport),
     /// worktree のリポジトリの層。サーバがその層を読むかは `RepositoryLayer::usage` が決める。
     RepositoryLayer(crate::domain::workflow::RepositoryLayer),

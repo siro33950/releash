@@ -1,0 +1,6 @@
+description: shared child
+nodes:
+  main: {fanout: {children: [left, right]}}
+  left: {sequence: {children: [{job: {next: exit}}]}}
+  right: {fanout: {children: [job]}}
+  job: {command: {run: echo}}

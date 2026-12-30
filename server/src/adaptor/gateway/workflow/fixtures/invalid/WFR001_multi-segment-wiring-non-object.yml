@@ -1,0 +1,5 @@
+description: multi segment wiring non object
+schemas: {data: {type: object, properties: {inner: {type: object, properties: {text: string, flag: {type: boolean}, choice: {type: string, enum: [go]}}}}}}
+nodes:
+  main: {input: [{x: data}], sequence: {children: [{step: {next: exit, inputs: {param: x.inner.text.value}}}]}}
+  step: {input: [param], command: {run: echo}}

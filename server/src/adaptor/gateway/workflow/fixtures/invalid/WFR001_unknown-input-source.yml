@@ -1,0 +1,4 @@
+description: unknown input source
+nodes:
+  main: {sequence: {children: [{step: {next: exit, inputs: {x: missing}}}]}}
+  step: {input: [x], command: {run: echo}}

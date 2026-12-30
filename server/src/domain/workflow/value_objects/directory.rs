@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-/// 利用者の層のディレクトリ。サーバが、利用者の定義、部品、Facet を読むフォルダである。
+/// 利用者の層のディレクトリ。サーバが、利用者の定義、部品、PromptFile を読むフォルダである。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowDirectory {
     path: PathBuf,

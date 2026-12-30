@@ -329,7 +329,7 @@ enum ExecutionTreeLaunchDetail {
     Session,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(remote = "TreeRootFact")]
 #[serde(rename_all = "camelCase")]
 struct TreeRootFactDetail {
@@ -505,9 +505,78 @@ impl Serialize for TreeRootFact {
         TreeRootFactDetail::serialize(self, serializer)
     }
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RootRecord {
+    #[serde(default)]
+    repository_root: Option<String>,
+    workspace_identity: String,
+    worktree_path: String,
+    request: String,
+    #[serde(default)]
+    workflow_name: String,
+    definition: Box<serde_json::value::RawValue>,
+    launched_as: ExecutionTreeLaunch,
+}
+
+impl RootRecord {
+    pub(super) fn restore(self) -> Result<TreeRootFact, String> {
+        use crate::domain::workflow::{NodeDefinitionId, ResolvedWorkflowDefinition};
+        let definition = match self.launched_as {
+            ExecutionTreeLaunch::Workflow => {
+                let mut deserializer = serde_json::Deserializer::from_str(self.definition.get());
+                workflow_definition_snapshot_serde::deserialize(&mut deserializer)
+                    .map_err(|e| e.to_string())?
+            }
+            ExecutionTreeLaunch::Session => {
+                #[derive(Deserialize)]
+                struct Snapshot {
+                    nodes: [Node; 1],
+                }
+                #[derive(Deserialize)]
+                struct Node {
+                    id: NodeDefinitionId,
+                    kind: Kind,
+                }
+                #[derive(Deserialize)]
+                struct Kind {
+                    session: Session,
+                }
+                #[derive(Deserialize)]
+                struct Session {
+                    provider: String,
+                }
+                let Snapshot { nodes: [node] } =
+                    serde_json::from_str(self.definition.get()).map_err(|e| e.to_string())?;
+                let provider = super::schema::provider_kind(&node.kind.session.provider)
+                    .ok_or("invalid session provider")?;
+                Some(ResolvedWorkflowDefinition::single_session(
+                    node.id, provider,
+                ))
+            }
+        };
+        Ok(self.into_root(definition))
+    }
+    pub(super) fn into_root(
+        self,
+        definition: Option<crate::domain::workflow::ResolvedWorkflowDefinition>,
+    ) -> TreeRootFact {
+        TreeRootFact {
+            repository_root: self.repository_root,
+            workspace_identity: self.workspace_identity,
+            worktree_path: self.worktree_path,
+            request: self.request,
+            workflow_name: self.workflow_name,
+            definition,
+            launched_as: self.launched_as,
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for TreeRootFact {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut root = TreeRootFactDetail::deserialize(deserializer)?;
+        let record = RootRecord::deserialize(deserializer)?;
+        let mut root = record.restore().map_err(serde::de::Error::custom)?;
         if root.workflow_name.is_empty() {
             root.workflow_name = root
                 .definition
@@ -546,6 +615,7 @@ struct StoredItemDefinitionRecord {
     id: NodeDefinitionId,
     #[serde(with = "node_definition_id_serde")]
     source: NodeDefinitionId,
+    child_index: usize,
     item_index: usize,
 }
 payload_serde!(ItemDefinitionRecord, StoredItemDefinitionRecord);
@@ -593,23 +663,34 @@ mod workflow_value_serde {
 
 use std::collections::BTreeMap;
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "ResolvedNodeDefinition", rename_all = "camelCase")]
+#[serde(
+    remote = "ResolvedNodeDefinition",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
 struct StoredResolvedNodeDefinition {
     id: NodeDefinitionId,
     name: String,
     source: Option<NodeDefinitionId>,
     kind: ResolvedNodeKind,
-    artifact: Option<String>,
     input: Vec<InputParam>,
-    completion: ResolvedNodeCompletion,
-    worktree: Option<WorktreeMode>,
+    approval: bool,
+    isolated: bool,
 }
 payload_serde!(ResolvedNodeDefinition, StoredResolvedNodeDefinition);
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "ResolvedNodeKind", rename_all = "camelCase")]
 enum StoredResolvedNodeKind {
-    Command(CommandSpec),
-    Session(SessionSpec),
+    Command {
+        #[serde(flatten)]
+        spec: CommandSpec,
+        artifact: Option<String>,
+    },
+    Session {
+        #[serde(flatten)]
+        spec: SessionSpec,
+        artifact: Option<String>,
+    },
     Fanout(ResolvedFanoutSpec),
     Sequence(ResolvedSequenceSpec),
 }
@@ -617,26 +698,34 @@ payload_serde!(ResolvedNodeKind, StoredResolvedNodeKind);
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "ResolvedFanoutSpec", rename_all = "camelCase")]
 struct StoredResolvedFanoutSpec {
-    children: Vec<ResolvedChildEntry>,
-    items: Option<ResolvedItemsSource>,
+    children: Vec<ResolvedFanoutChild>,
 }
 payload_serde!(ResolvedFanoutSpec, StoredResolvedFanoutSpec);
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "ResolvedSequenceSpec", rename_all = "camelCase")]
-struct StoredResolvedSequenceSpec {
-    entry: NodeDefinitionId,
-    children: Vec<ResolvedChildEntry>,
-}
-payload_serde!(ResolvedSequenceSpec, StoredResolvedSequenceSpec);
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "ResolvedChildEntry", rename_all = "camelCase")]
-struct StoredResolvedChildEntry {
+#[serde(remote = "ResolvedFanoutChild", rename_all = "camelCase")]
+struct StoredResolvedFanoutChild {
     node: NodeDefinitionId,
     name: String,
     inputs: Vec<(String, ResolvedInputSource)>,
-    rules: Vec<ResolvedRule>,
+    each: Option<InputParameterRef>,
 }
-payload_serde!(ResolvedChildEntry, StoredResolvedChildEntry);
+payload_serde!(ResolvedFanoutChild, StoredResolvedFanoutChild);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ResolvedSequenceSpec", rename_all = "camelCase")]
+struct StoredResolvedSequenceSpec {
+    children: Vec<ResolvedSequenceChild>,
+}
+payload_serde!(ResolvedSequenceSpec, StoredResolvedSequenceSpec);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ResolvedSequenceChild", rename_all = "camelCase")]
+struct StoredResolvedSequenceChild {
+    node: NodeDefinitionId,
+    name: String,
+    inputs: Vec<(String, ResolvedInputSource)>,
+    next: ResolvedNext,
+    loop_guard: Option<ResolvedLoopGuard>,
+}
+payload_serde!(ResolvedSequenceChild, StoredResolvedSequenceChild);
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "ResolvedInputSource", rename_all = "camelCase")]
 enum StoredResolvedInputSource {
@@ -657,47 +746,35 @@ enum StoredResolvedInputSource {
 }
 payload_serde!(ResolvedInputSource, StoredResolvedInputSource);
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "ResolvedItemsSource", rename_all = "camelCase")]
-enum StoredResolvedItemsSource {
-    Literal(Vec<WorkflowValue>),
-    ArtifactField {
-        node: NodeDefinitionId,
-        field_path: FieldPath,
-    },
+#[serde(remote = "ResolvedTarget", rename_all = "camelCase")]
+enum StoredResolvedTarget {
+    Node(NodeDefinitionId),
+    Exit,
 }
-payload_serde!(ResolvedItemsSource, StoredResolvedItemsSource);
+payload_serde!(ResolvedTarget, StoredResolvedTarget);
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "ResolvedRule", rename_all = "camelCase")]
-enum StoredResolvedRule {
-    When {
-        on: Predicate<String>,
-        then: NodeDefinitionId,
-        next: NodeDefinitionId,
+#[serde(remote = "ResolvedNext", rename_all = "camelCase")]
+enum StoredResolvedNext {
+    To(ResolvedTarget),
+    Check {
+        field: FieldPath,
+        pass: ResolvedTarget,
+        fail: ResolvedTarget,
     },
-    Switch {
-        on: String,
-        cases: BTreeMap<String, NodeDefinitionId>,
-        next: Option<NodeDefinitionId>,
+    Match {
+        field: FieldPath,
+        cases: BTreeMap<String, ResolvedTarget>,
+        default: ResolvedTarget,
     },
-    LoopGuard {
-        max_iterations: u32,
-        on_exhausted: NodeDefinitionId,
-    },
-    Next(NodeDefinitionId),
 }
-payload_serde!(ResolvedRule, StoredResolvedRule);
+payload_serde!(ResolvedNext, StoredResolvedNext);
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "ResolvedNodeCompletion", rename_all = "camelCase")]
-struct StoredResolvedNodeCompletion {
-    require: Option<CompletionRequirement>,
+#[serde(remote = "ResolvedLoopGuard", rename_all = "camelCase")]
+struct StoredResolvedLoopGuard {
+    max_iterations: std::num::NonZeroU32,
+    on_exhausted: ResolvedTarget,
 }
-payload_serde!(ResolvedNodeCompletion, StoredResolvedNodeCompletion);
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "CompletionRequirement", rename_all = "snake_case")]
-enum StoredRequirement {
-    Approval,
-}
-payload_serde!(CompletionRequirement, StoredRequirement);
+payload_serde!(ResolvedLoopGuard, StoredResolvedLoopGuard);
 payload_serde!(NodeDefinitionId, node_definition_id_serde);
 payload_serde!(WorkflowValue, workflow_value_serde);
 
@@ -725,7 +802,7 @@ pub(super) mod workflow_definition_snapshot_serde {
         schemas: &'a BTreeMap<String, SchemaDef>,
         nodes: Vec<&'a ResolvedNodeDefinition>,
         entry: &'a NodeDefinitionId,
-        facets_fixed: bool,
+        prompts_fixed: bool,
     }
     #[derive(Deserialize)]
     struct Snapshot {
@@ -735,7 +812,7 @@ pub(super) mod workflow_definition_snapshot_serde {
         nodes: Vec<ResolvedNodeDefinition>,
         entry: NodeDefinitionId,
         #[serde(default)]
-        facets_fixed: bool,
+        prompts_fixed: bool,
     }
 
     pub(super) fn serialize<S>(
@@ -753,7 +830,7 @@ pub(super) mod workflow_definition_snapshot_serde {
                 schemas: workflow.schemas(),
                 nodes: workflow.nodes(),
                 entry: workflow.entry(),
-                facets_fixed: workflow.facets_fixed(),
+                prompts_fixed: workflow.prompts_fixed(),
             })
             .serialize(serializer)
     }
@@ -772,7 +849,7 @@ pub(super) mod workflow_definition_snapshot_serde {
                     snapshot.schemas,
                     snapshot.nodes,
                     snapshot.entry,
-                    snapshot.facets_fixed,
+                    snapshot.prompts_fixed,
                 )
             })
             .transpose()

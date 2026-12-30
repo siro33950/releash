@@ -35,10 +35,10 @@ pub(crate) mod test_support {
         fn next_id(&self) -> ExecutionTreeId {
             ExecutionTreeId::new("00000000-0000-4000-8000-000000000001").unwrap()
         }
-        async fn find_started_facets<'a>(
+        async fn find_started_prompts<'a>(
             &self,
             _: &'a ExecutionTree,
-        ) -> Result<releashd::test_support::integration::workflow::StartedFacets<'a>, WorkflowError>
+        ) -> Result<releashd::test_support::integration::workflow::StartedPrompts<'a>, WorkflowError>
         {
             unreachable!()
         }

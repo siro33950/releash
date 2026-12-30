@@ -1,0 +1,4 @@
+description: reserved node children
+nodes:
+  main: {fanout: {children: [children]}}
+  children: {command: {run: echo}}

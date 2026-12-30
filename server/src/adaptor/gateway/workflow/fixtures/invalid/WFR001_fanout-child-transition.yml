@@ -1,0 +1,5 @@
+description: fanout child transition
+nodes:
+  main: {sequence: {children: [{step: {next: job}}]}}
+  step: {fanout: {children: [job]}}
+  job: {command: {run: echo}}

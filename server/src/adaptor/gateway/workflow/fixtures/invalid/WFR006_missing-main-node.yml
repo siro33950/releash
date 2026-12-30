@@ -1,6 +1,0 @@
-description: nodes must declare a main root node
-nodes:
-  prepare:
-    command: printf prepare
-  finish:
-    command: printf finish

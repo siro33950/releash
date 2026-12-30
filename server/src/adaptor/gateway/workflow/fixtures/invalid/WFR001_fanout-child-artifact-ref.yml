@@ -1,0 +1,5 @@
+description: fanout child artifact ref
+nodes:
+  main: {fanout: {children: [a, {b: {inputs: {x: a.ok}}}]}}
+  a: {command: {run: echo}}
+  b: {input: [x], command: {run: echo}}

@@ -50,7 +50,7 @@ message CommandRequest {
     GitAbortOperationRequest git_abort_operation = 215;
     KillTerminalSurfaceRequest kill_terminal_surface = 82;
 
-    OpenFacetInEditorRequest open_facet_in_editor = 98;
+    OpenPromptInEditorRequest open_prompt_in_editor = 98;
     OpenInEditorRequest open_in_editor = 100;
     OpenWorkflowInEditorRequest open_workflow_in_editor = 101;
     OpenWorkflowDirectoryInEditorRequest open_workflow_directory_in_editor = 207;
@@ -127,7 +127,7 @@ message CommandResult {
     GitAbortOperationResponse git_abort_operation = 215;
     KillTerminalSurfaceResponse kill_terminal_surface = 82;
 
-    OpenFacetInEditorResponse open_facet_in_editor = 98;
+    OpenPromptInEditorResponse open_prompt_in_editor = 98;
     OpenInEditorResponse open_in_editor = 100;
     OpenWorkflowInEditorResponse open_workflow_in_editor = 101;
     OpenWorkflowDirectoryInEditorResponse open_workflow_directory_in_editor = 207;
@@ -406,7 +406,7 @@ message ListEditorInfoDto {
   repeated EditorInfoDto items = 1;
 }
 
-// workflow 定義か Facet のファイルがある層。
+// workflow 定義か `prompts` のファイルがある層。
 // サーバは、対象の worktree について、リポジトリの層、利用者の層、builtin の順に探し、先に見つかったものを使う。
 // リポジトリの層を探すのは、利用者が信用した Repository の worktree を対象にしたときだけである。
 // worktree を対象にしないときは、利用者の層、builtin の順に探す。
@@ -420,14 +420,14 @@ enum DefinitionOrigin {
   DEFINITION_ORIGIN_REPOSITORY = 3 [(json_enum_name) = "repository"];
 }
 
-// 層と、層のディレクトリからの相対パスで指す、workflow 定義か Facet のファイル。
+// 層と、層のディレクトリからの相対パスで指す、workflow 定義か `prompts` のファイル。
 message OriginFile {
   DefinitionOrigin origin = 1;
   // 層のディレクトリからの相対パス。区切りは `/`。
   string path = 2;
 }
 
-// 利用者が、登録した Repository の層（その worktree の `.releash/`）の定義と Facet を、サーバが読んで使うことを認めたか。
+// 利用者が、登録した Repository の層（その worktree の `.releash/`）の定義と `prompts` のファイルを、サーバが読んで使うことを認めたか。
 // 単位は登録した Repository で、その worktree の全部に共通である。
 enum RepositoryTrust {
   REPOSITORY_TRUST_UNSPECIFIED = 0;
@@ -469,21 +469,21 @@ message RepositoryLayerView {
   RepositoryLayerUse use = 3;
 }
 
-// workflow 定義と Facet の診断の結果。購読の対象 `diagnostics` でも届く。
+// workflow 定義と `prompts` のファイルの診断の結果。購読の対象 `diagnostics` でも届く。
 // 購読の引数は、対象の worktree の path。引数が無いときは、worktree を対象にせず、利用者の層と builtin を診断する。
-// 定義と Facet は、同じ対象の一覧、詳細、起動と同じ規則で決める。
+// 定義と `prompts` のファイルは、同じ対象の一覧、詳細、起動と同じ規則で決める。
 // 対象の worktree に `.releash/` があり、その Repository を信用していないので読んでいないときは、
 // `items` の先頭に、そのことを示す `WFI001` の info の項目が 1 件入る。
 message DiagnosticReport {
-  reserved 2, 3, 4;
-  reserved "workflow_summaries", "facet_summaries", "facet_usage";
+  reserved 2, 3, 4, 7;
+  reserved "workflow_summaries";
   optional ListDiagnosticItem items = 1 [json_name = "items", (json_required) = true];
-  // 診断の全体の件数。1 件の診断は、定義と Facet の両方に関わっていても 1 件と数える。
+  // 診断の全体の件数。1 件の診断は、定義と `prompts` のファイルの両方に関わっていても 1 件と数える。
   optional DiagnosticSummary total = 5 [json_name = "total", (json_required) = true];
   // 対象にした定義と、隠れた定義。名前の昇順で、同じ名前では近い層の定義が先。
   repeated DiagnosedWorkflow workflows = 6;
-  // 対象にした定義が参照する Facet。隠れた Facet のファイルは、項目にせず、使われる Facet の hidden_files に持つ。
-  repeated DiagnosedFacet facets = 7;
+  // 対象にした定義が参照する `prompts` のファイル。隠れた `prompts` のファイルは、項目にせず、使われる `prompts` のファイルの hidden_files に持つ。
+  repeated DiagnosedPrompt prompts = 8;
 }
 
 // 診断の対象にした workflow 定義、または隠れた定義。
@@ -500,25 +500,24 @@ message DiagnosedWorkflow {
   DiagnosticSummary summary = 5;
 }
 
-// 診断の対象にした Facet。
-message DiagnosedFacet {
+// 診断の対象にした `prompts` のファイル。
+message DiagnosedPrompt {
   reserved 4;
   reserved "hidden";
-  // Facet のパス。層のディレクトリからの相対パス。
+  // `prompts` のファイルのパス。層のディレクトリからの相対パス。
   string path = 1;
-  // 参照を書いた `facets` の欄で決まる種類。`policy`、`knowledge`、`instruction` のどれか。
+  // パスを書いた `prompts` の field で決まる種類。`system` か `user`。
   string kind = 2;
-  // 使われる Facet のファイルがある層。
+  // 使われる `prompts` のファイルがある層。
   DefinitionOrigin origin = 3;
-  // この Facet に隠れた、同じパスのファイル。近い層の順に並ぶ。無いときは空。
+  // この `prompts` のファイルに隠れた、同じパスのファイル。近い層の順に並ぶ。無いときは空。
   repeated OriginFile hidden_files = 6;
-  // items のうち、対象のファイルがこの Facet のファイルである Diagnostic の件数。
+  // items のうち、対象のファイルがこの `prompts` のファイルである Diagnostic の件数。
   DiagnosticSummary summary = 5;
 }
 
 message DiagnosticItem {
   reserved 8;
-  reserved "facet_key";
   optional string code = 1 [json_name = "code", (json_required) = true];
   optional Severity severity = 2 [json_name = "severity", (json_required) = true];
   optional DiagnosticStage stage = 3 [json_name = "stage", (json_required) = true];
@@ -526,11 +525,13 @@ message DiagnosticItem {
   optional string message = 5 [json_name = "message", (json_required) = true];
   optional string workflow_name = 6 [json_name = "workflow_name", (json_nullable) = true, (json_omit_none) = true];
   optional string node_name = 7 [json_name = "node_name", (json_nullable) = true, (json_omit_none) = true];
-  optional string facet_kind = 9 [json_name = "facet_kind", (json_nullable) = true, (json_omit_none) = true];
+  reserved 9, 11;
+  // 対象のファイルの種類。パスを書いた `prompts` の field で決まる。`system` か `user`。
+  optional string prompt_kind = 13 [json_name = "prompt_kind", (json_nullable) = true, (json_omit_none) = true];
   optional string field = 10 [json_name = "field", (json_nullable) = true, (json_omit_none) = true];
-  // 対象の Facet の指定。定義の `facets` の欄に書かれていたとおりの値。
-  optional string facet_path = 11 [json_name = "facet_path", (json_nullable) = true, (json_omit_none) = true];
-  // 対象のファイル。workflow の診断では定義のファイル、Facet の本文の診断では Facet のファイル。
+  // 対象のファイルの指定。定義の `prompts` に書かれていたとおりの値。
+  optional string prompt_path = 14 [json_name = "prompt_path", (json_nullable) = true, (json_omit_none) = true];
+  // 対象のファイル。workflow の診断では定義のファイル、`prompts` のファイルの本文の診断では `prompts` のファイル。
   optional OriginFile file = 12 [json_name = "file", (json_nullable) = true, (json_omit_none) = true];
 }
 
@@ -548,10 +549,14 @@ message DiagnosticStage {
   option (json_wrapper) = "value";
   enum Value {
     VALUE_UNSPECIFIED = 0;
+    reserved 3, 4;
+    reserved "VALUE_TYPECHECK", "VALUE_CONTROL_FLOW";
+    // 型の誤り。field の有無と値の形を確かめる。
     VALUE_PARSE_SHAPE = 1 [(json_enum_name) = "parse_shape"];
+    // 参照の解決の誤り。
     VALUE_RESOLVE = 2 [(json_enum_name) = "resolve"];
-    VALUE_TYPECHECK = 3 [(json_enum_name) = "typecheck"];
-    VALUE_CONTROL_FLOW = 4 [(json_enum_name) = "control_flow"];
+    // 名前の規則の誤り。
+    VALUE_NAME = 5 [(json_enum_name) = "name"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -574,8 +579,8 @@ message DiagnosticSummary {
   optional uint64 info_count = 2 [json_name = "info_count", (json_required) = true];
 }
 
-// Facet を参照する workflow 定義と Node。
-message FacetUsageEntry {
+// `prompts` のファイルを参照する workflow 定義と Node。
+message PromptUsageEntry {
   reserved 3;
   reserved "slot";
   optional string workflow_name = 1 [json_name = "workflow_name", (json_required) = true];
@@ -805,14 +810,24 @@ message WorkflowValueObject {
 message NodeDefinitionDto {
   optional string name = 1 [json_name = "name", (json_required) = true];
   optional NodeKindDto kind = 2 [json_name = "kind", (json_required) = true];
-  optional string command = 3 [json_name = "command", (json_nullable) = true, (json_omit_none) = true];
+  reserved 3, 9, 10;
+  reserved "completion", "worktree";
+  optional CommandSpecDto command = 11 [json_name = "command", (json_nullable) = true, (json_omit_none) = true];
   optional SessionSpecDto session = 4 [json_name = "session", (json_nullable) = true, (json_omit_none) = true];
   optional FanoutSpecDto fanout = 5 [json_name = "fanout", (json_nullable) = true, (json_omit_none) = true];
   optional SequenceSpecDto sequence = 6 [json_name = "sequence", (json_nullable) = true, (json_omit_none) = true];
   optional string artifact = 7 [json_name = "artifact", (json_nullable) = true, (json_omit_none) = true];
   optional ListInputParamDto input = 8 [json_name = "input", (json_omit_empty) = true];
-  optional NodeCompletionDto completion = 9 [json_name = "completion", (json_nullable) = true, (json_omit_none) = true];
-  optional WorktreeMode worktree = 10 [json_name = "worktree", (json_nullable) = true, (json_omit_none) = true];
+  // 本来の完了条件を満たした後に、人の承認を待つか。定義の `approval` の値。
+  bool approval = 12;
+  // 新しい worktree で動くか。定義の `isolated` の値。
+  bool isolated = 13;
+}
+
+// Command の設定。定義の kind block `command` の内容。
+message CommandSpecDto {
+  // shell で実行する文字列。定義の `run` に書かれていたとおりの値。
+  optional string run = 1 [json_name = "run", (json_required) = true];
 }
 
 message NodeKindDto {
@@ -831,7 +846,9 @@ message SessionSpecDto {
   optional SessionProviderDto provider = 1 [json_name = "provider", (json_required) = true];
   optional string model = 2 [json_name = "model", (json_nullable) = true, (json_omit_none) = true];
   optional string permission = 3 [json_name = "permission", (json_nullable) = true, (json_omit_none) = true];
-  optional FacetRefsDto facets = 4 [json_name = "facets", (json_required) = true];
+  reserved 4;
+  // Session に渡すファイル。定義の `prompts` の値。
+  optional SessionPromptsDto prompts = 5 [json_name = "prompts", (json_required) = true];
 }
 
 message SessionProviderDto {
@@ -844,15 +861,18 @@ message SessionProviderDto {
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
 
-message FacetRefsDto {
-  optional string policy = 1 [json_name = "policy", (json_nullable) = true, (json_omit_none) = true];
-  optional Liststring knowledge = 2 [json_name = "knowledge", (json_omit_empty) = true];
-  optional string instruction = 3 [json_name = "instruction", (json_nullable) = true, (json_omit_none) = true];
+// Session に渡すファイルのパス。定義の `prompts` に書かれていたとおりの値で、書いた順に並ぶ。
+message SessionPromptsDto {
+  // 本文を provider の system prompt に足すファイル。
+  optional Liststring system = 1 [json_name = "system", (json_omit_empty) = true];
+  // 本文を最初の指示の本文にするファイル。
+  optional Liststring user = 2 [json_name = "user", (json_omit_empty) = true];
 }
 
 message FanoutSpecDto {
+  reserved 2;
+  reserved "items";
   optional ListChildEntryDto children = 1 [json_name = "children", (json_required) = true];
-  optional ItemsSourceDto items = 2 [json_name = "items", (json_nullable) = true, (json_omit_none) = true];
 }
 
 message ChildEntryDto {
@@ -864,21 +884,14 @@ message ListChildEntryDto {
   repeated ChildEntryDto items = 1;
 }
 
-message ItemsSourceDto {
-  option (json_untagged) = true;
-  oneof variant {
-    WorkflowValueList literal = 1 [json_name = "literal"];
-    string artifact_field = 2 [json_name = "artifactField"];
-  }
-}
-
 message WorkflowValueList {
   option (json_wrapper) = "items";
   repeated WorkflowValue items = 1;
 }
 
 message SequenceSpecDto {
-  optional string entry = 1 [json_name = "entry", (json_nullable) = true, (json_omit_none) = true];
+  reserved 1;
+  reserved "entry";
   optional ListChildEntryDto children = 2 [json_name = "children", (json_required) = true];
 }
 
@@ -890,21 +903,6 @@ message InputParamDto {
 message ListInputParamDto {
   option (json_wrapper) = "items";
   repeated InputParamDto items = 1;
-}
-
-message NodeCompletionDto {
-  reserved 2;
-  reserved "delegate";
-  optional CompletionRequirementDto require = 1 [json_name = "require", (json_nullable) = true, (json_omit_none) = true];
-}
-
-message CompletionRequirementDto {
-  option (json_wrapper) = "value";
-  enum Value {
-    VALUE_UNSPECIFIED = 0;
-    VALUE_APPROVAL = 1 [(json_enum_name) = "approval"];
-  }
-  optional Value value = 1 [json_name = "value", (json_required) = true];
 }
 
 message ListNodeDefinitionDto {
@@ -1448,49 +1446,49 @@ message ListBranchStatus {
   repeated BranchStatus items = 1;
 }
 
-// Facet の一覧の 1 件。購読の対象 `facets` で届く。購読の引数は、種類と、対象の worktree の path。
+// `prompts` のファイルの一覧の 1 件。購読の対象 `prompts` で届く。購読の引数は、種類と、対象の worktree の path。
 // worktree の path を省くと、worktree を対象にせず、利用者の層と builtin から探す。
-// 隠れていない workflow 定義から、その種類で参照された Facet が届く。同じパスのファイルが隠れた Facet は、そのファイルを持つ。
-message FacetSummaryDto {
+// 隠れていない workflow 定義から、その種類で参照された `prompts` のファイルが届く。同じパスのファイルが隠れた `prompts` のファイルは、そのファイルを持つ。
+message PromptSummaryDto {
   reserved 1, 3, 4, 7;
   reserved "key", "description", "builtin", "hidden";
-  // 参照を書いた `facets` の欄で決まる種類。`policy`、`knowledge`、`instruction` のどれか。
+  // パスを書いた `prompts` の field で決まる種類。`system` か `user`。
   optional string kind = 2 [json_name = "kind", (json_required) = true];
-  // Facet のパス。層のディレクトリからの相対パス。
+  // `prompts` のファイルのパス。層のディレクトリからの相対パス。
   string path = 5;
-  // 使われる Facet のファイルがある層。
+  // 使われる `prompts` のファイルがある層。
   DefinitionOrigin origin = 6;
-  // この Facet に隠れた、同じパスのファイル。近い層の順に並ぶ。無いときは空。
+  // この `prompts` のファイルに隠れた、同じパスのファイル。近い層の順に並ぶ。無いときは空。
   repeated OriginFile hidden_files = 8;
 }
 
-// Facet の詳細。購読の対象 `facet` で届く。購読の引数は、種類、Facet のパス、対象の worktree の path。
+// `prompts` のファイルの詳細。購読の対象 `prompt` で届く。購読の引数は、種類、`prompts` のファイルのパス、対象の worktree の path。
 // worktree の path を省くと、worktree を対象にせず、利用者の層と builtin から探す。
-// 隠れていない workflow 定義から、その種類で参照された Facet のうち、使われるものを返す。
-message FacetDto {
-  // Facet のパス。層のディレクトリからの相対パス。
+// 隠れていない workflow 定義から、その種類で参照された `prompts` のファイルのうち、使われるものを返す。
+message PromptDto {
+  // `prompts` のファイルのパス。層のディレクトリからの相対パス。
   string path = 1;
-  // 参照を書いた `facets` の欄で決まる種類。`policy`、`knowledge`、`instruction` のどれか。
+  // パスを書いた `prompts` の field で決まる種類。`system` か `user`。
   string kind = 2;
-  // 使われる Facet のファイルがある層。
+  // 使われる `prompts` のファイルがある層。
   DefinitionOrigin origin = 3;
-  // Facet の本文。
+  // `prompts` のファイルの本文。
   string content = 4;
-  // この Facet を、この種類で参照する workflow 定義と Node。
-  repeated FacetUsageEntry usage = 5;
-  // この Facet を外部エディタで開けるか。OpenFacetInEditor が受け付ける Facet で真。
-  // builtin の Facet では偽。client は、この値で操作を出すかを決める。
+  // この `prompts` のファイルを、この種類で参照する workflow 定義と Node。
+  repeated PromptUsageEntry usage = 5;
+  // この `prompts` のファイルを外部エディタで開けるか。OpenPromptInEditor が受け付ける `prompts` のファイルで真。
+  // builtin の `prompts` のファイルでは偽。client は、この値で操作を出すかを決める。
   bool can_open_in_editor = 6;
 }
 
-message NullableFacetDto {
+message NullablePromptDto {
   option (json_wrapper) = "value";
-  optional FacetDto value = 1 [json_name = "value", (json_nullable) = true];
+  optional PromptDto value = 1 [json_name = "value", (json_nullable) = true];
 }
 
-message ListFacetSummaryDto {
+message ListPromptSummaryDto {
   option (json_wrapper) = "items";
-  repeated FacetSummaryDto items = 1;
+  repeated PromptSummaryDto items = 1;
 }
 
 message ProviderHookHealthWarningResponse {
@@ -1642,17 +1640,17 @@ message NullableWorkspaceStateDto {
   optional WorkspaceStateDto value = 1 [json_name = "value", (json_nullable) = true];
 }
 
-// パス `path` で使われる Facet を、選択中の外部エディタで開く。
-// 使われる Facet が builtin のとき、層の並びのどの層にもファイルが無いときは失敗する。
-message OpenFacetInEditorRequest {
+// パス `path` で使われる `prompts` のファイルを、選択中の外部エディタで開く。
+// 使われる `prompts` のファイルが builtin のとき、層の並びのどの層にもファイルが無いときは失敗する。
+message OpenPromptInEditorRequest {
   reserved 1, 2;
   reserved "kind", "key";
-  // Facet のパス。層のディレクトリからの相対パス。
+  // `prompts` のファイルのパス。層のディレクトリからの相対パス。
   optional string path = 3 [json_name = "path", (json_required) = true];
   // 対象の worktree の path。省くと、worktree を対象にせず、利用者の層と builtin から探す。
   optional string worktree_path = 4 [json_name = "worktreePath"];
 }
-message OpenFacetInEditorResponse { option (json_unit) = true; }
+message OpenPromptInEditorResponse { option (json_unit) = true; }
 
 // 選択中の外部エディタで、worktree のディレクトリか、その中のファイルを開く。
 message OpenInEditorRequest {
@@ -1819,7 +1817,7 @@ message SetReleashBaseRequest {
 }
 message SetReleashBaseResponse { option (json_unit) = true; }
 
-// 登録した Repository `repo_path` の層の定義と Facet を信用するかの、利用者の決定を記録する。
+// 登録した Repository `repo_path` の層の定義と `prompts` のファイルを信用するかの、利用者の決定を記録する。
 // `trusted` が真なら信用し、偽なら、確認を断ったか信用を取り消したものとして記録する。
 // 記録はサーバが持つ。Repository の中のファイルは、作らず、書き換えない。
 // 決定は、利用者が変えるまで、サーバを再起動しても残る。
@@ -1836,8 +1834,8 @@ message ResultUint64 {
 }
 
 // worktree `worktree_path` を対象に、名前 `workflow_name` で使われる workflow 定義の実行を始める。
-// 定義と Facet は、その worktree の層の並びから探す。信用していない Repository の worktree では、
-// `.releash/` の定義と Facet は使われない。
+// 定義と `prompts` のファイルは、その worktree の層の並びから探す。信用していない Repository の worktree では、
+// `.releash/` の定義と `prompts` のファイルは使われない。
 message StartWorkflowRequest {
   optional string workflow_name = 1 [json_name = "workflowName", (json_required) = true];
   optional string worktree_path = 2 [json_name = "worktreePath", (json_required) = true];
@@ -2074,16 +2072,6 @@ message WorkspaceContentKind {
   optional Value value = 1 [(json_required) = true];
 }
 
-message WorktreeMode {
-  option (json_wrapper) = "value";
-  enum Value {
-    VALUE_UNSPECIFIED = 0;
-    VALUE_SHARED = 1 [(json_enum_name) = "shared"];
-    VALUE_ISOLATED = 2 [(json_enum_name) = "isolated"];
-  }
-  optional Value value = 1 [(json_required) = true];
-}
-
 message WorkspaceCenterTab {
   option (json_wrapper) = "value";
   enum Value {
@@ -2159,7 +2147,7 @@ service ClientService {
   rpc DeleteNotionConfig(DeleteNotionConfigRequest) returns (DeleteNotionConfigResponse) { option (scope) = SCOPE_OPERATOR; }
   rpc GetOrSpawnTerminalSurface(GetOrSpawnTerminalSurfaceRequest) returns (GetOrSpawnTerminalSurfaceResponse) { option (scope) = SCOPE_OPERATOR; }
   rpc KillTerminalSurface(KillTerminalSurfaceRequest) returns (KillTerminalSurfaceResponse) { option (scope) = SCOPE_OPERATOR; }
-  rpc OpenFacetInEditor(OpenFacetInEditorRequest) returns (OpenFacetInEditorResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc OpenPromptInEditor(OpenPromptInEditorRequest) returns (OpenPromptInEditorResponse) { option (scope) = SCOPE_OPERATOR; }
   rpc OpenInEditor(OpenInEditorRequest) returns (OpenInEditorResponse) { option (scope) = SCOPE_OPERATOR; }
   rpc OpenWorkflowDirectoryInEditor(OpenWorkflowDirectoryInEditorRequest) returns (OpenWorkflowDirectoryInEditorResponse) { option (scope) = SCOPE_OPERATOR; }
   rpc OpenWorkflowInEditor(OpenWorkflowInEditorRequest) returns (OpenWorkflowInEditorResponse) { option (scope) = SCOPE_OPERATOR; }
@@ -2558,8 +2546,8 @@ message StatePayload {
     // workflow 定義の詳細。購読の対象 `workflow` で届く。購読の引数は、workflow の名前と、対象の worktree の path。
     // worktree の path を省くと、worktree を対象にせず、利用者の層と builtin から探す。
     NullableWorkflowDto workflow = 41;
-    ListFacetSummaryDto facets = 43;
-    NullableFacetDto facet = 87;
+    ListPromptSummaryDto prompts = 43;
+    NullablePromptDto prompt = 87;
     // workflow の名前の一覧。購読の対象 `workflow-names` で届く。購読の引数は、対象の worktree の path。
     // その worktree の層の並びで使える定義の名前が、名前ごとに 1 件で、昇順に並ぶ。隠れた定義の分は無い。
     // 起動する workflow を選ぶ画面が使う。
@@ -2845,10 +2833,10 @@ message ReviewHistoryThreadResolvedDto {
   string id = 1; string thread_id = 2; ReviewActorWireDto actor = 3;
   string outcome = 4; string summary = 5; double at = 6;
 }
-// workflow 定義と Facet を診断する。
+// workflow 定義と `prompts` のファイルを診断する。
 // `worktree` を指定すると、その worktree を対象にする。結果は、購読の対象 `diagnostics` に同じ worktree を渡したときと同じである。
 // 登録した Repository の worktree でない path では、診断せずに失敗する。
-// `dir` を指定すると、そのディレクトリの定義と、そこから参照する Facet を診断する。Facet のパスは、`dir`、builtin の順に探す。
+// `dir` を指定すると、そのディレクトリの定義と、そこから参照する `prompts` のファイルを診断する。`prompts` のファイルのパスは、`dir`、builtin の順に探す。
 // どちらも指定しないと、worktree を対象にせず、利用者の層と builtin を診断する。
 // `dir` と `worktree` の両方を指定すると、引数の誤りで失敗する。
 message DiagnoseWorkflowDirectoryRequest {

@@ -184,7 +184,7 @@ impl AppConfig {
         count != self.repo_paths.len()
     }
 
-    /// 登録した Repository `repo_path` の層の定義と Facet を信用するかの、利用者の決定を記録する。
+    /// 登録した Repository `repo_path` の層の定義と PromptFile を信用するかの、利用者の決定を記録する。
     ///
     /// `trusted` が真なら `RepositoryTrust::Trusted`、偽なら `RepositoryTrust::Declined` にする。
     /// 確認を断ったときと、信用を取り消したときは、どちらも偽である。前の決定は上書きする。

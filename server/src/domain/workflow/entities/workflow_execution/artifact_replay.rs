@@ -17,7 +17,8 @@ pub(super) struct ReplayedNodeStart<'a> {
 
 pub(super) enum ReplayScope {
     Recorded,
-    ArtifactRoot(Option<Vec<WorkflowValue>>),
+    /// Artifact を導く部分木の root。root のスコープが持つ input の値を持つ。
+    ArtifactRoot(Vec<(String, WorkflowValue)>, bool),
     ArtifactChild,
 }
 
@@ -25,10 +26,13 @@ impl ExecutionTree {
     /// Artifact を導く部分木の root として、`start` の NodeExecution の開始を再生する。
     ///
     /// 定義は `start` の started が持つ定義の ID で引く。
+    /// `parameters` は、root のスコープが持つ input の値である。Fanout の root では、`each` の指す
+    /// input の値を渡す。子ごとの動く回数と、子が受け取る要素は、この値から決まる。Fanout でない root では空である。
     pub(crate) fn replay_artifact_scope(
         &mut self,
         start: &NodeFactRecord,
-        items: Option<Vec<WorkflowValue>>,
+        parameters: Vec<(String, WorkflowValue)>,
+        parallel_ancestor: bool,
     ) -> Result<(), String> {
         let crate::domain::workflow::NodeFact::Started(fact) = &start.fact else {
             return Err("artifact scope must begin with a started fact".into());
@@ -44,7 +48,7 @@ impl ExecutionTree {
                 inheritance: fact.inheritance.clone(),
                 timestamp: start.timestamp_ms as f64 / 1000.0,
             },
-            ReplayScope::ArtifactRoot(items),
+            ReplayScope::ArtifactRoot(parameters, parallel_ancestor),
         )
     }
 
@@ -101,7 +105,7 @@ impl ExecutionTree {
         }
     }
 
-    pub(crate) fn derive_empty_isolated_fanouts(
+    pub(crate) fn derive_pending_empty_fanout(
         &mut self,
         failing_node: Option<&str>,
     ) -> Result<(), String> {
@@ -111,13 +115,15 @@ impl ExecutionTree {
         let Some(node) = self.node_execution(&id) else {
             return Ok(());
         };
+        let (status, timestamp, definition_id) =
+            (node.status, node.started_at, node.definition_id.clone());
         if !self.is_active()
-            || node.status != RuntimeNodeExecutionStatus::Running
+            || status != RuntimeNodeExecutionStatus::Running
             || failing_node == Some(id.as_str())
+            || self.count_empty_fanout_completion(&definition_id).is_err()
         {
             return Ok(());
         }
-        let timestamp = node.started_at;
         self.complete_scope(&id, false, &mut AdvanceEffects::Derive, timestamp)
             .map_err(|error| error.to_string())
     }

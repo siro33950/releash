@@ -6,34 +6,34 @@ local decision = r.schema.object{
   name = 'decision', properties = { summary = r.schema.string{}, changes = r.schema.string{}, apply = r.schema.boolean() },
   required = { 'summary', 'changes', 'apply' }
 }
-local finish = r.command{ name = 'finish', command = 'true' }
+local finish = r.command{ name = 'finish', run = 'true' }
 local decide = r.session{
-  name = 'decide', provider = r.provider.claude, permission = 'read-only',
+  name = 'decide', provider = 'claude', permission = 'read-only',
   lifetime = 'singleton',
-  facets = { instruction = 'facets/instructions/builtin-decide.md' },
-  completion = c.approval,
+  prompts = { user = { 'facets/instructions/builtin-decide.md' } },
+  approval = c.approval,
   input = { r.input('goal') }, artifact = decision
 }
 local fix = r.session{
-  name = 'fix', provider = r.provider.claude, permission = 'auto',
+  name = 'fix', provider = 'claude', permission = 'auto',
   lifetime = 'singleton',
-  facets = { policy = 'facets/policies/coding.md', instruction = 'facets/instructions/builtin-fix.md' },
+  prompts = { system = { 'facets/policies/coding.md' }, user = { 'facets/instructions/builtin-fix.md' } },
   input = { r.input('task'), r.input('findings') }, artifact = report
 }
 local verify = r.session{
-  name = 'verify', provider = r.provider.claude, permission = 'auto',
-  facets = { instruction = 'facets/instructions/builtin-review-verify.md' },
+  name = 'verify', provider = 'claude', permission = 'auto',
+  prompts = { user = { 'facets/instructions/builtin-review-verify.md' } },
   input = { r.input('criteria') }, artifact = c.check
 }
 local main = r.sequence{ children = {
   r.child{ node = decide, inputs = { goal = r.request },
-    rules = { r.when{ on = decide.apply, on_true = fix, next = finish } } },
+    next = { check = decide.apply, pass = fix, fail = finish } },
   r.child{ node = fix, inputs = { task = decide.changes, findings = verify.feedback },
-    rules = { c.guard(), r.next(verify) } },
+    loop_guard = c.guard(), next = verify },
   r.child{ node = verify, inputs = { criteria = decide.changes },
-    rules = { c.outcome(verify, fix) } },
+    next = c.outcome(verify, fix) },
   c.acceptance(verify),
-  r.child{ node = c.unresolved, rules = {} },
-  r.child{ node = finish },
+  r.child{ node = c.unresolved, next = r.exit },
+  r.child{ node = finish, next = r.exit },
 } }
 return r.workflow{ description = 'レビューの指摘ごとに対応方針を決め、修正して再検証する。', main = main }

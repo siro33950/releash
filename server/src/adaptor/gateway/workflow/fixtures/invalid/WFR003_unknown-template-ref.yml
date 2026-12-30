@@ -1,4 +1,0 @@
-description: command template references a missing artifact node
-nodes:
-  main:
-    command: "echo {{ missing_node }}"

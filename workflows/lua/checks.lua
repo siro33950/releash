@@ -1,5 +1,5 @@
 local r = require('releash')
-local approval = { require = r.completion.approval }
+local approval = true
 local report = r.schema.object{
   name = 'report', properties = { summary = r.schema.string{} }, required = { 'summary' }
 }
@@ -20,22 +20,22 @@ end
 local summary = r.input('summary')
 local accept = r.command{
   name = 'accept', input = { summary }, env = { SUMMARY = summary },
-  command = [[printf '%s\n' "$SUMMARY"]], completion = approval
+  run = [[printf '%s\n' "$SUMMARY"]], approval = approval
 }
 local unresolved = r.command{
-  name = 'unresolved', completion = approval,
-  command = [[echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1]]
+  name = 'unresolved', approval = approval,
+  run = [[echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1]]
 }
 local function guard()
-  return r.loop_guard{ max_iterations = 3, on_exhausted = unresolved }
+  return { max_iterations = 3, on_exhausted = unresolved }
 end
 local function outcome(verify, fix, investigate, success)
-  return r.switch{ on = verify.result, cases = {
+  return { match = verify.result, cases = {
     pass = success or accept, fix = fix, investigate = investigate or unresolved, blocked = unresolved
-  } }
+  }, default = unresolved }
 end
 local function acceptance(verified)
-  return r.child{ node = accept, inputs = { summary = verified.summary }, rules = {} }
+  return r.child{ node = accept, inputs = { summary = verified.summary }, next = r.exit }
 end
 return { approval = approval, report = report, accept = accept,
   check = check_schema('check', false), bug_check = check_schema('bug_check', true),

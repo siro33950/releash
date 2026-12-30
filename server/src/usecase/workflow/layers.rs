@@ -4,7 +4,7 @@ use crate::domain::workflow::{
     DefinitionOrigins, ManagedWorktree, ManagedWorktreeService, RepositoryLayer, WorkflowError,
 };
 
-/// 対象の worktree について、定義と Facet を探す層の並びを決める手順。
+/// 対象の worktree について、定義と PromptFile を探す層の並びを決める手順。
 ///
 /// 一覧、詳細、起動、診断、起動メニュー、外部エディタは、どれもこの手順で層の並びを決める。
 /// 同じ worktree では、どの入口でも同じ並びになる。

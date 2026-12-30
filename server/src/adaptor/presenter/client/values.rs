@@ -26,23 +26,6 @@ impl TryFrom<&str> for wire::AgentSessionProviderDto {
         cv(value.to_owned())
     }
 }
-impl TryFrom<String> for wire::CompletionRequirementDto {
-    type Error = String;
-    fn try_from(value: String) -> Result<Self, String> {
-        Ok(Self {
-            value: Some(match value.as_str() {
-                "approval" => wire::completion_requirement_dto::Value::Approval as i32,
-                _ => return Err(format!("Invalid CompletionRequirementDto: {value}")),
-            }),
-        })
-    }
-}
-impl TryFrom<&str> for wire::CompletionRequirementDto {
-    type Error = String;
-    fn try_from(value: &str) -> Result<Self, String> {
-        cv(value.to_owned())
-    }
-}
 impl TryFrom<String> for wire::DiagnosticStage {
     type Error = String;
     fn try_from(value: String) -> Result<Self, String> {
@@ -50,8 +33,7 @@ impl TryFrom<String> for wire::DiagnosticStage {
             value: Some(match value.as_str() {
                 "parse_shape" => wire::diagnostic_stage::Value::ParseShape as i32,
                 "resolve" => wire::diagnostic_stage::Value::Resolve as i32,
-                "typecheck" => wire::diagnostic_stage::Value::Typecheck as i32,
-                "control_flow" => wire::diagnostic_stage::Value::ControlFlow as i32,
+                "name" => wire::diagnostic_stage::Value::Name as i32,
                 _ => return Err(format!("Invalid DiagnosticStage: {value}")),
             }),
         })
@@ -165,10 +147,10 @@ where
         })
     }
 }
-impl<T> TryFrom<Vec<T>> for wire::ListFacetSummaryDto
+impl<T> TryFrom<Vec<T>> for wire::ListPromptSummaryDto
 where
-    wire::FacetSummaryDto: TryFrom<T>,
-    <wire::FacetSummaryDto as TryFrom<T>>::Error: std::fmt::Display,
+    wire::PromptSummaryDto: TryFrom<T>,
+    <wire::PromptSummaryDto as TryFrom<T>>::Error: std::fmt::Display,
 {
     type Error = String;
     fn try_from(value: Vec<T>) -> Result<Self, String> {
@@ -1005,24 +987,6 @@ impl TryFrom<&str> for wire::WorkspaceStatusClassification {
         cv(value.to_owned())
     }
 }
-impl TryFrom<String> for wire::WorktreeMode {
-    type Error = String;
-    fn try_from(value: String) -> Result<Self, String> {
-        Ok(Self {
-            value: Some(match value.as_str() {
-                "shared" => wire::worktree_mode::Value::Shared as i32,
-                "isolated" => wire::worktree_mode::Value::Isolated as i32,
-                _ => return Err(format!("Invalid WorktreeMode: {value}")),
-            }),
-        })
-    }
-}
-impl TryFrom<&str> for wire::WorktreeMode {
-    type Error = String;
-    fn try_from(value: &str) -> Result<Self, String> {
-        cv(value.to_owned())
-    }
-}
 impl TryFrom<String> for wire::NodeProcessPresence {
     type Error = String;
     fn try_from(value: String) -> Result<Self, String> {
@@ -1131,7 +1095,7 @@ empty_responses!(
     GitSyncResponse,
     GitUnstageResponse,
     KillTerminalSurfaceResponse,
-    OpenFacetInEditorResponse,
+    OpenPromptInEditorResponse,
     OpenInEditorResponse,
     OpenWorkflowDirectoryInEditorResponse,
     OpenWorkflowInEditorResponse,

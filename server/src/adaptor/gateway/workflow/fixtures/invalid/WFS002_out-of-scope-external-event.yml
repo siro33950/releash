@@ -1,6 +1,0 @@
-description: external event subscriptions do not belong to WorkflowDefinition
-external_event:
-  source: webhook
-nodes:
-  main:
-    command: printf done

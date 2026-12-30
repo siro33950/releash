@@ -1,27 +1,31 @@
+---
 description: completion approval on command, fanout, and session nodes
 nodes:
   main:
     sequence:
       children:
-      - build
-      - dispatch
-      - review
+      - build:
+          next: dispatch
+      - dispatch:
+          next: review
+      - review:
+          next: exit
   build:
-    command: printf build
-    completion:
-      require: approval
+    command:
+      run: printf build
+    approval: true
   dispatch:
     fanout:
       children:
       - worker
-    completion:
-      require: approval
+    approval: true
   worker:
-    command: printf work
+    command:
+      run: printf work
   review:
     session:
       provider: claude
-      facets:
-        instruction: review
-    completion:
-      require: approval
+      prompts:
+        user:
+        - review
+    approval: true

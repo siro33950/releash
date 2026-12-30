@@ -3,9 +3,9 @@ local c = require('checks')
 local report = c.report
 
 local reproduce = r.session{
-  name = 'reproduce', provider = r.provider.claude, permission = 'auto',
+  name = 'reproduce', provider = 'claude', permission = 'auto',
   lifetime = 'singleton',
-  facets = { instruction = 'facets/instructions/builtin-reproduce.md' },
+  prompts = { user = { 'facets/instructions/builtin-reproduce.md' } },
   input = { r.input('goal'), r.input('observation') }, artifact = report
 }
 local diagnosis = r.schema.object{
@@ -13,43 +13,41 @@ local diagnosis = r.schema.object{
   required = { 'summary', 'test', 'cause' }
 }
 local regression = r.session{
-  name = 'regression', provider = r.provider.claude, permission = 'auto',
+  name = 'regression', provider = 'claude', permission = 'auto',
   lifetime = 'singleton',
-  facets = { instruction = 'facets/instructions/builtin-regression.md' },
-  completion = c.approval,
+  prompts = { user = { 'facets/instructions/builtin-regression.md' } },
+  approval = c.approval,
   input = { r.input('goal'), r.input('evidence') }, artifact = diagnosis
 }
 local fix = r.session{
-  name = 'fix', provider = r.provider.claude, permission = 'auto',
+  name = 'fix', provider = 'claude', permission = 'auto',
   lifetime = 'singleton',
-  facets = { policy = 'facets/policies/coding.md', instruction = 'facets/instructions/builtin-bug-fix.md' },
+  prompts = { system = { 'facets/policies/coding.md' }, user = { 'facets/instructions/builtin-bug-fix.md' } },
   input = { r.input('task'), r.input('failures') }, artifact = report
 }
 local verify = r.session{
-  name = 'verify', provider = r.provider.claude, permission = 'auto',
-  facets = { instruction = 'facets/instructions/builtin-bug-verify.md' },
+  name = 'verify', provider = 'claude', permission = 'auto',
+  prompts = { user = { 'facets/instructions/builtin-bug-verify.md' } },
   input = { r.input('goal'), r.input('regression'), r.input('hypothesis') }, artifact = c.bug_check
 }
 -- 原因の再調査と同じ方針での再修正に、共通のやり直し回数を適用する。
 local result = r.input('result')
 local retry = r.command{
   name = 'retry', input = { result }, env = { RESULT = result },
-  command = [[printf '{"result":"%s"}' "$RESULT"]],
+  run = [[printf '{"result":"%s"}' "$RESULT"]],
   artifact = r.schema.object{ name = 'retry',
     properties = { result = r.schema.string{ enum = { 'fix', 'investigate' } } }, required = { 'result' }
   }
 }
 local main = r.sequence{ children = {
-  r.child{ node = reproduce, inputs = { goal = r.request, observation = verify.observation } },
-  r.child{ node = regression, inputs = { goal = r.request, evidence = reproduce.summary } },
-  r.child{ node = fix, inputs = { task = regression.summary, failures = verify.feedback } },
+  r.child{ node = reproduce, inputs = { goal = r.request, observation = verify.observation }, next = regression },
+  r.child{ node = regression, inputs = { goal = r.request, evidence = reproduce.summary }, next = fix },
+  r.child{ node = fix, inputs = { task = regression.summary, failures = verify.feedback }, next = verify },
   r.child{ node = verify, inputs = { goal = r.request, regression = regression.test, hypothesis = regression.cause },
-    rules = { c.outcome(verify, retry, retry) } },
-  r.child{ node = retry, inputs = { result = verify.result }, rules = {
-    r.loop_guard{ max_iterations = 2, on_exhausted = c.unresolved },
-    r.switch{ on = retry.result, cases = { investigate = reproduce, fix = fix }, next = c.unresolved },
-  } },
+    next = c.outcome(verify, retry, retry) },
+  r.child{ node = retry, inputs = { result = verify.result }, loop_guard = { max_iterations = 2, on_exhausted = c.unresolved },
+    next = { match = retry.result, cases = { investigate = reproduce, fix = fix }, default = c.unresolved } },
   c.acceptance(verify),
-  r.child{ node = c.unresolved },
+  r.child{ node = c.unresolved, next = r.exit },
 } }
 return r.workflow{ description = '不具合を再現し、回帰テストを追加してから修正と検証を行う。', main = main }

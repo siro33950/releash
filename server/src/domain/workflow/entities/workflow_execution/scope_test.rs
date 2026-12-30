@@ -47,7 +47,20 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
             vec![
                 fixture::sequence(
                     "main",
-                    vec![ChildEntry::reference("a"), ChildEntry::reference("b")],
+                    vec![
+                        SequenceChild {
+                            name: "a".into(),
+                            inputs: vec![],
+                            loop_guard: None,
+                            next: Next::To(Target::Node("b".into())),
+                        },
+                        SequenceChild {
+                            name: "b".into(),
+                            inputs: vec![],
+                            loop_guard: None,
+                            next: Next::To(Target::Exit),
+                        },
+                    ],
                 ),
                 fixture::codex_session("a"),
                 fixture::codex_session("b"),

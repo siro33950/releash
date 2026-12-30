@@ -136,43 +136,6 @@ mod contract_schema_tests {
             );
         }
     }
-
-    #[test]
-    fn test_routing_field判定_required_boolean_or_enumだけ許可する() {
-        // Given
-        let verdict = SchemaDef::String {
-            r#enum: Some(vec!["YES".into(), "NO".into()]),
-        };
-        let note = SchemaDef::String { r#enum: None };
-        // When / Then
-        assert_eq!(
-            routing_field_kind(&SchemaDef::Boolean, true, "flag"),
-            Ok(RoutingFieldKind::Boolean)
-        );
-        assert_eq!(
-            routing_field_kind(&verdict, true, "verdict"),
-            Ok(RoutingFieldKind::Enum)
-        );
-        assert_eq!(
-            routing_field_kind(&note, false, "note"),
-            Err(RoutingFieldError::NotRequired {
-                field: "note".into()
-            })
-        );
-        for schema in [
-            note,
-            SchemaDef::String {
-                r#enum: Some(vec![]),
-            },
-        ] {
-            assert_eq!(
-                routing_field_kind(&schema, true, "note"),
-                Err(RoutingFieldError::NotBooleanOrEnum {
-                    field: "note".into()
-                })
-            );
-        }
-    }
 }
 
 mod contract_schema_path_test {

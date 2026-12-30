@@ -1,117 +1,27 @@
-use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
-pub(crate) mod tests {
-    use super::super::*;
-
-    #[test]
-    fn composes_policy_and_user_facet_parts() {
-        let contents = FacetContents {
-            policy: Some("policy"),
-            knowledge: vec!["knowledge"],
-            instruction: Some("instruction"),
-        };
-        let composed = compose_facets(Some(&contents));
-        assert_eq!(composed.system_prompt.as_deref(), Some("policy"));
-        assert_eq!(composed.user_message, "knowledge\n\ninstruction");
-    }
-
-    #[test]
-    fn test_provider_tui初期指示_policyとuser_messageを各一度だけ連結する() {
-        let instruction =
-            provider_tui_initial_instruction(Some("policy"), "knowledge\ninstruction");
-
-        assert_eq!(instruction, "policy\n\nknowledge\ninstruction");
-        assert_eq!(instruction.matches("policy").count(), 1);
-        assert_eq!(instruction.matches("instruction").count(), 1);
-    }
-}
-
 use super::*;
+use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
 use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_id_source;
 use crate::domain::workflow::{NodeDefinition, WorkflowDefinitionContent};
-
 #[test]
-fn test_commandテンプレート_既存のparameterとfield展開を維持する() {
-    let bindings = vec![
-        (
-            "document".to_string(),
-            WorkflowValue::String("it's {{ literal }}".to_string()),
-        ),
-        (
-            "metadata".to_string(),
-            WorkflowValue::Object([("count".into(), WorkflowValue::Integer(2_i64.into()))].into()),
-        ),
-    ];
-
-    let rendered = render_parameter_references(
-        "printf '%s' '{{ document }}'; printf '%s' '{{ metadata.count }}'",
-        &bindings,
-    );
-
-    assert_eq!(
-        rendered,
-        "printf '%s' 'it's {{ literal }}'; printf '%s' '2'"
-    );
-}
-
-#[test]
-fn test_commandテンプレート_未解決参照を従来どおり残す() {
-    assert_eq!(
-        render_parameter_references("echo '{{ missing }}'", &[]),
-        "echo '{{ missing }}'"
-    );
-}
-
-#[test]
-fn test_commandテンプレート_多段fieldを終端値へ展開する() {
-    // Given
-    let bindings = vec![(
-        "document".to_string(),
-        WorkflowValue::Object(
-            [(
-                "outer".into(),
-                WorkflowValue::Object(
-                    [(
-                        "inner".into(),
-                        WorkflowValue::Object(
-                            [("text".into(), WorkflowValue::String("rendered".into()))].into(),
-                        ),
-                    )]
-                    .into(),
-                ),
-            )]
-            .into(),
-        ),
-    )];
-
-    // When
-    let rendered = render_parameter_references("echo '{{ document.outer.inner.text }}'", &bindings);
-
-    // Then
-    assert_eq!(rendered, "echo 'rendered'");
-}
-
-#[test]
-fn test_sessionファセット_システムとユーザー本文の多段fieldを展開する() {
+fn test_初期指示_本文の波括弧を残して入力を別に渡す() {
     // Given
     let node = NodeDefinition {
         name: "main".to_string(),
-        kind: crate::domain::workflow::NodeKind::Session(crate::domain::workflow::SessionSpec {
-            facets: crate::domain::workflow::FacetRefs {
-                policy: Some("policy".to_string()),
-                instruction: Some("instruction".to_string()),
+        kind: crate::domain::workflow::NodeKind::Session {
+            spec: crate::domain::workflow::SessionSpec {
+                prompts: crate::domain::workflow::SessionPrompts {
+                    system: vec!["policy".into()],
+                    user: vec!["instruction".to_string()],
+                    ..Default::default()
+                },
                 ..Default::default()
             },
-            ..Default::default()
-        }),
+            artifact: None,
+        },
         input: vec![crate::domain::workflow::InputParam {
             name: "context".to_string(),
             contract: None,
         }],
-        ..Default::default()
-    };
-    let facets = FacetContents {
-        policy: Some("Policy {{ context.outer.value }}"),
-        instruction: Some("Do {{ context.outer.value }}"),
         ..Default::default()
     };
     let bindings = vec![(
@@ -134,28 +44,28 @@ fn test_sessionファセット_システムとユーザー本文の多段field�
     }
     .load(&mut definition_id_source())
     .unwrap();
-    let (system, user) = leaf_prompt(
+
+    let user = session_initial_instruction(
         workflow.node(workflow.entry()).unwrap(),
-        Some(&facets),
-        &NodeExecutionId::new("00000000-0000-4000-8000-000000000001".into()).unwrap(),
+        Some("Do {{ context.outer.value }}"),
+        &NodeExecutionId::new("run".into()).unwrap(),
         &bindings,
         &BTreeMap::new(),
-    )
-    .unwrap();
-
+    );
     // Then
-    assert!(system.unwrap().contains("Policy nested"));
-    assert!(user.contains("Do nested"));
+    assert!(user.starts_with("Do {{ context.outer.value }}"));
+    assert!(user.contains("## input: context"));
+    assert!(user.contains("nested"));
 }
 
 #[test]
 fn test_継続指示_今回の入力と提出先だけを渡す() {
     // Given
     let mut node = fixture::codex_session("main");
-    let crate::domain::workflow::NodeKind::Session(spec) = &mut node.kind else {
+    let crate::domain::workflow::NodeKind::Session { spec, .. } = &mut node.kind else {
         unreachable!()
     };
-    spec.facets.instruction = Some("initial".into());
+    spec.prompts.user = vec!["initial".into()];
     node.input = vec![crate::domain::workflow::InputParam {
         name: "context".into(),
         contract: None,
@@ -172,11 +82,9 @@ fn test_継続指示_今回の入力と提出先だけを渡す() {
         "context".into(),
         WorkflowValue::String("current-value".into()),
     )];
-    let facets = FacetContents {
-        instruction: Some("initial-only"),
-        ..Default::default()
-    };
-    let (_, first) = leaf_prompt(node, Some(&facets), &id, &bindings, &BTreeMap::new()).unwrap();
+
+    let first =
+        session_initial_instruction(node, Some("initial-only"), &id, &bindings, &BTreeMap::new());
     // When
     let text = super::session_continuation_instruction(node, &id, &bindings, &BTreeMap::new());
     // Then

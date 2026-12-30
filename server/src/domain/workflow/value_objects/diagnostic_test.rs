@@ -2,15 +2,16 @@ use super::*;
 
 fn item(severity: Severity) -> DiagnosticItem {
     DiagnosticItem {
-        code: "E001".into(),
-        severity,
-        stage: DiagnosticStage::Resolve,
+        kind: match severity {
+            Severity::Error => DiagnosticKind::Syntax,
+            Severity::Info => DiagnosticKind::BuiltinWorkflow,
+        },
         span: None,
         message: "diagnostic".into(),
         workflow_name: None,
         node_name: None,
         file: None,
-        facet: None,
+        prompt: None,
         field: None,
     }
 }
@@ -20,8 +21,8 @@ fn test_診断全体件数_空と同内容の複数件と複数対象の一件�
     // Given
     let shared = DiagnosticItem {
         workflow_name: Some("workflow".into()),
-        facet: Some(DiagnosticFacet {
-            kind: FacetKind::Policy,
+        prompt: Some(DiagnosticPrompt {
+            kind: PromptKind::System,
             path: "policy".into(),
         }),
         ..item(Severity::Error)
@@ -43,7 +44,7 @@ fn test_診断全体件数_空と同内容の複数件と複数対象の一件�
         let report = DiagnosticReport {
             items,
             workflows: vec![],
-            facets: vec![],
+            prompts: vec![],
         };
         // Then
         assert_eq!(
@@ -77,22 +78,22 @@ fn test_診断対象_指定先で利用者の出所を置き換え同梱定義�
 #[test]
 fn test_診断段階_同梱定義の情報は解決段階である() {
     // Given
-    let code = "WFI000";
+    let kind = DiagnosticKind::BuiltinWorkflow;
     // When
-    let stage = DiagnosticStage::for_code(code);
+    let stage = kind.stage();
     // Then
     assert_eq!(stage, DiagnosticStage::Resolve);
 }
 
 #[test]
-fn test_診断表示_持っている対象だけをノードとfacetとファイルの順に添える() {
+fn test_診断表示_持っている対象だけをノードとpromptとファイルの順に添える() {
     // Given
     use crate::domain::workflow::{DefinitionOrigins, WorkflowDirectory};
     let origins = DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into());
     let node = || Some("main".to_string());
-    let facet = || {
-        Some(DiagnosticFacet {
-            kind: FacetKind::Policy,
+    let prompt = || {
+        Some(DiagnosticPrompt {
+            kind: PromptKind::System,
             path: "review".into(),
         })
     };
@@ -103,12 +104,12 @@ fn test_診断表示_持っている対象だけをノードとfacetとファイ
             ..item(Severity::Error)
         },
         DiagnosticItem {
-            facet: facet(),
+            prompt: prompt(),
             ..item(Severity::Error)
         },
         DiagnosticItem {
             node_name: node(),
-            facet: facet(),
+            prompt: prompt(),
             file: Some(origins.directories()[0].child("wf.yml").unwrap()),
             ..item(Severity::Error)
         },
@@ -119,10 +120,10 @@ fn test_診断表示_持っている対象だけをノードとfacetとファイ
     assert_eq!(
         texts,
         [
-            "E001: diagnostic",
-            "E001: diagnostic node=main",
-            "E001: diagnostic facet=policy/review",
-            "E001: diagnostic node=main facet=policy/review (/user/wf.yml)",
+            "WFS001: diagnostic",
+            "WFS001: diagnostic node=main",
+            "WFS001: diagnostic prompt=system/review",
+            "WFS001: diagnostic node=main prompt=system/review (/user/wf.yml)",
         ]
     );
 }

@@ -1,0 +1,3 @@
+description: unknown schema ref
+nodes:
+  main: {input: [{data: missing}], command: {run: echo}}

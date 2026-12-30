@@ -1,0 +1,5 @@
+description: missing default
+schemas: {data: {type: object, properties: {inner: {type: object, properties: {text: string, flag: {type: boolean}, choice: {type: string, enum: [go]}}}}}}
+nodes:
+  main: {sequence: {children: [{step: {next: {match: step.inner.choice, cases: {go: exit}}}}]}}
+  step: {command: {run: echo}, artifact: data}

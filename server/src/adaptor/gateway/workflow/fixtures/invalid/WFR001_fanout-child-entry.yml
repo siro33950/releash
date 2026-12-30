@@ -1,0 +1,3 @@
+description: fanout child entry
+nodes:
+  main: {fanout: {children: [main]}}

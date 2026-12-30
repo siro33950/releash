@@ -76,36 +76,29 @@ impl CatalogEntry {
     /// ファイルを解釈する前に決まる Diagnostic を返す。
     ///
     /// - 名前が workflow 名の規則に合わないとき（`validation::validate_name` の失敗）、
-    ///   そのファイルに、その失敗の code（`WFS006`）と文言の Error
-    /// - 同じ層の直下で名前が重複しているとき、2 つのファイルのそれぞれに `WFS006` の Error。
-    ///   message は `workflow name '<名前>' is duplicated` である。
+    ///   そのファイルに、その失敗の種類（`DefinitionErrorKind::InvalidIdentifier`）と文言の Error
+    /// - 同じ層の直下で名前が重複しているとき、2 つのファイルのそれぞれに、重複した名前
+    ///   （`DefinitionErrorKind::DuplicateName`）の Error。message は `workflow name '<名前>' is duplicated` である。
     ///
     /// どの Diagnostic も、対象の workflow 名と対象のファイルを持つ。
     pub fn diagnostics(&self) -> Vec<DiagnosticItem> {
-        use super::diagnostic::{DiagnosticStage, Severity};
+        use super::diagnostic::{DefinitionErrorKind, DiagnosticKind};
         let mut items = Vec::new();
         for file in &self.files {
-            let mut add = |code: &str, message: String| {
-                let item = DiagnosticItem {
-                    code: code.into(),
-                    severity: Severity::Error,
-                    stage: DiagnosticStage::ParseShape,
-                    span: None,
-                    message,
+            let mut add = |kind: DiagnosticKind, message: String| {
+                items.push(DiagnosticItem {
                     workflow_name: Some(self.name.clone()),
-                    node_name: None,
-                    facet: None,
                     field: Some("name".into()),
                     file: Some(file.file.clone()),
-                };
-                items.push(item);
+                    ..DiagnosticItem::new(kind, message)
+                });
             };
             if let Err(error) = crate::domain::workflow::validation::validate_name(&self.name) {
-                add(error.diagnostic_code(), error.to_string());
+                add(error.kind.into(), error.to_string());
             }
             if self.is_duplicated() {
                 add(
-                    "WFS006",
+                    DefinitionErrorKind::DuplicateName.into(),
                     format!("workflow name '{}' is duplicated", self.name),
                 );
             }

@@ -4,14 +4,14 @@ use crate::domain::workflow::gateway::ManagedWorktreeService;
 use crate::domain::workflow::value_objects::definition::WorkflowDefinitionContent;
 use crate::domain::workflow::value_objects::execution::ExecutionStatus;
 use crate::domain::workflow::value_objects::execution_metadata::WorkflowExecutionSummary;
-use crate::domain::workflow::value_objects::facet::FacetKind;
+use crate::domain::workflow::value_objects::prompt::PromptKind;
 
 use crate::domain::workflow::{
     Artifact, ExecutionTreeRepository, ExecutionTreeRevision, NodeArtifactRepository,
     NodeExecutionId, PendingNodeFact,
 };
 use crate::usecase::workflow::test_helpers::FakeDefinitionRepository;
-use crate::usecase::workflow::test_helpers::FakeFacetRepository;
+use crate::usecase::workflow::test_helpers::FakePromptFileRepository;
 use crate::usecase::workflow::test_helpers::NoopArchiveRepository;
 use crate::usecase::workflow::WorkflowDiagnosticsTarget;
 use crate::usecase::workflow::WorkflowUsecase;
@@ -55,10 +55,10 @@ impl ExecutionTreeRepository for TestExecutionRepository {
     fn next_id(&self) -> ExecutionTreeId {
         unreachable!()
     }
-    async fn find_started_facets<'a>(
+    async fn find_started_prompts<'a>(
         &self,
         _: &'a crate::domain::workflow::entities::workflow_execution::ExecutionTree,
-    ) -> Result<crate::domain::workflow::StartedFacets<'a>, WorkflowError> {
+    ) -> Result<crate::domain::workflow::StartedPrompts<'a>, WorkflowError> {
         unreachable!()
     }
     async fn append_start(
@@ -157,7 +157,7 @@ struct Fixture {
     usecase: WorkflowUsecase,
     trees: Arc<TestExecutionRepository>,
     editors: Arc<FakeEditorLauncher>,
-    facets: Arc<FakeFacetRepository>,
+    prompts: Arc<FakePromptFileRepository>,
     definitions: Arc<FakeDefinitionRepository>,
 }
 
@@ -168,7 +168,7 @@ impl Fixture {
 
     fn with_executions(executions: Vec<WorkflowExecutionSummary>) -> Self {
         let definitions = Arc::new(FakeDefinitionRepository::default());
-        let facets = Arc::new(FakeFacetRepository::default());
+        let prompts = Arc::new(FakePromptFileRepository::default());
         let editors = Arc::new(FakeEditorLauncher::default());
         let workspace_nodes =
             crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new();
@@ -181,7 +181,7 @@ impl Fixture {
             trees.clone(),
             None,
             definitions.clone(),
-            facets.clone(),
+            prompts.clone(),
             crate::usecase::workflow::test_helpers::test_origins(),
             Arc::new(FakeManagedWorktreeService),
             Arc::new(SelectedEditor),
@@ -196,7 +196,7 @@ impl Fixture {
             trees,
             usecase,
             editors,
-            facets,
+            prompts,
             definitions,
         }
     }
@@ -290,7 +290,7 @@ pub async fn test_workflow読取_解釈失敗を既定内容に置き換えな�
         .unwrap();
     // Then
     assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].code, "WFS001");
+    assert_eq!(diagnostics[0].code(), "WFS001");
     assert_eq!(
         diagnostics[0].message,
         "ワークフロー 'present' の読み込みに失敗: parse failed"
@@ -316,8 +316,8 @@ pub async fn editor_commands_delegate_to_external_editor_gateway() {
         .definitions
         .insert("custom-workflow", workflow_definition("custom-workflow"));
     fixture
-        .facets
-        .facets
+        .prompts
+        .prompts
         .lock()
         .unwrap()
         .insert("implement".into(), "instruction".into());
@@ -329,7 +329,7 @@ pub async fn editor_commands_delegate_to_external_editor_gateway() {
         .unwrap();
     fixture
         .usecase
-        .open_facet_in_editor(None, "implement")
+        .open_prompt_in_editor(None, "implement")
         .await
         .unwrap();
     fixture.usecase.open_workflow_directory_in_editor().unwrap();
@@ -352,7 +352,7 @@ pub async fn editor_commands_delegate_to_external_editor_gateway() {
                     PathBuf::from("/workflows/implement")
                 ],
                 "Code".into(),
-                "ファセット".into()
+                "prompts のファイル".into()
             ),
             (
                 vec![PathBuf::from("/workflows")],
@@ -395,9 +395,9 @@ async fn test_定義診断_指定ディレクトリでは同梱定義を除く()
         *fixture.definitions.catalog_origins.lock().unwrap(),
         expected
     );
-    assert_eq!(*fixture.facets.located.lock().unwrap(), expected);
+    assert_eq!(*fixture.prompts.located.lock().unwrap(), expected);
     assert!(dir.items.is_empty());
-    assert_eq!(applied.items[0].code, "WFI000");
+    assert_eq!(applied.items[0].code(), "WFI000");
 }
 fn builtin() -> crate::domain::workflow::WorkflowDefinition {
     crate::domain::workflow::WorkflowDefinition::restore(entry("builtin.yml", 1), |_| {
@@ -411,18 +411,18 @@ fn builtin() -> crate::domain::workflow::WorkflowDefinition {
     })
 }
 #[tokio::test]
-async fn test_外部編集_builtinの定義とfacetを拒否しlauncherを呼ばない() {
+async fn test_外部編集_builtinの定義とpromptを拒否しlauncherを呼ばない() {
     // Given
     let fixture = Fixture::new();
     fixture.definitions.insert("builtin", builtin());
     fixture
-        .facets
-        .facets
+        .prompts
+        .prompts
         .lock()
         .unwrap()
         .insert("coding".into(), "# Coding".into());
     fixture
-        .facets
+        .prompts
         .builtin_paths
         .lock()
         .unwrap()
@@ -433,13 +433,13 @@ async fn test_外部編集_builtinの定義とfacetを拒否しlauncherを呼ば
         .open_workflow_in_editor(None, "builtin")
         .await
         .unwrap_err();
-    let facet_error = fixture
+    let prompt_error = fixture
         .usecase
-        .open_facet_in_editor(None, "coding")
+        .open_prompt_in_editor(None, "coding")
         .await
         .unwrap_err();
     // Then
-    for error in [definition_error, facet_error] {
+    for error in [definition_error, prompt_error] {
         assert!(error.to_string().contains("ビルトイン"));
         assert!(error.to_string().contains("外部エディタで開けません"));
     }
@@ -454,22 +454,22 @@ async fn test_ファセット一覧_参照された種類とパスだけを詳�
     // When
     let list = fixture
         .usecase
-        .list_facets(None, FacetKind::Knowledge)
+        .list_prompts(None, PromptKind::User)
         .await
         .unwrap();
     let detail = fixture
         .usecase
-        .get_facet(None, FacetKind::Knowledge, "notes/style.md")
+        .get_prompt(None, PromptKind::User, "notes/style.md")
         .await
         .unwrap()
         .unwrap();
     // Then
-    assert_eq!(detail.facet.content(), "本文");
+    assert_eq!(detail.prompt.content(), "本文");
     assert_eq!(detail.usage[0].node_name, "main");
     assert_eq!(list, [detail]);
     assert!(fixture
         .usecase
-        .list_facets(None, FacetKind::Policy)
+        .list_prompts(None, PromptKind::System)
         .await
         .unwrap()
         .is_empty());
@@ -538,10 +538,13 @@ async fn test_実行状態取得_workflowと単独sessionの有効なidだけで
             description: "test".into(),
             nodes: vec![NodeDefinition {
                 name: "review".into(),
-                kind: NodeKind::Session(SessionSpec {
-                    provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
-                    ..Default::default()
-                }),
+                kind: NodeKind::Session {
+                    spec: SessionSpec {
+                        provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
+                        ..Default::default()
+                    },
+                    artifact: None,
+                },
                 ..Default::default()
             }],
             entry: "review".into(),
@@ -605,28 +608,31 @@ async fn test_起動候補_同名の同梱定義を除き読めない定義も�
 }
 
 fn seed_knowledge(fixture: &Fixture) {
-    use crate::domain::workflow::{FacetRefs, NodeDefinition, NodeKind, SessionSpec};
+    use crate::domain::workflow::{NodeDefinition, NodeKind, SessionPrompts, SessionSpec};
     fixture.definitions.insert(
         "wf",
         crate::usecase::workflow::test_helpers::definition(WorkflowDefinitionContent {
             name: "wf".into(),
             nodes: vec![NodeDefinition {
                 name: "main".into(),
-                kind: NodeKind::Session(SessionSpec {
-                    facets: FacetRefs {
-                        knowledge: vec!["notes/style.md".into()],
+                kind: NodeKind::Session {
+                    spec: SessionSpec {
+                        prompts: SessionPrompts {
+                            user: vec!["notes/style.md".into()],
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                }),
+                    artifact: None,
+                },
                 ..Default::default()
             }],
             ..Default::default()
         }),
     );
     fixture
-        .facets
-        .facets
+        .prompts
+        .prompts
         .lock()
         .unwrap()
         .insert("notes/style.md".into(), "本文".into());
@@ -638,27 +644,24 @@ async fn test_ファセット解決_利用者の読取失敗を返して同梱�
     let fixture = Fixture::new();
     seed_knowledge(&fixture);
     fixture
-        .facets
+        .prompts
         .builtin_paths
         .lock()
         .unwrap()
         .insert("notes/style.md".into());
     fixture
-        .facets
+        .prompts
         .unreadable_user
         .lock()
         .unwrap()
         .insert("notes/style.md".into());
     // When
-    let result = fixture
-        .usecase
-        .list_facets(None, FacetKind::Knowledge)
-        .await;
+    let result = fixture.usecase.list_prompts(None, PromptKind::User).await;
     // Then
     assert!(
-        matches!(result,Err(WorkflowError::Technical(error)) if error.to_string()=="unreadable user facet")
+        matches!(result,Err(WorkflowError::Technical(error)) if error.to_string()=="unreadable user prompt")
     );
-    let read = fixture.facets.read.lock().unwrap();
+    let read = fixture.prompts.read.lock().unwrap();
     assert_eq!(read.len(), 1);
     assert_eq!(
         read[0].origin(),
@@ -738,8 +741,8 @@ async fn test_信用した作業ツリー_定義詳細とファセット一覧�
     );
     let path = "notes/style.md";
     fixture
-        .facets
-        .repository_facets
+        .prompts
+        .repository_prompts
         .lock()
         .unwrap()
         .insert(path.into(), "リポジトリ".into());
@@ -753,12 +756,12 @@ async fn test_信用した作業ツリー_定義詳細とファセット一覧�
         .unwrap();
     let list = fixture
         .usecase
-        .list_facets(target, FacetKind::Knowledge)
+        .list_prompts(target, PromptKind::User)
         .await
         .unwrap();
     let detail = fixture
         .usecase
-        .get_facet(target, FacetKind::Knowledge, path)
+        .get_prompt(target, PromptKind::User, path)
         .await
         .unwrap()
         .unwrap();
@@ -769,13 +772,13 @@ async fn test_信用した作業ツリー_定義詳細とファセット一覧�
         .unwrap();
     fixture
         .usecase
-        .open_facet_in_editor(target, path)
+        .open_prompt_in_editor(target, path)
         .await
         .unwrap();
     // Then
     let directory = std::path::Path::new("/canonical/trusted/.releash");
     assert_eq!(workflow.entry().files()[0].file().directory(), directory);
-    assert_eq!(detail.facet.content(), "リポジトリ");
+    assert_eq!(detail.prompt.content(), "リポジトリ");
     assert_eq!(list, [detail]);
     let opened = fixture.editors.opened();
     assert_eq!(
@@ -783,7 +786,7 @@ async fn test_信用した作業ツリー_定義詳細とファセット一覧�
         [directory.to_owned(), directory.join("wf.yml")]
     );
     assert_eq!(opened[1].0, [directory.to_owned(), directory.join(path)]);
-    for origins in fixture.facets.located.lock().unwrap().iter() {
+    for origins in fixture.prompts.located.lock().unwrap().iter() {
         assert_eq!(origins.directories()[0].path(), directory);
     }
 }

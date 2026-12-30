@@ -1,11 +1,16 @@
+---
 description: main does not need to be the first key in the nodes map
 nodes:
   finish:
-    command: printf finish
+    command:
+      run: printf finish
   main:
     sequence:
       children:
-      - start
-      - finish
+      - start:
+          next: finish
+      - finish:
+          next: exit
   start:
-    command: printf start
+    command:
+      run: printf start

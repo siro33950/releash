@@ -1,20 +1,21 @@
+---
 description: sequence entry starts from a child that is not first in the list
 nodes:
   main:
     sequence:
-      entry: start
       children:
-      - finish:
-          rules: []
       - start:
-          rules:
-          - next: wrap
+          next: wrap
+      - finish:
+          next: exit
       - wrap:
-          rules:
-          - next: finish
+          next: finish
   finish:
-    command: printf finish
+    command:
+      run: printf finish
   start:
-    command: printf start
+    command:
+      run: printf start
   wrap:
-    command: printf wrap
+    command:
+      run: printf wrap

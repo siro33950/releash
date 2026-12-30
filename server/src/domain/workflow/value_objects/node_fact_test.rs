@@ -68,7 +68,7 @@ mod session_execution_tree_root_facts_tests {
         assert_eq!(started_id, workflow.entry());
         let entry = workflow.node(started_id).unwrap();
         assert_eq!(entry.name, "session");
-        assert!(entry.completion.require.is_none());
+        assert!(!entry.approval);
         assert_eq!(entry.session().unwrap().provider, ProviderKind::Claude);
         assert_eq!(
             facts.attached,

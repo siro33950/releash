@@ -3,7 +3,7 @@ use super::*;
 const ENTRY: &str = "00000000-0000-4000-8000-000000000001";
 
 fn command_nodes() -> Value {
-    serde_json::json!([{"id":ENTRY,"name":"main","kind":{"command":{"command":"true"}},"input":[],"completion":{}}])
+    serde_json::json!([{"id":ENTRY,"name":"main","kind":{"command":{"run":"true"}},"input":[],"approval":false,"isolated":false}])
 }
 
 fn started_detail(nodes: Value) -> String {
@@ -145,4 +145,60 @@ fn test_保存定義_同じ表示名のsessionも定義idで読み分ける() {
         "codex"
     );
     assert!(root.node("report").is_none());
+}
+
+#[test]
+fn test_起動時の本文_保存された指定の型とパスの誤りを区別する() {
+    for (system, reason) in [
+        (serde_json::json!(42), "invalid type"),
+        (serde_json::json!(["../a.md"]), "../a.md"),
+    ] {
+        // Given
+        let detail = started_detail(
+            serde_json::json!([{"id":ENTRY,"kind":{"session":{"prompts":{"system":system}}}}]),
+        );
+        let record: Value = serde_json::from_str(&detail).unwrap();
+        let root: TreeRootContext = serde_json::from_value(record["root"].clone()).unwrap();
+        // When
+        let error = root.system_prompts(ENTRY).unwrap_err();
+        // Then
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn test_開始事実_変更前の単独sessionは同じ定義idとproviderで再開できる() {
+    use crate::domain::provider_lifecycle::ProviderKind;
+    // Given
+    let detail = started_detail(
+        serde_json::json!([{"id":ENTRY,"name":"session","kind":{"session":{"provider":"codex","facets":{}}},"completion":{},"worktree":"shared","input":[]}]),
+    );
+    let session = detail.replace("\"launchedAs\":\"workflow\"", "\"launchedAs\":\"session\"");
+    // When
+    let NodeFact::Started(started) = decode_started(&session).unwrap() else {
+        panic!()
+    };
+    let root = started.root.unwrap();
+    // Then
+    assert!(definition_error(&session).unwrap().is_none());
+    assert_eq!(root.worktree_path, "/repo");
+    let definition = root.definition.unwrap();
+    assert_eq!(definition.entry(), &started.definition_id);
+    assert_eq!(
+        definition.entry_node().unwrap().session().unwrap().provider,
+        ProviderKind::Codex
+    );
+    assert!(definition_error(&detail).unwrap().is_some());
+    assert!(decode_started(&session.replace("codex", "unknown")).is_err());
+}
+
+#[test]
+fn test_保存定義_node直下に成果の契約を持つ旧workflowは復元しない() {
+    // Given
+    let mut nodes = command_nodes();
+    nodes[0]["artifact"] = "result".into();
+    let detail = started_detail(nodes);
+    // When / Then
+    assert!(definition_error(&detail).unwrap().is_some());
+    assert!(decode_started(&detail).is_err());
 }

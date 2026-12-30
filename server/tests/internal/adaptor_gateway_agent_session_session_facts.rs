@@ -244,6 +244,18 @@ async fn isolated_session(
     NodeFactMeta,
     [releashd::test_support::integration::workflow::NodeFact; 2],
 ) {
+    session_with_prompts(directory, "").await
+}
+
+async fn session_with_prompts(
+    directory: &tempfile::TempDir,
+    prompts: &str,
+) -> (
+    std::sync::Arc<LocalEventStore>,
+    releashd::test_support::integration::workflow::IsolatedWorktree,
+    NodeFactMeta,
+    [releashd::test_support::integration::workflow::NodeFact; 2],
+) {
     use releashd::test_support::integration::workflow::{IsolatedWorktree, NodeExecutionId};
     let root = NodeExecutionId::new(ISOLATED_TREE.into()).unwrap();
     let isolated = IsolatedWorktree::for_attempt("/repo", &root, 1);
@@ -251,21 +263,24 @@ async fn isolated_session(
         directory,
         "/repo",
         "/repo",
-        "name: workflow
+        &format!(
+            "name: workflow
 description: test
 nodes:
   main:
-    worktree: isolated
+    isolated: true
     sequence:
       children:
-      - impl
+      - impl: {{next: exit}}
   impl:
     session:
       provider: codex
       lifetime: singleton
       model: model-a
       permission: bypass
-",
+      {prompts}
+"
+        ),
         Some(isolated.clone()),
     )
     .await;
@@ -349,7 +364,11 @@ async fn test_再開の起動_保存した定義からモデルと権限を復�
     // Then
     assert_eq!(
         options,
-        ProviderLaunchOptions::new(Some("model-a".into()), Some(SessionPermission::Bypass))
+        ProviderLaunchOptions::new(
+            Some("model-a".into()),
+            Some(SessionPermission::Bypass),
+            None
+        )
     );
 }
 
@@ -449,4 +468,64 @@ fn successor_facts(
     };
     connection.source = previous.clone();
     last
+}
+
+#[tokio::test]
+async fn test_再開の起動_保存した本文は指定順に復元し欠損時も表示はできる() {
+    use releashd::test_support::integration::sessions::*;
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _, _, _) = session_with_prompts(&dir, "prompts: {system: [b.md, a.md]}").await;
+    let repo = LocalAgentSessionRepository::new(store.clone());
+    let backend = FactLogReadBackend::Live(store);
+    let location = locate_session(&backend, "agent").await.unwrap().unwrap();
+    // When / Then
+    assert!(matches!(
+        repo.find("agent").await,
+        Err(AgentSessionRepositoryError::Corrupt)
+    ));
+    read_session_context(&backend, &location).await.unwrap();
+    // Given
+    let db =
+        rusqlite::Connection::open(dir.path().join("sessions/local-event-store.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO started_facets(tree_id,path,body) VALUES (?1,'a.md','A'),(?1,'b.md','B')",
+        [ISOLATED_TREE],
+    )
+    .unwrap();
+    // When
+    let mut current = repo.find("agent").await.unwrap().unwrap();
+    current
+        .session_mut()
+        .associate_provider_session("history", None)
+        .unwrap();
+    current.session_mut().observe_provider_process_exit(Some(0));
+    // Then
+    assert_eq!(
+        resume_options(current.session()),
+        ProviderLaunchOptions::new(
+            Some("model-a".into()),
+            Some(releashd::test_support::integration::workflow::SessionPermission::Bypass),
+            Some("B\n\nA".into())
+        )
+    );
+}
+
+#[tokio::test]
+async fn test_再開の起動_本文テーブルを読めないときはストレージの失敗を返す() {
+    use releashd::test_support::integration::sessions::*;
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _, _, _) = session_with_prompts(&dir, "prompts: {system: [a.md]}").await;
+    let repo = LocalAgentSessionRepository::new(store.clone());
+    let backend = FactLogReadBackend::Live(store);
+    let location = locate_session(&backend, "agent").await.unwrap().unwrap();
+    let db =
+        rusqlite::Connection::open(dir.path().join("sessions/local-event-store.sqlite3")).unwrap();
+    db.execute_batch("DROP TABLE started_facets").unwrap();
+    // When
+    let result = repo.find("agent").await;
+    // Then
+    read_session_context(&backend, &location).await.unwrap();
+    assert!(matches!(result, Err(AgentSessionRepositoryError::Store(_))));
 }

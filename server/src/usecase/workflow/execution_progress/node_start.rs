@@ -133,13 +133,13 @@ impl ExecutionProgressUsecase {
             }
         }
 
-        // 開始時の本文を読むのは、最初の指示を作る Session があるときだけにする。Facet のファイルは読まない。
+        // 開始時の本文を読むのは、最初の指示を作る Session があるときだけにする。PromptFile のファイルは読まない。
         let mut session_plans = Vec::with_capacity(new_sessions.len());
         if !new_sessions.is_empty() {
-            match self.trees.find_started_facets(&execution).await {
-                Ok(started_facets) => {
+            match self.trees.find_started_prompts(&execution).await {
+                Ok(started_prompts) => {
                     for (_, candidate) in &new_sessions {
-                        session_plans.push(started_facets.session_leaf_launch(candidate)?);
+                        session_plans.push(started_prompts.session_leaf_launch(candidate)?);
                     }
                 }
                 // 本文を読めない失敗は、最初の指示を作る Session それぞれの起動の失敗にする。ほかの葉の起動は続ける。

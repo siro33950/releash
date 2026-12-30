@@ -1,14 +1,30 @@
 use crate::domain::workflow::SessionPermission;
 
+/// provider の起動に渡す、Session の定義から決まる値。
+///
+/// model、権限、provider の system prompt に足す文言である。単独の AgentSession は、どれも持たない。
+/// system prompt に足す文言は、Session の定義が `prompts` の `system` に書いたファイルの本文から決まる
+/// （`PromptContents::system_prompt`）。新しい会話で始める起動も、会話を再開する起動も、同じ文言を渡す。
+/// Claude は、この文言を system prompt の末尾に足す。Codex は、system prompt に文言を足す手段を持たないので、
+/// developer の役割の独立したメッセージにする。どちらも、最初の指示の本文には入れない。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProviderLaunchOptions {
     pub(crate) model: Option<String>,
     pub(crate) permission: Option<SessionPermission>,
+    pub(crate) system_prompt: Option<String>,
 }
 
 impl ProviderLaunchOptions {
-    pub fn new(model: Option<String>, permission: Option<SessionPermission>) -> Self {
-        Self { model, permission }
+    pub fn new(
+        model: Option<String>,
+        permission: Option<SessionPermission>,
+        system_prompt: Option<String>,
+    ) -> Self {
+        Self {
+            model,
+            permission,
+            system_prompt,
+        }
     }
 }
 
@@ -91,7 +107,7 @@ impl ProviderSessionLaunch {
         })
     }
 
-    /// model と権限を持たせる。AgentSession だけが、自分の値を持たせる。
+    /// model、権限、system prompt に足す文言を持たせる。AgentSession だけが、自分の値を持たせる。
     pub(in crate::domain::agent_session) fn with_options(
         mut self,
         options: ProviderLaunchOptions,

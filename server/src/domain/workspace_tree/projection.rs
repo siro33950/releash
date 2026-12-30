@@ -177,13 +177,17 @@ pub fn runtime_snapshot_nodes(
         node.provider = workflow_definition
             .and_then(|definition| definition.node(&runtime.definition_id))
             .and_then(|definition| match &definition.kind {
-                crate::domain::workflow::ResolvedNodeKind::Session(spec) => Some(spec.provider),
+                crate::domain::workflow::ResolvedNodeKind::Session { spec, .. } => {
+                    Some(spec.provider)
+                }
                 _ => None,
             });
         node.model = workflow_definition
             .and_then(|definition| definition.node(&runtime.definition_id))
             .and_then(|definition| match &definition.kind {
-                crate::domain::workflow::ResolvedNodeKind::Session(spec) => spec.model.clone(),
+                crate::domain::workflow::ResolvedNodeKind::Session { spec, .. } => {
+                    spec.model.clone()
+                }
                 _ => None,
             });
         node.worktree = runtime.inheritance.own_worktree().cloned();

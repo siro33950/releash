@@ -276,7 +276,7 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
     )
     .unwrap();
     std::fs::write(workflows_dir.join("isolated-runtime.yml"), format!(
-        "\ndescription: isolated runtime fixture\nnodes:\n  main:\n    session:\n      provider: claude\n      facets:\n        instruction: facets/instructions/{facet_key}.md\n"
+        "\ndescription: isolated runtime fixture\nnodes:\n  main:\n    session:\n      provider: claude\n      prompts:\n        user: [facets/instructions/{facet_key}.md]\n"
     )).unwrap();
     let captured = root.join("initial-instruction");
     let executable = root.join("claude-fixture");

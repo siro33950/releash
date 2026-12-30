@@ -39,7 +39,8 @@ final class WorkbenchTests: XCTestCase {
       description: E2E fixture
       nodes:
         main:
-          command: sleep 3600
+          command:
+            run: sleep 3600
       """)
     var request = Releash_Client_V1_StartWorkflowRequest()
     request.workflowName = "e2e-relaunch"
@@ -122,7 +123,8 @@ final class WorkbenchTests: XCTestCase {
       description: E2E fixture
       nodes:
         main:
-          command: sleep 3600
+          command:
+            run: sleep 3600
       """)
     _ = try await fixture.repository(
       "first-repository", worktrees: ["feature-one"],
@@ -480,7 +482,8 @@ extension WorkbenchTests {
       description: Command tab regression
       nodes:
         main:
-          command: printf command-tab-output
+          command:
+            run: printf command-tab-output
       """)
     var start = Releash_Client_V1_StartWorkflowRequest()
     start.workflowName = "command-tab-e2e"
@@ -533,11 +536,12 @@ extension WorkbenchTests {
         main:
           sequence:
             children:
-              - observe: {}
+              - observe: {next: exit}
         observe:
           session:
             provider: claude
-            facets: {instruction: instructions/node-tree-e2e.md}
+            prompts:
+              user: [instructions/node-tree-e2e.md]
       """)
     var request = Releash_Client_V1_StartWorkflowRequest()
     request.workflowName = "node-tree-e2e"
@@ -681,9 +685,9 @@ extension WorkbenchTests {
       description: Approval
       nodes:
         main:
-          command: printf approval-ready
-          completion:
-            require: approval
+          command:
+            run: printf approval-ready
+          approval: true
       """)
     try await fixture.startServer()
     _ = try await fixture.repository("approval-repository")
@@ -735,7 +739,8 @@ extension WorkbenchTests {
       description: Retry
       nodes:
         main:
-          command: if test -f first-attempt; then printf retried-command > second-attempt; else touch first-attempt; exec sleep 3600; fi
+          command:
+            run: if test -f first-attempt; then printf retried-command > second-attempt; else touch first-attempt; exec sleep 3600; fi
       """)
     try await fixture.startServer()
     let repository = try await fixture.repository("retry-repository")

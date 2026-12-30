@@ -64,10 +64,10 @@ impl AppConfigUsecase {
         Ok(self.repository.load()?.repository_trust(repo_path)?)
     }
 
-    /// 登録した Repository `repo_path` の層の定義と Facet を信用するかの、利用者の決定を保存する。
+    /// 登録した Repository `repo_path` の層の定義と PromptFile を信用するかの、利用者の決定を保存する。
     ///
     /// `trusted` が偽の決定は、確認を断ったときと、信用を取り消したときである。
-    /// 保存した後に、定義と Facet の変化（`StateChangeSource::WorkflowDefinitions`）を知らせる。
+    /// 保存した後に、定義と PromptFile の変化（`StateChangeSource::WorkflowDefinitions`）を知らせる。
     /// その Repository の worktree を対象にした一覧、詳細、診断、起動メニュー、層の扱いと、Repository の信用を、
     /// 購読している画面に届け直すためである。始まっている実行には触れない。
     /// 登録していない path では、何も保存せず、知らせずに失敗する。

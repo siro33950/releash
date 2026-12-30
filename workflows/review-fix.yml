@@ -40,49 +40,48 @@ nodes:
       - decide:
           inputs:
             goal: request
-          rules:
-          - next: finish
-            when:
-              "on": apply
-              then: fix
+          next:
+            check: decide.apply
+            fail: finish
+            pass: fix
       - fix:
           inputs:
             findings: verify.feedback
             task: decide.changes
-          rules:
-          - loop_guard:
-              max_iterations: 3
-              on_exhausted: unresolved
-          - next: verify
+          loop_guard:
+            max_iterations: 3
+            on_exhausted: unresolved
+          next: verify
       - verify:
           inputs:
             criteria: decide.changes
-          rules:
-          - switch:
-              cases:
-                blocked: unresolved
-                fix: fix
-                investigate: unresolved
-                pass: accept
-              "on": result
+          next:
+            cases:
+              blocked: unresolved
+              fix: fix
+              investigate: unresolved
+              pass: accept
+            default: unresolved
+            match: verify.result
       - accept:
           inputs:
             summary: verify.summary
-          rules: []
+          next: exit
       - unresolved:
-          rules: []
-      - finish
+          next: exit
+      - finish:
+          next: exit
   decide:
+    approval: true
     artifact: decision
-    completion:
-      require: approval
     input:
     - goal
     session:
-      facets:
-        instruction: facets/instructions/builtin-decide.md
       lifetime: singleton
       permission: read-only
+      prompts:
+        user:
+        - facets/instructions/builtin-decide.md
       provider: claude
   fix:
     artifact: report
@@ -90,32 +89,36 @@ nodes:
     - task
     - findings
     session:
-      facets:
-        instruction: facets/instructions/builtin-fix.md
-        policy: facets/policies/coding.md
       lifetime: singleton
       permission: auto
+      prompts:
+        system:
+        - facets/policies/coding.md
+        user:
+        - facets/instructions/builtin-fix.md
       provider: claude
   verify:
     artifact: check
     input:
     - criteria
     session:
-      facets:
-        instruction: facets/instructions/builtin-review-verify.md
       permission: auto
+      prompts:
+        user:
+        - facets/instructions/builtin-review-verify.md
       provider: claude
   accept:
-    command: printf '%s\n' "$SUMMARY"
-    completion:
-      require: approval
-    env:
-      SUMMARY: summary
+    approval: true
+    command:
+      env:
+        SUMMARY: summary
+      run: printf '%s\n' "$SUMMARY"
     input:
     - summary
   unresolved:
-    command: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"
-    completion:
-      require: approval
+    approval: true
+    command:
+      run: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"
   finish:
-    command: "true"
+    command:
+      run: "true"

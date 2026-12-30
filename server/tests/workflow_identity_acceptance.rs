@@ -306,7 +306,8 @@ fn row<'a>(rows: &'a Value, name: &str) -> &'a Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_定義一覧_既存の組み込み五件が一件ずつ診断エラーなしで出る() {
     // Given
-    let workflow = Workflow::new("listing", "nodes:\n  main: {command: 'printf ok'}\n").await;
+    let workflow =
+        Workflow::new("listing", "nodes:\n  main: {command: {run: 'printf ok'}}\n").await;
     // When
     let wire::state_payload::Value::Workflows(definitions) =
         workflow.snapshot("workflows", vec![]).await
@@ -351,18 +352,18 @@ async fn test_名前で配線した辺と入力からsequenceの成果を得る(
         r#"nodes:
   main:
     sequence:
-      entry: produce
       children:
+        - produce:
+            next: consume
         - consume:
             inputs: {source: produce}
-            rules: []
-        - produce:
-            rules: [{next: consume}]
-  produce: {command: 'printf from-producer'}
+            next: exit
+  produce: {command: {run: 'printf from-producer'}}
   consume:
     input: [source]
-    env: {SOURCE: source}
-    command: 'printf "%s" "$SOURCE"'
+    command:
+      env: {SOURCE: source}
+      run: 'printf "%s" "$SOURCE"'
 "#,
     )
     .await;
@@ -383,24 +384,30 @@ async fn test_fanoutの再実行でも位置ごとの表示名と成果を保ち
     // Given
     let workflow = Workflow::new(
         "repeat",
-        r#"nodes:
+        r#"schemas:
+  text: {type: string}
+  labels: {type: array, items: text}
+  data: {type: object, properties: {labels: {type: array, items: text}}, required: [labels]}
+nodes:
+  seed:
+    command: {run: 'printf ''{"labels":["left","right"]}'''}
+    artifact: data
   main:
     sequence:
       children:
+        - seed: {next: fan}
         - fan:
-            rules:
-              - loop_guard: {max_iterations: 2, on_exhausted: done}
-              - next: fan
-        - done
+            inputs: {labels: seed.labels}
+            loop_guard: {max_iterations: 2, on_exhausted: done}
+            next: fan
+        - done: {next: exit}
   fan:
-    fanout:
-      items: [left, right]
-      children: [task]
+    input: [{labels: labels}]
+    fanout: {children: [{task: {each: labels, inputs: {label: item}}}]}
   task:
-    input: [item]
-    env: {ITEM: item}
-    command: 'printf "%s" "$ITEM"'
-  done: {command: 'printf finished'}
+    input: [label]
+    command: {env: {ITEM: label}, run: 'printf "%s" "$ITEM"'}
+  done: {command: {run: 'printf finished'}}
 "#,
     )
     .await;
@@ -410,7 +417,7 @@ async fn test_fanoutの再実行でも位置ごとの表示名と成果を保ち
     // Then
     let result = workflow.artifact(&id, "main").await;
     assert_eq!(result["done"]["stdout"], "finished");
-    let fan = &result["fan"];
+    let fan = &result["fan"]["task"];
     assert_eq!(fan.as_object().unwrap().len(), 2);
     assert_eq!(fan["0"]["stdout"], "left");
     assert_eq!(fan["1"]["stdout"], "right");
@@ -441,22 +448,36 @@ async fn test_sequenceと入れ子のfanoutの行に親ごとの位置が出る(
     // Given
     let workflow = Workflow::new(
         "nested",
-        r#"nodes:
+        r#"schemas:
+  text: {type: string}
+  labels: {type: array, items: text}
+  data: {type: object, properties: {labels: {type: array, items: text}}, required: [labels]}
+nodes:
+  seed:
+    command: {run: 'printf ''{"labels":["left","right"]}'''}
+    artifact: data
   main:
-    sequence: {children: [parallel, outer]}
+    sequence:
+      children:
+        - seed: {next: parallel}
+        - parallel: {inputs: {labels: seed.labels}, next: outer}
+        - outer: {inputs: {labels: seed.labels}, next: exit}
   parallel:
-    fanout: {items: [x, y], children: [pair]}
+    input: [{labels: labels}]
+    fanout: {children: [{pair: {each: labels}}]}
   pair:
-    sequence: {children: [first, second]}
-  first: {command: 'printf a'}
-  second: {command: 'printf b'}
+    sequence: {children: [{first: {next: second}}, {second: {next: exit}}]}
+  first: {command: {run: 'printf a'}}
+  second: {command: {run: 'printf b'}}
   outer:
-    fanout: {items: [x, y], children: [inner]}
+    input: [{labels: labels}]
+    fanout: {children: [{inner: {each: labels, inputs: {values: labels}}}]}
   inner:
-    fanout: {items: [p, q], children: [task]}
+    input: [{values: labels}]
+    fanout: {children: [{task: {each: values, inputs: {label: item}}}]}
   task:
-    input: [item]
-    command: 'printf c'
+    input: [label]
+    command: {run: 'printf c'}
 "#,
     )
     .await;
@@ -523,24 +544,32 @@ async fn test_sessionの成果を表示名で取得し再実行と行の改名�
     let workflow = Workflow::new(
         "reports",
         r#"schemas:
+  text: {type: string}
+  labels: {type: array, items: text}
+  data: {type: object, properties: {labels: {type: array, items: text}}, required: [labels]}
   report: {type: object, properties: {label: {type: string}}, required: [label]}
 nodes:
   main:
     sequence:
       children:
+        - seed: {next: fan}
         - fan:
-            rules:
-              - loop_guard: {max_iterations: 2, on_exhausted: finish}
-              - next: fan
-        - finish
+            inputs: {labels: seed.labels}
+            loop_guard: {max_iterations: 2, on_exhausted: finish}
+            next: fan
+        - finish: {next: exit}
+  seed:
+    command: {run: 'printf ''{"labels":["left","right"]}'''}
+    artifact: data
   fan:
-    fanout: {items: [left, right], children: [reporter]}
+    input: [{labels: labels}]
+    fanout: {children: [{reporter: {each: labels, inputs: {label: item}}}]}
   reporter:
-    input: [item]
-    session: {provider: claude, facets: {instruction: facets/instructions/report.md}}
+    input: [label]
+    session: {provider: claude, prompts: {user: [facets/instructions/report.md]}}
     artifact: report
   finish:
-    session: {provider: claude, facets: {instruction: facets/instructions/report.md}}
+    session: {provider: claude, prompts: {user: [facets/instructions/report.md]}}
     artifact: report
 "#,
     )
@@ -630,23 +659,24 @@ async fn test_定義形式の実行_yamlとluaで実行順と各ノードの成�
 nodes:
   main:
     sequence:
-      entry: produce
       children:
-        - consume:
-            inputs: {text: produce.text}
-            rules: []
         - produce:
             inputs: {text: request}
-            rules: [{next: consume}]
+            next: consume
+        - consume:
+            inputs: {text: produce.text}
+            next: exit
   produce:
     input: [text]
-    env: {TEXT: text}
-    command: 'printf ''{"text":"processed-%s"}'' "$TEXT"'
+    command:
+      env: {TEXT: text}
+      run: 'printf ''{"text":"processed-%s"}'' "$TEXT"'
     artifact: report
   consume:
     input: [text]
-    env: {TEXT: text}
-    command: 'printf ''{"text":"%s"}'' "$TEXT"'
+    command:
+      env: {TEXT: text}
+      run: 'printf ''{"text":"%s"}'' "$TEXT"'
     artifact: report
 "#,
     )
@@ -657,13 +687,13 @@ nodes:
 local report=r.schema.object{name='report',properties={text=r.schema.string{}},required={'text'}}
 local function command(name,script)
   local text=r.input('text')
-  return r.command{name=name,input={text},env={TEXT=text},command=script,artifact=report}
+  return r.command{name=name,input={text},env={TEXT=text},run=script,artifact=report}
 end
 local produce=command('produce',[[printf '{"text":"processed-%s"}' "$TEXT"]])
 local consume=command('consume',[[printf '{"text":"%s"}' "$TEXT"]])
-return r.workflow{description='acceptance',main=r.sequence{entry=produce,children={
-  r.child{node=consume,inputs={text=produce.text},rules={}},
-  r.child{node=produce,inputs={text=r.request},rules={r.next(consume)}},
+return r.workflow{description='acceptance',main=r.sequence{children={
+  r.child{node=produce,inputs={text=r.request},next=consume},
+  r.child{node=consume,inputs={text=produce.text},next=r.exit},
 }}}"#,
     )
     .unwrap();

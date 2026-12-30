@@ -77,7 +77,7 @@ Main → 全ての層
 |---|---|
 | `code` | ファイル内容（at_ref, at_branch_base, staged）、diff、hunk、patch、staging（差分Approve）、language、file_mention、visible/hidden ranges |
 | `repository` | branch、commit、log、worktree、status、repo_paths、git_config |
-| `workflow` | 定義、実行木、Artifact、Contract、facet、completion と承認、Diagnostic |
+| `workflow` | 定義、実行木、Artifact、Contract、Session に渡すファイル、completion と承認、Diagnostic |
 | `local_event` | 永続 local event store の語彙。store identity、atomic batch、state mutation、query、transaction port |
 | `installation` | 実行ファイルの配置条件、CLI の設置、ログイン項目の登録可否 |
 | `daemon` | サーバ自身。identity、版と capability、serving status、受付可否、停止要求の受理、発見した記録と到達したサーバの同一性の判定 |

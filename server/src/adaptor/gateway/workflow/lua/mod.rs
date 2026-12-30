@@ -1,14 +1,15 @@
-use crate::domain::workflow::{DefinitionOrigins, LuaModuleName};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use crate::domain::workflow::{
+    DefinitionErrorKind, DefinitionOrigins, DiagnosticKind, LuaModuleName,
+};
+use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(feature = "test-support")]
 use std::path::Path;
 use std::path::PathBuf;
 
-use serde_json::{Number, Value};
+use serde_json::Value;
 
-use crate::domain::workflow::value_objects::{
-    FacetRefs, NodeCompletion, NodeNamespace, Predicate, SchemaDef, SessionPermission,
-};
+#[cfg(test)]
+use crate::domain::workflow::value_objects::SessionPermission;
 use crate::infrastructure::lua::{
     evaluate, LuaData, LuaEvaluationRequest, LuaFailure, LuaHost, LuaHostError, LuaHostHandle,
     LuaLimits, LuaModule, LuaModuleValue, LuaSourceLocation, LuaTableData, LuaTableKey,
@@ -17,33 +18,22 @@ use serde_json::json;
 
 pub(crate) mod stubs;
 
-use super::predicate_wire::PredicateShapeError;
-
 /// 一度の評価で Lua 側から生成できる中間ハンドルの総数。Lua VM のメモリ上限は
 /// Rust 側の arena を数えないため、ここで別途有界にする。
 pub const MAX_HOST_ARENA_ENTRIES: usize = 100_000;
 
 pub const HANDLE_NODE: &str = "node";
 pub const HANDLE_CHILD: &str = "child";
-pub const HANDLE_RULE: &str = "rule";
-pub const HANDLE_PREDICATE: &str = "predicate";
 const HANDLE_INPUT: &str = "input";
 pub const HANDLE_SOURCE: &str = "source";
 const HANDLE_SCHEMA: &str = "schema";
 const HANDLE_WORKFLOW: &str = "workflow";
-const HANDLE_PROVIDER: &str = "provider";
-const HANDLE_WORKTREE: &str = "worktree";
-const HANDLE_COMPLETION: &str = "completion";
 
 const FN_COMMAND: u32 = 1;
 const FN_SESSION: u32 = 2;
 const FN_FANOUT: u32 = 3;
 const FN_SEQUENCE: u32 = 4;
 const FN_CHILD: u32 = 5;
-const FN_NEXT: u32 = 6;
-pub const FN_WHEN: u32 = 7;
-const FN_SWITCH: u32 = 8;
-const FN_LOOP_GUARD: u32 = 9;
 const FN_INPUT: u32 = 11;
 const FN_SCHEMA_OBJECT: u32 = 12;
 const FN_SCHEMA_ARRAY: u32 = 13;
@@ -52,8 +42,6 @@ const FN_SCHEMA_BOOLEAN: u32 = 15;
 const FN_SCHEMA_INTEGER: u32 = 16;
 const FN_SCHEMA_NUMBER: u32 = 17;
 const FN_WORKFLOW: u32 = 18;
-pub const FN_ALL: u32 = 19;
-pub const FN_ANY: u32 = 20;
 
 pub(super) struct LuaDocument {
     pub yaml: String,
@@ -117,19 +105,24 @@ fn load_with_origins(
             yaml: doc.yaml,
         });
     }
-    let error = result
-        .diagnostics
-        .first()
-        .ok_or_else(|| build_error("WFS010", "missing workflow", None))?;
-    Err(build_error(
-        &error.code,
+    let error = result.diagnostics.first().ok_or_else(|| {
+        build_error(
+            DiagnosticKind::LuaEvaluation.code(),
+            "missing workflow",
+            None,
+        )
+    })?;
+    let mut failure = build_error(
+        error.code(),
         error.message.clone(),
         error
             .node_name
             .as_ref()
             .and_then(|n| doc.node_locations.get(n))
             .cloned(),
-    ))
+    );
+    failure.field = error.field.clone();
+    Err(failure)
 }
 #[cfg(feature = "test-support")]
 pub(super) fn test_origins(dir: &Path) -> DefinitionOrigins {
@@ -157,7 +150,7 @@ pub(super) fn render(
     let workflow_index =
         expect_handle_data(&evaluation.value, HANDLE_WORKFLOW).map_err(|message| {
             LuaWorkflowError {
-                code: "WFS010".to_string(),
+                code: DiagnosticKind::LuaEvaluation.code().to_string(),
                 message,
                 location: Some(LuaSourceLocation {
                     source: source_name.to_string(),
@@ -171,12 +164,15 @@ pub(super) fn render(
 
 fn map_evaluation_error(error: LuaFailure) -> LuaWorkflowError {
     let code = match error.kind {
-        crate::infrastructure::lua::LuaFailureKind::Syntax => "WFS009",
-        crate::infrastructure::lua::LuaFailureKind::Require => "WFS011",
-        crate::infrastructure::lua::LuaFailureKind::Evaluation => "WFS010",
-        crate::infrastructure::lua::LuaFailureKind::Host => {
-            error.category.as_deref().unwrap_or("WFS002")
+        crate::infrastructure::lua::LuaFailureKind::Syntax => DiagnosticKind::LuaSyntax.code(),
+        crate::infrastructure::lua::LuaFailureKind::Require => DiagnosticKind::LuaRequire.code(),
+        crate::infrastructure::lua::LuaFailureKind::Evaluation => {
+            DiagnosticKind::LuaEvaluation.code()
         }
+        crate::infrastructure::lua::LuaFailureKind::Host => error
+            .category
+            .as_deref()
+            .unwrap_or(DiagnosticKind::Definition(DefinitionErrorKind::UnknownField).code()),
     };
     LuaWorkflowError {
         code: code.to_string(),
@@ -189,71 +185,15 @@ fn map_evaluation_error(error: LuaFailure) -> LuaWorkflowError {
 #[derive(Debug, Clone)]
 struct NodeDraft {
     name: Option<String>,
-    kind: NodeDraftKind,
-    artifact: Option<usize>,
-    input: Vec<usize>,
-    completion: NodeCompletion,
-    worktree: Option<crate::domain::workflow::WorktreeMode>,
+    kind: &'static str,
+    fields: LuaTableData,
     location: LuaSourceLocation,
 }
-
-#[derive(Debug, Clone)]
-enum NodeDraftKind {
-    Command {
-        command: String,
-        env: Vec<(String, usize)>,
-    },
-    Session {
-        provider: &'static str,
-        model: Option<String>,
-        permission: Option<SessionPermission>,
-        lifetime: crate::domain::workflow::SessionLifetime,
-        facets: FacetRefs,
-    },
-    Fanout {
-        children: Vec<usize>,
-        items: Option<FanoutItemsDraft>,
-    },
-    Sequence {
-        children: Vec<usize>,
-        entry: Option<usize>,
-    },
-}
-
-#[derive(Debug, Clone)]
-enum FanoutItemsDraft {
-    Literal(Vec<Value>),
-    Source(usize),
-}
-
 #[derive(Debug, Clone)]
 struct ChildDraft {
-    node: usize,
-    inputs: Vec<(String, usize)>,
-    rules: Option<Vec<usize>>,
+    fields: LuaTableData,
     location: LuaSourceLocation,
 }
-
-#[derive(Debug, Clone)]
-pub enum RuleDraft {
-    Next(usize),
-    When {
-        on: Predicate<usize>,
-        predicate_size: usize,
-        on_true: usize,
-        next: usize,
-    },
-    Switch {
-        on: usize,
-        cases: BTreeMap<String, usize>,
-        next: Option<usize>,
-    },
-    LoopGuard {
-        max_iterations: u32,
-        on_exhausted: usize,
-    },
-}
-
 #[derive(Debug, Clone)]
 struct InputDraft {
     name: String,
@@ -273,7 +213,9 @@ pub enum SourceDraft {
         location: LuaSourceLocation,
     },
     Request,
+    SpecialField(&'static str, usize),
     Items,
+    ItemField(usize),
 }
 
 #[cfg(test)]
@@ -283,6 +225,7 @@ impl SourceDraft {
             Self::Node { path, .. } | Self::Input { path, .. } => *path,
             Self::Request => SourcePaths::REQUEST,
             Self::Items => SourcePaths::ITEMS,
+            Self::ItemField(path) | Self::SpecialField(_, path) => *path,
         }
     }
 }
@@ -301,14 +244,13 @@ struct SourcePaths {
 }
 
 impl SourcePaths {
-    #[cfg(test)]
     const REQUEST: usize = 0;
-    #[cfg(test)]
     const ITEMS: usize = 1;
+    const EXIT: usize = 2;
 
     fn new() -> Self {
         Self {
-            parents: vec![None, None],
+            parents: vec![None, None, None],
             ..Self::default()
         }
     }
@@ -340,10 +282,6 @@ impl SourcePaths {
         path
     }
 
-    fn is_root(&self, path: usize) -> bool {
-        self.parents[path].is_none()
-    }
-
     fn fields(&self, mut path: usize) -> Vec<String> {
         let mut fields = Vec::new();
         while let Some((parent, field)) = &self.parents[path] {
@@ -357,29 +295,13 @@ impl SourcePaths {
 #[derive(Debug, Clone)]
 struct SchemaDraft {
     name: Option<String>,
-    kind: SchemaDraftKind,
-}
-
-#[derive(Debug, Clone)]
-enum SchemaDraftKind {
-    Object {
-        properties: BTreeMap<String, usize>,
-        required: BTreeSet<String>,
-    },
-    Array {
-        items: usize,
-    },
-    String {
-        values: Option<Vec<String>>,
-    },
-    Boolean,
-    Integer,
-    Number,
+    kind: &'static str,
+    fields: LuaTableData,
 }
 
 #[derive(Debug, Clone)]
 struct WorkflowDraft {
-    description: String,
+    fields: LuaTableData,
     main: usize,
 }
 
@@ -388,9 +310,6 @@ pub struct WorkflowLuaHost {
     origins: DefinitionOrigins,
     nodes: Vec<NodeDraft>,
     children: Vec<ChildDraft>,
-    rules: Vec<RuleDraft>,
-    predicates: Vec<(Predicate<usize>, usize)>,
-    predicate_entries: usize,
     inputs: Vec<InputDraft>,
     sources: Vec<SourceDraft>,
     source_paths: SourcePaths,
@@ -399,6 +318,7 @@ pub struct WorkflowLuaHost {
 
     request_source: usize,
     items_source: usize,
+    retained_entries: usize,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -420,9 +340,6 @@ impl WorkflowLuaHost {
             origins,
             nodes: Vec::new(),
             children: Vec::new(),
-            rules: Vec::new(),
-            predicates: Vec::new(),
-            predicate_entries: 0,
             inputs: Vec::new(),
             sources: vec![SourceDraft::Request, SourceDraft::Items],
             source_paths: SourcePaths::new(),
@@ -430,6 +347,7 @@ impl WorkflowLuaHost {
             workflows: Vec::new(),
             request_source: 0,
             items_source: 1,
+            retained_entries: 0,
         }
     }
 
@@ -440,12 +358,6 @@ impl WorkflowLuaHost {
             ("fanout", FN_FANOUT),
             ("sequence", FN_SEQUENCE),
             ("child", FN_CHILD),
-            ("next", FN_NEXT),
-            ("when", FN_WHEN),
-            ("all", FN_ALL),
-            ("any", FN_ANY),
-            ("switch", FN_SWITCH),
-            ("loop_guard", FN_LOOP_GUARD),
             ("input", FN_INPUT),
             ("workflow", FN_WORKFLOW),
         ];
@@ -458,48 +370,10 @@ impl WorkflowLuaHost {
             LuaModuleValue::Data(handle(HANDLE_SOURCE, self.request_source)),
         );
         members.insert(
-            "items".to_string(),
+            "item".to_string(),
             LuaModuleValue::Data(handle(HANDLE_SOURCE, self.items_source)),
         );
-        members.insert(
-            "worktree".to_string(),
-            LuaModuleValue::Module(LuaModule {
-                members: BTreeMap::from([
-                    (
-                        "shared".to_string(),
-                        LuaModuleValue::Data(handle(HANDLE_WORKTREE, 0)),
-                    ),
-                    (
-                        "isolated".to_string(),
-                        LuaModuleValue::Data(handle(HANDLE_WORKTREE, 1)),
-                    ),
-                ]),
-            }),
-        );
-        members.insert(
-            "completion".to_string(),
-            LuaModuleValue::Module(LuaModule {
-                members: BTreeMap::from([(
-                    "approval".to_string(),
-                    LuaModuleValue::Data(handle(HANDLE_COMPLETION, 0)),
-                )]),
-            }),
-        );
-        members.insert(
-            "provider".to_string(),
-            LuaModuleValue::Module(LuaModule {
-                members: BTreeMap::from([
-                    (
-                        "claude".to_string(),
-                        LuaModuleValue::Data(handle(HANDLE_PROVIDER, 0)),
-                    ),
-                    (
-                        "codex".to_string(),
-                        LuaModuleValue::Data(handle(HANDLE_PROVIDER, 1)),
-                    ),
-                ]),
-            }),
-        );
+        members.insert("exit".into(), LuaModuleValue::Data(handle("exit", 0)));
         members.insert(
             "schema".to_string(),
             LuaModuleValue::Module(LuaModule {
@@ -550,12 +424,11 @@ impl WorkflowLuaHost {
     pub fn arena_entries(&self) -> usize {
         self.nodes.len()
             + self.children.len()
-            + self.rules.len()
-            + self.predicate_entries
             + self.inputs.len()
             + self.sources.len()
             + self.schemas.len()
             + self.workflows.len()
+            + self.retained_entries
     }
 
     /// Lua VM のメモリ上限は Rust 側の arena を数えないため、ビルダー呼び出しの
@@ -567,7 +440,7 @@ impl WorkflowLuaHost {
     ) -> Result<(), LuaHostError> {
         if self.arena_entries().saturating_add(additional_entries) > MAX_HOST_ARENA_ENTRIES {
             return Err(host_error(
-                "WFS010",
+                DiagnosticKind::LuaEvaluation.code(),
                 format!(
                     "Lua definition exceeded the limit of {MAX_HOST_ARENA_ENTRIES} builder values"
                 ),
@@ -600,7 +473,6 @@ impl LuaHost for WorkflowLuaHost {
     fn module(&self, name: &str) -> Result<Option<LuaModule>, String> {
         match name {
             "releash" => Ok(Some(self.releash_module())),
-            "facets" => Err("module 'facets' could not be resolved".into()),
             _ => Ok(None),
         }
     }
@@ -613,31 +485,79 @@ impl LuaHost for WorkflowLuaHost {
     ) -> Result<LuaData, LuaHostError> {
         self.ensure_arena_budget(1, &location)?;
         match function {
-            FN_COMMAND => self.call_command(arguments, location),
-            FN_SESSION => self.call_session(arguments, location),
-            FN_FANOUT => self.call_fanout(arguments, location),
-            FN_SEQUENCE => self.call_sequence(arguments, location),
-            FN_CHILD => self.call_child(arguments, location),
-            FN_NEXT => self.call_next(arguments, location),
-            FN_WHEN => self.call_when(arguments, location),
-            FN_ALL | FN_ANY => self.call_predicate(function == FN_ALL, arguments, location),
-            FN_SWITCH => self.call_switch(arguments, location),
-            FN_LOOP_GUARD => self.call_loop_guard(arguments, location),
+            FN_COMMAND | FN_SESSION | FN_SEQUENCE | FN_FANOUT => {
+                let fields = one_table(arguments, &location)?;
+                let kind = match function {
+                    FN_COMMAND => "command",
+                    FN_SESSION => "session",
+                    FN_SEQUENCE => "sequence",
+                    _ => "fanout",
+                };
+                self.retain_fields(&fields, &location)?;
+                Ok(push_node(
+                    &mut self.nodes,
+                    NodeDraft {
+                        name: optional_name(&fields, &location)?,
+                        fields,
+                        kind,
+                        location,
+                    },
+                ))
+            }
+            FN_CHILD => {
+                let fields = one_table(arguments, &location)?;
+                self.retain_fields(&fields, &location)?;
+                let index = self.children.len();
+                self.children.push(ChildDraft { fields, location });
+                Ok(handle(HANDLE_CHILD, index))
+            }
             FN_INPUT => self.call_input(arguments, location),
-            FN_SCHEMA_OBJECT => self.call_schema_object(arguments, location),
-            FN_SCHEMA_ARRAY => self.call_schema_array(arguments, location),
-            FN_SCHEMA_STRING => self.call_schema_string(arguments, location),
-            FN_SCHEMA_BOOLEAN => {
-                self.call_primitive_schema(arguments, location, SchemaDraftKind::Boolean)
-            }
-            FN_SCHEMA_INTEGER => {
-                self.call_primitive_schema(arguments, location, SchemaDraftKind::Integer)
-            }
-            FN_SCHEMA_NUMBER => {
-                self.call_primitive_schema(arguments, location, SchemaDraftKind::Number)
+            FN_SCHEMA_OBJECT | FN_SCHEMA_ARRAY | FN_SCHEMA_STRING | FN_SCHEMA_BOOLEAN
+            | FN_SCHEMA_INTEGER | FN_SCHEMA_NUMBER => {
+                let kind = match function {
+                    FN_SCHEMA_OBJECT => "object",
+                    FN_SCHEMA_ARRAY => "array",
+                    FN_SCHEMA_STRING => "string",
+                    FN_SCHEMA_BOOLEAN => "boolean",
+                    FN_SCHEMA_INTEGER => "integer",
+                    _ => "number",
+                };
+                if matches!(
+                    function,
+                    FN_SCHEMA_BOOLEAN | FN_SCHEMA_INTEGER | FN_SCHEMA_NUMBER
+                ) && !arguments.is_empty()
+                {
+                    return Err(type_error(kind, "called without arguments", &location));
+                }
+                let fields = if arguments.is_empty() {
+                    LuaTableData::default()
+                } else {
+                    one_table(arguments, &location)?
+                };
+                self.retain_fields(&fields, &location)?;
+                if fields.get_string("type").is_some() {
+                    return Err(host_field_error(
+                        DiagnosticKind::Definition(DefinitionErrorKind::UnknownField).code(),
+                        "unknown field 'type'".to_string(),
+                        location,
+                        "type",
+                    ));
+                }
+                if function == FN_SCHEMA_OBJECT && fields.get_string("properties").is_none() {
+                    return Err(missing_field("properties", &location));
+                }
+                Ok(self.push_schema(SchemaDraft {
+                    name: optional_name(&fields, &location)?,
+                    fields,
+                    kind,
+                }))
             }
             FN_WORKFLOW => self.call_workflow(arguments, location),
-            _ => Err(host_error("WFS002", "unknown builder function", location)),
+            _ => Err(host_error(
+                DiagnosticKind::Definition(DefinitionErrorKind::UnknownField).code(),
+                "unknown builder function",
+                location,
+            )),
         }
     }
 
@@ -657,14 +577,36 @@ impl LuaHost for WorkflowLuaHost {
                 let parent_path = self.source_paths.root(SourceRoot::Input(handle.index));
                 return self.index_input(handle.index, parent_path, key, location);
             }
+            "exit" => {
+                let path = self.source_paths.child(SourcePaths::EXIT, key);
+                return Ok(self.push_source(SourceDraft::SpecialField("exit", path)));
+            }
             HANDLE_SOURCE => match self.sources.get(handle.index) {
+                Some(SourceDraft::Request) => {
+                    let path = self.source_paths.child(SourcePaths::REQUEST, key);
+                    return Ok(self.push_source(SourceDraft::SpecialField("request", path)));
+                }
+                Some(SourceDraft::SpecialField(name, path)) => {
+                    let path = self.source_paths.child(*path, key);
+                    return Ok(self.push_source(SourceDraft::SpecialField(name, path)));
+                }
+
                 Some(SourceDraft::Input { input, path, .. }) => {
                     return self.index_input(*input, *path, key, location);
                 }
                 Some(SourceDraft::Node { node, path, .. }) => (*node, *path),
+                Some(source @ (SourceDraft::Items | SourceDraft::ItemField(_))) => {
+                    let parent = if let SourceDraft::ItemField(path) = source {
+                        *path
+                    } else {
+                        SourcePaths::ITEMS
+                    };
+                    let path = self.source_paths.child(parent, key);
+                    return Ok(self.push_source(SourceDraft::ItemField(path)));
+                }
                 _ => {
                     return Err(host_error(
-                        "WFS002",
+                        DiagnosticKind::Definition(DefinitionErrorKind::UnknownField).code(),
                         "only a node or input source can be indexed",
                         location,
                     ));
@@ -672,7 +614,7 @@ impl LuaHost for WorkflowLuaHost {
             },
             _ => {
                 return Err(host_error(
-                    "WFS002",
+                    DiagnosticKind::Definition(DefinitionErrorKind::UnknownField).code(),
                     "only a node can be indexed as an artifact source",
                     location,
                 ));
@@ -687,429 +629,36 @@ impl LuaHost for WorkflowLuaHost {
     }
 }
 
+fn table_weight(table: &LuaTableData) -> usize {
+    table
+        .entries
+        .iter()
+        .map(|(key, value)| {
+            let bytes = match key {
+                LuaTableKey::String(s) => s.len(),
+                _ => 0,
+            };
+            let extra = match value {
+                LuaData::Table(nested) => table_weight(nested),
+                LuaData::String(s) => s.len().div_ceil(std::mem::size_of::<LuaData>()),
+                _ => 0,
+            };
+            1 + bytes.div_ceil(std::mem::size_of::<LuaData>()) + extra
+        })
+        .sum()
+}
+
 impl WorkflowLuaHost {
-    fn call_command(
-        &mut self,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-    ) -> Result<LuaData, LuaHostError> {
-        let table = one_table(arguments, &location)?;
-        options::COMMAND.check(&table, &location)?;
-        let env = self.command_env_sources(&table, &location)?;
-        let draft = NodeDraft {
-            name: optional_string(&table, "name"),
-            kind: NodeDraftKind::Command {
-                command: checked_string(&table, "command"),
-                env,
-            },
-            artifact: optional_handle(&table, "artifact"),
-            input: optional_handle_array(&table, "input", HANDLE_INPUT, &location)?
-                .unwrap_or_default(),
-            completion: parse_completion(&table, &location)?,
-            worktree: parse_worktree(&table),
-            location,
-        };
-        Ok(push_node(&mut self.nodes, draft))
-    }
-
-    fn command_env_sources(
+    fn retain_fields(
         &mut self,
         table: &LuaTableData,
         location: &LuaSourceLocation,
-    ) -> Result<Vec<(String, usize)>, LuaHostError> {
-        let Some(values) = optional_table(table, "env") else {
-            return Ok(Vec::new());
-        };
-        let mut env = Vec::new();
-        for (key, value) in &values.entries {
-            self.ensure_arena_budget(1, location)?;
-            let LuaTableKey::String(key) = key else {
-                return Err(type_error("env", "string-keyed table", location));
-            };
-            let variable = key.clone();
-            let source = expect_handle(value, HANDLE_SOURCE)
-                .or_else(|_| self.input_as_source_index(value, location))
-                .map_err(|_| type_error("env", "ReleashInput values", location))?;
-            if !matches!(self.sources.get(source), Some(SourceDraft::Input { .. })) {
-                return Err(type_error("env", "ReleashInput values", location));
-            }
-            env.push((variable, source));
-        }
-        Ok(env)
+    ) -> Result<(), LuaHostError> {
+        let retained = table_weight(table);
+        self.ensure_arena_budget(1 + retained, location)?;
+        self.retained_entries += retained;
+        Ok(())
     }
-
-    fn call_session(
-        &mut self,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-    ) -> Result<LuaData, LuaHostError> {
-        let table = one_table(arguments, &location)?;
-        options::SESSION.check(&table, &location)?;
-        let provider = match checked_handle(&table, "provider") {
-            0 => "claude",
-            1 => "codex",
-            _ => return Err(host_error("WFS002", "invalid provider", location)),
-        };
-        let facets = if let Some(facets) = optional_table(&table, "facets") {
-            self.parse_facets(facets, &location)?
-        } else {
-            FacetRefs::default()
-        };
-        let permission = optional_string(&table, "permission")
-            .map(|value| {
-                value.parse::<SessionPermission>().map_err(|error| {
-                    host_field_error("WFS002", error.to_string(), location.clone(), "permission")
-                })
-            })
-            .transpose()?;
-        let lifetime = optional_string(&table, "lifetime")
-            .map(|value| {
-                value
-                    .parse::<crate::domain::workflow::SessionLifetime>()
-                    .map_err(|error| {
-                        host_field_error("WFS002", error.to_string(), location.clone(), "lifetime")
-                    })
-            })
-            .transpose()?
-            .unwrap_or_default();
-        let draft = NodeDraft {
-            name: optional_string(&table, "name"),
-            kind: NodeDraftKind::Session {
-                provider,
-                model: optional_string(&table, "model"),
-                permission,
-                lifetime,
-                facets,
-            },
-            artifact: optional_handle(&table, "artifact"),
-            input: optional_handle_array(&table, "input", HANDLE_INPUT, &location)?
-                .unwrap_or_default(),
-            completion: parse_completion(&table, &location)?,
-            worktree: parse_worktree(&table),
-            location,
-        };
-        Ok(push_node(&mut self.nodes, draft))
-    }
-
-    fn parse_facets(
-        &self,
-        table: &LuaTableData,
-        location: &LuaSourceLocation,
-    ) -> Result<FacetRefs, LuaHostError> {
-        options::SESSION_FACETS.check(table, location)?;
-        let policy = optional_string(table, "policy");
-        let instruction = optional_string(table, "instruction");
-        let knowledge = optional_string_array(table, "knowledge", location)?.unwrap_or_default();
-        Ok(FacetRefs {
-            policy,
-            knowledge,
-            instruction,
-        })
-    }
-
-    fn call_fanout(
-        &mut self,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-    ) -> Result<LuaData, LuaHostError> {
-        let table = one_table(arguments, &location)?;
-        options::FANOUT.check_with_sources(&table, &location, &self.sources)?;
-        let items = match table.get_string("items") {
-            Some(LuaData::Table(values)) => Some(FanoutItemsDraft::Literal(lua_array_to_json(
-                values, &location,
-            )?)),
-            Some(LuaData::Handle(source)) => Some(FanoutItemsDraft::Source(source.index)),
-            _ => None,
-        };
-        let draft = NodeDraft {
-            name: optional_string(&table, "name"),
-            kind: NodeDraftKind::Fanout {
-                children: child_indices(&table, &location)?,
-                items,
-            },
-            artifact: None,
-            input: optional_handle_array(&table, "input", HANDLE_INPUT, &location)?
-                .unwrap_or_default(),
-            completion: parse_completion(&table, &location)?,
-            worktree: parse_worktree(&table),
-            location,
-        };
-        Ok(push_node(&mut self.nodes, draft))
-    }
-
-    fn node_as_source_index(
-        &mut self,
-        value: &LuaData,
-        location: &LuaSourceLocation,
-    ) -> Result<usize, ()> {
-        let node = expect_handle(value, HANDLE_NODE)?;
-        let index = self.sources.len();
-        let path = self.source_paths.root(SourceRoot::Node(node));
-        self.sources.push(SourceDraft::Node {
-            node,
-            path,
-            location: location.clone(),
-        });
-        Ok(index)
-    }
-
-    fn call_sequence(
-        &mut self,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-    ) -> Result<LuaData, LuaHostError> {
-        let table = one_table(arguments, &location)?;
-        options::SEQUENCE.check(&table, &location)?;
-        let draft = NodeDraft {
-            name: optional_string(&table, "name"),
-            kind: NodeDraftKind::Sequence {
-                children: child_indices(&table, &location)?,
-                entry: optional_handle(&table, "entry"),
-            },
-            artifact: None,
-            input: optional_handle_array(&table, "input", HANDLE_INPUT, &location)?
-                .unwrap_or_default(),
-            completion: parse_completion(&table, &location)?,
-            worktree: parse_worktree(&table),
-            location,
-        };
-        Ok(push_node(&mut self.nodes, draft))
-    }
-
-    fn call_child(
-        &mut self,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-    ) -> Result<LuaData, LuaHostError> {
-        let table = one_table(arguments, &location)?;
-        options::CHILD.check(&table, &location)?;
-        let inputs = self.parse_inputs(&table, &location)?;
-        let rules = optional_handle_array(&table, "rules", HANDLE_RULE, &location)?;
-        let index = self.children.len();
-        self.children.push(ChildDraft {
-            node: checked_handle(&table, "node"),
-            inputs,
-            rules,
-            location,
-        });
-        Ok(handle(HANDLE_CHILD, index))
-    }
-
-    fn parse_inputs(
-        &mut self,
-        table: &LuaTableData,
-        location: &LuaSourceLocation,
-    ) -> Result<Vec<(String, usize)>, LuaHostError> {
-        let Some(values) = optional_table(table, "inputs") else {
-            return Ok(Vec::new());
-        };
-        let mut result = Vec::new();
-        for (key, value) in &values.entries {
-            // inputs は 1 回の呼び出しで要素数ぶんの Source を積むため、
-            // 呼び出し入口の検査だけでは上限を超えられる。要素ごとに見る。
-            self.ensure_arena_budget(1, location)?;
-            let LuaTableKey::String(key) = key else {
-                return Err(type_error("inputs", "string-keyed table", location));
-            };
-            let source = self
-                .source_index(value, location)
-                .map_err(|_| type_error("inputs", "Source values", location))?;
-            result.push((key.clone(), source));
-        }
-        Ok(result)
-    }
-
-    fn input_as_source_index(
-        &mut self,
-        value: &LuaData,
-        location: &LuaSourceLocation,
-    ) -> Result<usize, ()> {
-        let input = expect_handle(value, HANDLE_INPUT)?;
-        let index = self.sources.len();
-        let path = self.source_paths.root(SourceRoot::Input(input));
-        self.sources.push(SourceDraft::Input {
-            input,
-            path,
-            location: location.clone(),
-        });
-        Ok(index)
-    }
-
-    fn call_next(
-        &mut self,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-    ) -> Result<LuaData, LuaHostError> {
-        let node = one_handle(arguments, HANDLE_NODE, &location)?;
-        Ok(push_rule(&mut self.rules, RuleDraft::Next(node)))
-    }
-
-    fn call_when(
-        &mut self,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-    ) -> Result<LuaData, LuaHostError> {
-        let table = one_table(arguments, &location)?;
-        options::WHEN.check_with_sources(&table, &location, &self.sources)?;
-        let Some(LuaData::Handle(on)) = table.get_string("on") else {
-            unreachable!("Options checked on")
-        };
-        let (on, predicate_size) = if on.kind == HANDLE_PREDICATE {
-            self.copy_predicate(on.index, "on", &location)?
-        } else {
-            (Predicate::Ref(on.index), 1)
-        };
-        self.ensure_arena_budget(1, &location)?;
-        let draft = RuleDraft::When {
-            on,
-            predicate_size,
-            on_true: checked_handle(&table, "on_true"),
-            next: checked_handle(&table, "next"),
-        };
-        Ok(push_rule(&mut self.rules, draft))
-    }
-
-    fn call_predicate(
-        &mut self,
-        all: bool,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-    ) -> Result<LuaData, LuaHostError> {
-        let elements = match arguments.as_slice() {
-            [LuaData::Table(table)] => table.as_array(),
-            _ => None,
-        }
-        .ok_or_else(|| {
-            host_error(
-                "WFS002",
-                PredicateShapeError::ExpectedArray.to_string(),
-                location.clone(),
-            )
-        })?;
-        let mut predicates = Vec::with_capacity(elements.len());
-        let mut size = 1;
-        for value in elements {
-            let (predicate, entries) =
-                self.predicate_value(value, "predicate element", &location)?;
-            predicates.push(predicate);
-            size += entries;
-        }
-        let predicate = if all {
-            Predicate::and(predicates)
-        } else {
-            Predicate::or(predicates)
-        }
-        .map_err(|error| {
-            host_error(
-                "WFS002",
-                PredicateShapeError::from(error).to_string(),
-                location.clone(),
-            )
-        })?;
-        self.ensure_arena_budget(1, &location)?;
-        self.predicate_entries += 1;
-        let index = self.predicates.len();
-        self.predicates.push((predicate, size));
-        Ok(handle(HANDLE_PREDICATE, index))
-    }
-
-    fn copy_predicate(
-        &mut self,
-        index: usize,
-        field: &str,
-        location: &LuaSourceLocation,
-    ) -> Result<(Predicate<usize>, usize), LuaHostError> {
-        let (predicate, size) = self.predicates.get(index).ok_or_else(|| {
-            host_field_error(
-                "WFS002",
-                PredicateShapeError::InvalidPredicate.to_string(),
-                location.clone(),
-                field,
-            )
-        })?;
-        self.ensure_arena_budget(*size, location)?;
-        let result = (predicate.clone(), *size);
-        self.predicate_entries += size;
-        Ok(result)
-    }
-
-    fn predicate_value(
-        &mut self,
-        value: &LuaData,
-        field: &str,
-        location: &LuaSourceLocation,
-    ) -> Result<(Predicate<usize>, usize), LuaHostError> {
-        if let Ok(index) = expect_handle(value, HANDLE_PREDICATE) {
-            return self.copy_predicate(index, field, location);
-        }
-        self.ensure_arena_budget(1, location)?;
-        let source = self.predicate_source(value, field, location)?;
-        self.predicate_entries += 1;
-        Ok((Predicate::Ref(source), 1))
-    }
-
-    fn predicate_source(
-        &self,
-        value: &LuaData,
-        field: &str,
-        location: &LuaSourceLocation,
-    ) -> Result<usize, LuaHostError> {
-        artifact_field_index(value, &self.sources).ok_or_else(|| {
-            if is_reference(value) {
-                return host_error("WFS002", RULE_FIELD_ERROR, location.clone());
-            }
-            host_field_error(
-                "WFS002",
-                PredicateShapeError::InvalidPredicate.to_string(),
-                location.clone(),
-                field,
-            )
-        })
-    }
-
-    fn call_switch(
-        &mut self,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-    ) -> Result<LuaData, LuaHostError> {
-        let table = one_table(arguments, &location)?;
-        options::SWITCH.check_with_sources(&table, &location, &self.sources)?;
-        let cases = checked_table(&table, "cases");
-        let mut targets = BTreeMap::new();
-        for (key, value) in &cases.entries {
-            let key = lua_key_as_case(key)
-                .ok_or_else(|| type_error("cases", "scalar-keyed Node map", &location))?;
-            let target = expect_handle(value, HANDLE_NODE)
-                .map_err(|_| type_error("cases", "scalar-keyed Node map", &location))?;
-            targets.insert(key, target);
-        }
-        let draft = RuleDraft::Switch {
-            on: checked_handle(&table, "on"),
-            cases: targets,
-            next: optional_handle(&table, "next"),
-        };
-        Ok(push_rule(&mut self.rules, draft))
-    }
-
-    fn call_loop_guard(
-        &mut self,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-    ) -> Result<LuaData, LuaHostError> {
-        let table = one_table(arguments, &location)?;
-        options::LOOP_GUARD.check(&table, &location)?;
-        let Some(LuaData::Integer(value)) = table.get_string("max_iterations") else {
-            unreachable!("Options checked max_iterations")
-        };
-        let max_iterations =
-            u32::try_from(*value).map_err(|_| type_error("max_iterations", "u32", &location))?;
-        let draft = RuleDraft::LoopGuard {
-            max_iterations,
-            on_exhausted: checked_handle(&table, "on_exhausted"),
-        };
-        Ok(push_rule(&mut self.rules, draft))
-    }
-
     fn call_input(
         &mut self,
         arguments: Vec<LuaData>,
@@ -1117,14 +666,14 @@ impl WorkflowLuaHost {
     ) -> Result<LuaData, LuaHostError> {
         if !(1..=2).contains(&arguments.len()) {
             return Err(host_error(
-                "WFS002",
+                DiagnosticKind::Definition(DefinitionErrorKind::UnknownField).code(),
                 "input expects name and optional contract",
                 location,
             ));
         }
         let name = match &arguments[0] {
-            LuaData::String(value) if !value.is_empty() => value.clone(),
-            _ => return Err(type_error("input name", "non-empty string", &location)),
+            LuaData::String(value) => value.clone(),
+            _ => return Err(type_error("input name", "string", &location)),
         };
         let contract = arguments
             .get(1)
@@ -1136,104 +685,24 @@ impl WorkflowLuaHost {
         Ok(handle(HANDLE_INPUT, index))
     }
 
-    fn call_schema_object(
-        &mut self,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-    ) -> Result<LuaData, LuaHostError> {
-        let table = one_table(arguments, &location)?;
-        options::OBJECT_SCHEMA.check(&table, &location)?;
-        let raw_properties = checked_table(&table, "properties");
-        let mut properties = BTreeMap::new();
-        for (key, value) in &raw_properties.entries {
-            let LuaTableKey::String(key) = key else {
-                return Err(type_error(
-                    "properties",
-                    "string-keyed Schema map",
-                    &location,
-                ));
-            };
-            let schema = expect_handle(value, HANDLE_SCHEMA)
-                .map_err(|_| type_error("properties", "string-keyed Schema map", &location))?;
-            properties.insert(key.clone(), schema);
-        }
-        let required = optional_string_array(&table, "required", &location)?
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        Ok(self.push_schema(SchemaDraft {
-            name: optional_string(&table, "name"),
-            kind: SchemaDraftKind::Object {
-                properties,
-                required,
-            },
-        }))
-    }
-
-    fn call_schema_array(
-        &mut self,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-    ) -> Result<LuaData, LuaHostError> {
-        let table = one_table(arguments, &location)?;
-        options::ARRAY_SCHEMA.check(&table, &location)?;
-        Ok(self.push_schema(SchemaDraft {
-            name: optional_string(&table, "name"),
-            kind: SchemaDraftKind::Array {
-                items: checked_handle(&table, "items"),
-            },
-        }))
-    }
-
-    fn call_schema_string(
-        &mut self,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-    ) -> Result<LuaData, LuaHostError> {
-        let table = one_table(arguments, &location)?;
-        options::STRING_SCHEMA.check(&table, &location)?;
-        Ok(self.push_schema(SchemaDraft {
-            name: None,
-            kind: SchemaDraftKind::String {
-                values: optional_string_array(&table, "enum", &location)?,
-            },
-        }))
-    }
-
-    fn call_primitive_schema(
-        &mut self,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-        kind: SchemaDraftKind,
-    ) -> Result<LuaData, LuaHostError> {
-        if !arguments.is_empty() {
-            return Err(host_error(
-                "WFS002",
-                "primitive schema expects no arguments",
-                location,
-            ));
-        }
-        Ok(self.push_schema(SchemaDraft { name: None, kind }))
-    }
-
     fn call_workflow(
         &mut self,
         arguments: Vec<LuaData>,
         location: LuaSourceLocation,
     ) -> Result<LuaData, LuaHostError> {
         let table = one_table(arguments, &location)?;
-        options::WORKFLOW.check(&table, &location)?;
-        let description = checked_string(&table, "description");
+        let main = table
+            .get_string("main")
+            .ok_or_else(|| missing_field("main", &location))?;
+        let main =
+            expect_handle(main, HANDLE_NODE).map_err(|_| type_error("main", "node", &location))?;
+        self.retain_fields(&table, &location)?;
         let index = self.workflows.len();
-        let main = checked_handle(&table, "main");
-        self.workflows.push(WorkflowDraft { description, main });
+        self.workflows.push(WorkflowDraft {
+            fields: table,
+            main,
+        });
         Ok(handle(HANDLE_WORKFLOW, index))
-    }
-
-    fn source_index(&mut self, value: &LuaData, location: &LuaSourceLocation) -> Result<usize, ()> {
-        expect_handle(value, HANDLE_SOURCE)
-            .or_else(|_| self.node_as_source_index(value, location))
-            .or_else(|_| self.input_as_source_index(value, location))
     }
 
     fn index_input(
@@ -1267,12 +736,6 @@ fn push_node(nodes: &mut Vec<NodeDraft>, draft: NodeDraft) -> LuaData {
     handle(HANDLE_NODE, index)
 }
 
-fn push_rule(rules: &mut Vec<RuleDraft>, draft: RuleDraft) -> LuaData {
-    let index = rules.len();
-    rules.push(draft);
-    handle(HANDLE_RULE, index)
-}
-
 fn expect_handle_data(value: &LuaData, kind: &str) -> Result<usize, String> {
     expect_handle(value, kind).map_err(|_| format!("Lua chunk must return a {kind} value"))
 }
@@ -1291,56 +754,21 @@ fn one_table(
     match arguments.as_slice() {
         [LuaData::Table(table)] => Ok(table.clone()),
         _ => Err(host_error(
-            "WFS002",
+            DiagnosticKind::Definition(DefinitionErrorKind::UnknownField).code(),
             "builder expects exactly one table argument",
             location.clone(),
         )),
     }
 }
 
-fn one_handle(
-    arguments: Vec<LuaData>,
-    kind: &str,
-    location: &LuaSourceLocation,
-) -> Result<usize, LuaHostError> {
-    match arguments.as_slice() {
-        [value] => expect_handle(value, kind).map_err(|_| type_error("argument", kind, location)),
-        _ => Err(host_error(
-            "WFS002",
-            "builder expects exactly one argument",
-            location.clone(),
-        )),
-    }
-}
-
-fn checked_string(table: &LuaTableData, field: &str) -> String {
-    optional_string(table, field).expect("Options checked the required string")
-}
-
-fn checked_table<'a>(table: &'a LuaTableData, field: &str) -> &'a LuaTableData {
-    optional_table(table, field).expect("Options checked the required table")
-}
-
-fn checked_handle(table: &LuaTableData, field: &str) -> usize {
-    optional_handle(table, field).expect("Options checked the required handle")
-}
-
-fn child_indices(
+fn optional_name(
     table: &LuaTableData,
     location: &LuaSourceLocation,
-) -> Result<Vec<usize>, LuaHostError> {
-    handle_array(
-        checked_table(table, "children"),
-        "children",
-        HANDLE_CHILD,
-        location,
-    )
-}
-
-fn optional_string(table: &LuaTableData, field: &str) -> Option<String> {
-    match table.get_string(field) {
-        Some(LuaData::String(value)) => Some(value.clone()),
-        _ => None,
+) -> Result<Option<String>, LuaHostError> {
+    match table.get_string("name") {
+        None => Ok(None),
+        Some(LuaData::String(name)) => Ok(Some(name.clone())),
+        _ => Err(type_error("name", "string", location)),
     }
 }
 
@@ -1351,167 +779,17 @@ fn optional_table<'a>(table: &'a LuaTableData, field: &str) -> Option<&'a LuaTab
     Some(value)
 }
 
-fn optional_handle(table: &LuaTableData, field: &str) -> Option<usize> {
-    let LuaData::Handle(handle) = table.get_string(field)? else {
-        return None;
-    };
-    Some(handle.index)
-}
-
-fn optional_handle_array(
-    table: &LuaTableData,
-    field: &str,
-    kind: &str,
-    location: &LuaSourceLocation,
-) -> Result<Option<Vec<usize>>, LuaHostError> {
-    optional_table(table, field)
-        .map(|values| handle_array(values, field, kind, location))
-        .transpose()
-}
-
-fn handle_array(
-    values: &LuaTableData,
-    field: &str,
-    kind: &str,
-    location: &LuaSourceLocation,
-) -> Result<Vec<usize>, LuaHostError> {
-    values
-        .as_array()
-        .ok_or_else(|| type_error(field, "array", location))?
-        .into_iter()
-        .map(|value| expect_handle(value, kind).map_err(|_| type_error(field, kind, location)))
-        .collect()
-}
-
-fn optional_string_array(
-    table: &LuaTableData,
-    field: &str,
-    location: &LuaSourceLocation,
-) -> Result<Option<Vec<String>>, LuaHostError> {
-    let Some(values) = optional_table(table, field) else {
-        return Ok(None);
-    };
-    values
-        .as_array()
-        .ok_or_else(|| type_error(field, "string array", location))?
-        .into_iter()
-        .map(|value| match value {
-            LuaData::String(value) => Ok(value.clone()),
-            _ => Err(type_error(field, "string array", location)),
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
-}
-
-fn parse_worktree(table: &LuaTableData) -> Option<crate::domain::workflow::WorktreeMode> {
-    use crate::domain::workflow::WorktreeMode;
-    let LuaData::Handle(mode) = table.get_string("worktree")? else {
-        return None;
-    };
-    [WorktreeMode::Shared, WorktreeMode::Isolated]
-        .get(mode.index)
-        .copied()
-}
-
-fn parse_completion(
-    table: &LuaTableData,
-    location: &LuaSourceLocation,
-) -> Result<NodeCompletion, LuaHostError> {
-    use super::completion_wire::CompletionShapeError;
-
-    let error = |error: CompletionShapeError| {
-        host_field_error("WFS002", error.to_string(), location.clone(), "completion")
-    };
-    let Some(completion) = optional_table(table, "completion") else {
-        return Ok(NodeCompletion::default());
-    };
-    options::COMPLETION
-        .check(completion, location)
-        .map_err(|failure| {
-            if completion.entries.is_empty() {
-                error(CompletionShapeError::Empty)
-            } else if completion.as_array().is_some() {
-                error(CompletionShapeError::ExpectedMap)
-            } else if failure.field.is_none() {
-                host_field_error(
-                    "WFS002",
-                    "completion map only accepts the key 'require'",
-                    location.clone(),
-                    "completion",
-                )
-            } else {
-                failure
-            }
-        })?;
-    Ok(NodeCompletion::require_approval())
-}
-
-const RULE_FIELD_ERROR: &str = "rule discriminator must reference the current child artifact field";
-
-fn is_reference(value: &LuaData) -> bool {
-    [HANDLE_NODE, HANDLE_INPUT, HANDLE_SOURCE]
-        .into_iter()
-        .any(|kind| expect_handle(value, kind).is_ok())
-}
-
-fn artifact_field_index(value: &LuaData, sources: &[SourceDraft]) -> Option<usize> {
-    let index = expect_handle(value, HANDLE_SOURCE).ok()?;
-    matches!(sources.get(index), Some(SourceDraft::Node { .. })).then_some(index)
-}
-
-fn lua_array_to_json(
-    table: &LuaTableData,
-    location: &LuaSourceLocation,
-) -> Result<Vec<Value>, LuaHostError> {
-    table
-        .as_array()
-        .ok_or_else(|| type_error("items", "literal array", location))?
-        .into_iter()
-        .map(|value| lua_to_json(value, location))
-        .collect()
-}
-
-fn lua_to_json(value: &LuaData, location: &LuaSourceLocation) -> Result<Value, LuaHostError> {
-    match value {
-        LuaData::Nil => Ok(Value::Null),
-        LuaData::Boolean(value) => Ok(Value::Bool(*value)),
-        LuaData::Integer(value) => Ok(Value::Number((*value).into())),
-        LuaData::Number(value) => Number::from_f64(*value)
-            .map(Value::Number)
-            .ok_or_else(|| type_error("items", "finite JSON value", location)),
-        LuaData::String(value) => Ok(Value::String(value.clone())),
-        LuaData::Table(table) => {
-            if let Some(array) = table.as_array() {
-                return array
-                    .into_iter()
-                    .map(|value| lua_to_json(value, location))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map(Value::Array);
-            }
-            let mut object = serde_json::Map::new();
-            for (key, value) in &table.entries {
-                let LuaTableKey::String(key) = key else {
-                    return Err(type_error("items", "JSON-compatible value", location));
-                };
-                object.insert(key.clone(), lua_to_json(value, location)?);
-            }
-            Ok(Value::Object(object))
-        }
-        LuaData::Handle(_) => Err(type_error("items", "JSON-compatible value", location)),
-    }
-}
-
-fn lua_key_as_case(key: &LuaTableKey) -> Option<String> {
+fn lua_key_as_case(key: &LuaTableKey) -> String {
     match key {
-        LuaTableKey::Boolean(value) => Some(value.to_string()),
-        LuaTableKey::Integer(value) => Some(value.to_string()),
-        LuaTableKey::String(value) => Some(value.clone()),
+        LuaTableKey::Boolean(value) => value.to_string(),
+        LuaTableKey::Integer(value) => value.to_string(),
+        LuaTableKey::String(value) => value.clone(),
     }
 }
 
 fn missing_field(field: &str, location: &LuaSourceLocation) -> LuaHostError {
     host_field_error(
-        "WFS002",
+        DiagnosticKind::Definition(DefinitionErrorKind::MissingField).code(),
         format!("missing required field '{field}'"),
         location.clone(),
         field,
@@ -1520,7 +798,7 @@ fn missing_field(field: &str, location: &LuaSourceLocation) -> LuaHostError {
 
 fn type_error(field: &str, expected: &str, location: &LuaSourceLocation) -> LuaHostError {
     host_field_error(
-        "WFS002",
+        DiagnosticKind::Definition(DefinitionErrorKind::InvalidValue).code(),
         format!("field '{field}' must be {expected}"),
         location.clone(),
         field,

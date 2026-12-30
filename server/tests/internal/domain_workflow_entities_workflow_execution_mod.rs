@@ -306,8 +306,10 @@ pub fn test_正本サンプル_fanout内の隔離sequenceが実装と検証の�
             .unwrap()
     });
     let expected_results = serde_json::json!({
-        "0": {"task_done":{"ok":true},"implement_task":{"task_id": "task-1", "summary": "implemented"}, "verify_task": {"task_id": "task-1", "complete": true, "reason": "ok"}, "worktree": {"branch": worktrees[0].branch, "path": worktrees[0].path}},
-        "1": {"task_done":{"ok":true},"implement_task":{"task_id": "task-2", "summary": "implemented"}, "verify_task": {"task_id": "task-2", "complete": true, "reason": "ok"}, "worktree": {"branch": worktrees[1].branch, "path": worktrees[1].path}}
+        "implement_and_verify": {
+            "0": {"task_done":{"ok":true},"implement_task":{"task_id": "task-1", "summary": "implemented"}, "verify_task": {"task_id": "task-1", "complete": true, "reason": "ok"}, "worktree": {"branch": worktrees[0].branch, "path": worktrees[0].path}},
+            "1": {"task_done":{"ok":true},"implement_task":{"task_id": "task-2", "summary": "implemented"}, "verify_task": {"task_id": "task-2", "complete": true, "reason": "ok"}, "worktree": {"branch": worktrees[1].branch, "path": worktrees[1].path}}
+        }
     });
     let merge_id = execution_id_of(&execution, "merge_implementations");
     let merge = execution.leaf_start_for(&merge_id).unwrap();

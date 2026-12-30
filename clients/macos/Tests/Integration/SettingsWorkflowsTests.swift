@@ -250,7 +250,7 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     }
   }
 
-  @MainActor func test_定義詳細_Nodeの内容と診断を表示し購読更新とFacetへの往復に追従する() async throws {
+  @MainActor func test_定義詳細_Nodeの内容と診断を表示し購読更新とPromptへの往復に追従する() async throws {
     // Given
     let http = TestHTTPClient()
     testWorkflowSettings(http)
@@ -275,8 +275,8 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     try await eventuallyView(host) {
       let texts = host.texts()
       return [
-        "test-model", "codex", "read-only", "policy: coding", "knowledge: guide",
-        "instruction: implement",
+        "test-model", "codex", "read-only", "system: coding", "user: guide",
+        "user: implement",
         "report", "source", "ReviewInput", "approval", "isolated",
       ].allSatisfy { texts.contains($0) }
     }
@@ -284,7 +284,6 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
       try await host.press("settings-workflow-node-\(name)")
       try await eventuallyView(host) {
         host.texts().contains(text)
-          && (name != "serial" || host.texts().contains { $0.contains("tasks") })
       }
     }
     // When
@@ -310,7 +309,7 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
         && host.element("settings-open-workflow-in-editor") == nil
     }
     // When
-    try await host.press("policy: coding")
+    try await host.press("system: coding")
     // Then
     try await eventuallyView(
       host,
@@ -318,32 +317,32 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
         http.state.withLock { $0.subscriptions.map { (target: $0.target, args: $0.args) } }
       },
       until: { observed in
-        host.element("settings-facet-usage-01_author-spec-review") != nil
-          && host.texts().contains("共有Facetの説明")
-          && host.element("settings-facet-usage-builtin-flow-review") != nil
+        host.element("settings-prompt-usage-01_author-spec-review") != nil
+          && host.texts().contains("共有Promptの説明")
+          && host.element("settings-prompt-usage-builtin-flow-review") != nil
           && host.element("settings-diagnostic-WFE003") != nil
           && host.element("settings-diagnostic-WFE001") == nil
-          && host.element("settings-open-facet-in-editor") != nil
-          && observed.contains(where: { $0.target == "facet" && $0.args == ["policy", "coding"] })
+          && host.element("settings-open-prompt-in-editor") != nil
+          && observed.contains(where: { $0.target == "prompt" && $0.args == ["system", "coding"] })
       })
     // When
-    http.state.withLock { $0.failedMethod = "OpenFacetInEditor" }
-    try await host.press("settings-open-facet-in-editor")
+    http.state.withLock { $0.failedMethod = "OpenPromptInEditor" }
+    try await host.press("settings-open-prompt-in-editor")
     // Then
-    try await eventually({ model.failure }, until: { $0 == "OpenFacetInEditor failed" })
+    try await eventually({ model.failure }, until: { $0 == "OpenPromptInEditor failed" })
     // When
     payload = .init()
-    payload.facet = try XCTUnwrap(http.state.withLock { $0.facetDetails[["policy", "coding"]] })
-    payload.facet.value.content = "Facetの更新"
-    payload.facet.value.origin = .builtin
-    payload.facet.value.canOpenInEditor = false
-    try http.publish(payload, target: "facet", args: ["policy", "coding"])
+    payload.prompt = try XCTUnwrap(http.state.withLock { $0.promptDetails[["system", "coding"]] })
+    payload.prompt.value.content = "Promptの更新"
+    payload.prompt.value.origin = .builtin
+    payload.prompt.value.canOpenInEditor = false
+    try http.publish(payload, target: "prompt", args: ["system", "coding"])
     // Then
     try await eventuallyView(host) {
-      host.texts().contains("Facetの更新") && host.element("settings-open-facet-in-editor") == nil
+      host.texts().contains("Promptの更新") && host.element("settings-open-prompt-in-editor") == nil
     }
     // When
-    try await host.press("settings-facet-usage-builtin-flow-review")
+    try await host.press("settings-prompt-usage-builtin-flow-review")
     // Then
     try await eventuallyView(host) {
       host.element("settings-workflow-node-review") != nil
@@ -366,26 +365,26 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     try await host.press("settings-workflow-01_author-spec")
     try await eventuallyView(host) { host.element("settings-workflow-node-review") != nil }
     try await host.press("settings-workflow-node-review")
-    try await eventuallyView(host) { host.element("policy: coding") != nil }
-    try await host.press("policy: coding")
+    try await eventuallyView(host) { host.element("system: coding") != nil }
+    try await host.press("system: coding")
     try await eventuallyView(host) {
-      host.element("settings-facet-usage-01_author-spec-review") != nil
+      host.element("settings-prompt-usage-01_author-spec-review") != nil
     }
     try await host.press("戻る")
     // Then
     try await eventuallyView(host) { host.element("settings-workflow-01_author-spec") != nil }
     // When
-    try await host.press("Facet")
-    try await eventuallyView(host) { host.element("settings-facet-policy-coding") != nil }
-    try await host.press("settings-facet-policy-coding")
+    try await host.press("Prompts")
+    try await eventuallyView(host) { host.element("settings-prompt-system-coding") != nil }
+    try await host.press("settings-prompt-system-coding")
     try await eventuallyView(host) {
-      host.element("settings-facet-usage-01_author-spec-review") != nil
+      host.element("settings-prompt-usage-01_author-spec-review") != nil
     }
-    try await host.press("settings-facet-usage-01_author-spec-review")
+    try await host.press("settings-prompt-usage-01_author-spec-review")
     try await eventuallyView(host) { host.element("settings-workflow-node-review") != nil }
     try await host.press("戻る")
     // Then
-    try await eventuallyView(host) { host.element("settings-facet-policy-coding") != nil }
+    try await eventuallyView(host) { host.element("settings-prompt-system-coding") != nil }
     await model.stop()
   }
 
@@ -414,7 +413,7 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     await model.stop()
   }
 
-  @MainActor func test_Facet一覧_種類を切り替え各欄と件数を表示しbuiltinには編集操作がない() async throws {
+  @MainActor func test_Prompt一覧_種類を切り替え各欄と件数を表示しbuiltinには編集操作がない() async throws {
     // Given
     let http = TestHTTPClient()
     testWorkflowSettings(http)
@@ -423,25 +422,25 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     defer { host.close() }
     try await eventuallyView(host) { host.element("settings-workflows-mode") != nil }
     // When
-    try await host.press("Facet")
+    try await host.press("Prompts")
     // Then
     try await eventuallyView(host) {
-      host.element("settings-facet-policy-coding")?.label == "coding, policy, user, error: 3"
-        && host.element("settings-facet-policy-builtin-facet")?.label
-          == "builtin-facet, policy, builtin"
+      host.element("settings-prompt-system-coding")?.label == "coding, system, user, error: 3"
+        && host.element("settings-prompt-system-builtin-prompt")?.label
+          == "builtin-prompt, system, builtin"
     }
-    for kind in ["knowledge", "instruction", "policy"] {
+    for kind in ["user", "system"] {
       // When
       try await host.press(kind)
       // Then
-      try await eventuallyView(host) { host.element("settings-facet-\(kind)-coding") != nil }
+      try await eventuallyView(host) { host.element("settings-prompt-\(kind)-coding") != nil }
     }
     // When
-    try await host.press("settings-facet-policy-builtin-facet")
+    try await host.press("settings-prompt-system-builtin-prompt")
     // Then
     try await eventuallyView(host) {
-      host.texts().contains("組み込みFacet") && host.element("settings-facet-kind") == nil
-        && host.element("settings-open-facet-in-editor") == nil
+      host.texts().contains("組み込みPrompt") && host.element("settings-prompt-kind") == nil
+        && host.element("settings-open-prompt-in-editor") == nil
     }
     await model.stop()
   }
@@ -542,7 +541,7 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     XCTAssertNil(reopenedSheet)
   }
 
-  @MainActor func test_優先された定義とFacetを示し一覧の切替で購読を止める() async throws {
+  @MainActor func test_優先された定義とPromptを示し一覧の切替で購読を止める() async throws {
     // Given
     let http = TestHTTPClient()
     testWorkflowSettings(http)
@@ -553,7 +552,7 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
           $0.path = "builtin-flow.lua"
         }
       ]
-      state.facets["policy"]?.items[1].hiddenFiles = [
+      state.prompts["system"]?.items[1].hiddenFiles = [
         .with {
           $0.origin = .builtin
           $0.path = "coding"
@@ -575,16 +574,16 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
       until: { observed in
         guard let row = host.element("settings-workflow-builtin-flow") else { return false }
         return row.label.contains("優先: user の builtin-flow.lua") && !row.enabled
-          && !observed.contains(where: { $0.target == "facets" })
+          && !observed.contains(where: { $0.target == "prompts" })
       })
     // When
-    try await host.press("Facet")
+    try await host.press("Prompts")
     // Then
     try await eventuallyView(host) {
-      host.element("settings-facet-policy-coding")?.label.contains("builtin の coding より優先") == true
+      host.element("settings-prompt-system-coding")?.label.contains("builtin の coding より優先") == true
     }
     let id = try XCTUnwrap(
-      http.state.withLock { $0.subscriptions.first { $0.target == "facets" }?.subscriptionID })
+      http.state.withLock { $0.subscriptions.first { $0.target == "prompts" }?.subscriptionID })
     // When
     try await host.press("定義")
     // Then

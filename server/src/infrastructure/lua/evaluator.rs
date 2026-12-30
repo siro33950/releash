@@ -463,6 +463,18 @@ fn module_to_lua<H: LuaHost + 'static>(
         };
         table.raw_set(name, value)?;
     }
+    let metatable = lua.create_table()?;
+    metatable.raw_set(
+        "__index",
+        lua.create_function(
+            |_, (_, key): (mlua::Table, String)| -> mlua::Result<Value> {
+                Err(mlua::Error::RuntimeError(format!(
+                    "unknown module field '{key}'"
+                )))
+            },
+        )?,
+    )?;
+    table.set_metatable(Some(metatable))?;
     Ok(Value::Table(table))
 }
 

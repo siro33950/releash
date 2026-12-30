@@ -51,9 +51,10 @@ impl PreparedNodeSession {
 
 /// Session の Node を起動する内容。
 ///
-/// 宛先（実行木と NodeExecution）と、起動する内容（Session の定義、作業場所、最初に渡す指示）を、
-/// 1 つの値に結び付ける。最初に渡す指示は、宛先の NodeExecution への提出先を書き込んである。
-/// 作れるのは実行木だけである（`StartedFacets::session_leaf_launch`）。項目は読むことしかできないので、
+/// 宛先（実行木と NodeExecution）と、起動する内容（Session の定義、作業場所、provider の system prompt に
+/// 足す文言、最初に渡す指示）を、1 つの値に結び付ける。最初に渡す指示は、宛先の NodeExecution への
+/// 提出先を書き込んである。
+/// 作れるのは実行木だけである（`StartedPrompts::session_leaf_launch`）。項目は読むことしかできないので、
 /// 呼び出し元は、宛先と内容を別の組み合わせに差し替えられない。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeSessionLaunch {
@@ -64,6 +65,7 @@ pub struct NodeSessionLaunch {
     permission: Option<SessionPermission>,
     execution_tree_id: ExecutionTreeId,
     node_execution_id: NodeExecutionId,
+    system_prompt: Option<String>,
     initial_instruction: String,
     succeeded_sessions: Vec<String>,
 }
@@ -72,12 +74,15 @@ impl NodeSessionLaunch {
     /// Session の定義 `spec` から、NodeExecution `node_execution_id` の Session を起動する内容を作る。
     ///
     /// provider、model、permission は `spec` の値をそのまま使う。
+    /// `system_prompt` は、`prompts` の `system` のファイルの本文から決めた文言
+    /// （`PromptContents::system_prompt`）である。`system` を書かない Session では無い。
     pub(in crate::domain::workflow) fn new(
         spec: &SessionSpec,
         workspace_worktree_path: &str,
         worktree_path: &str,
         execution_tree_id: ExecutionTreeId,
         node_execution_id: &NodeExecutionId,
+        system_prompt: Option<String>,
         initial_instruction: String,
     ) -> Self {
         Self {
@@ -88,6 +93,7 @@ impl NodeSessionLaunch {
             permission: spec.permission,
             execution_tree_id,
             node_execution_id: node_execution_id.clone(),
+            system_prompt,
             initial_instruction,
             succeeded_sessions: Vec::new(),
         }
@@ -138,7 +144,13 @@ impl NodeSessionLaunch {
         &self.succeeded_sessions
     }
 
-    /// Session に最初に渡す指示。
+    /// provider の system prompt に足す文言。`system` を書かない Session では無い。
+    /// 最初に渡す指示には入っていない。
+    pub fn system_prompt(&self) -> Option<&str> {
+        self.system_prompt.as_deref()
+    }
+
+    /// Session に最初に渡す指示。`prompts` の `user` のファイルの本文、input の値、提出の手順の順である。
     pub fn initial_instruction(&self) -> &str {
         &self.initial_instruction
     }
@@ -151,7 +163,7 @@ pub struct CommandLaunch {
     pub node_execution_id: NodeExecutionId,
     /// Command を実行する worktree の path。
     pub worktree_path: String,
-    /// 実行する shell の command。パラメータの参照は描画済みで、secret を含みうる。
+    /// 実行する shell の command。定義の `run` に書いた文字列そのままである。
     pub command: String,
     /// 定義の `env` で宣言され、束縛から解決した環境変数。名前から値を引く。
     /// このうち Command に渡す変数は、`ChildProcessEnvironment::for_command` が決める。

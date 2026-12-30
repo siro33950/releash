@@ -1,43 +1,40 @@
 use super::*;
 
 #[test]
-fn test_診断の転送_facetの種類と指定を一緒に転送または省略する() {
+fn test_診断の転送_promptの種類と指定を一緒に転送または省略する() {
     use crate::domain::workflow::{
-        value_objects::diagnostic::{DiagnosticFacet, DiagnosticItem, DiagnosticStage, Severity},
-        FacetKind,
+        value_objects::diagnostic::{DiagnosticItem, DiagnosticPrompt},
+        DefinitionErrorKind, PromptKind,
     };
     // Given
-    let without_facet = DiagnosticItem {
-        code: "WFS002".into(),
-        severity: Severity::Error,
-        stage: DiagnosticStage::ParseShape,
+    let without_prompt = DiagnosticItem {
+        kind: DefinitionErrorKind::UnknownField.into(),
         span: None,
         message: "unknown field".into(),
         workflow_name: Some("wf".into()),
         node_name: Some("main".into()),
-        facet: None,
+        prompt: None,
         field: None,
         file: None,
     };
-    let with_facet = DiagnosticItem {
-        code: "FAC002".into(),
-        stage: DiagnosticStage::Resolve,
-        message: "missing facet".into(),
-        facet: Some(DiagnosticFacet {
-            kind: FacetKind::Knowledge,
+    let with_prompt = DiagnosticItem {
+        kind: DefinitionErrorKind::UnresolvedReference.into(),
+        message: "missing prompt".into(),
+        prompt: Some(DiagnosticPrompt {
+            kind: PromptKind::User,
             path: "docs/guide.md".into(),
         }),
-        field: Some("knowledge".into()),
-        ..without_facet.clone()
+        field: Some("user".into()),
+        ..without_prompt.clone()
     };
     // When
-    let present = wire::DiagnosticItem::try_from(with_facet).unwrap();
-    let absent = wire::DiagnosticItem::try_from(without_facet).unwrap();
+    let present = wire::DiagnosticItem::try_from(with_prompt).unwrap();
+    let absent = wire::DiagnosticItem::try_from(without_prompt).unwrap();
     // Then
-    assert_eq!(present.facet_kind.as_deref(), Some("knowledge"));
-    assert_eq!(present.facet_path.as_deref(), Some("docs/guide.md"));
-    assert_eq!(absent.facet_kind, None);
-    assert_eq!(absent.facet_path, None);
+    assert_eq!(present.prompt_kind.as_deref(), Some("user"));
+    assert_eq!(present.prompt_path.as_deref(), Some("docs/guide.md"));
+    assert_eq!(absent.prompt_kind, None);
+    assert_eq!(absent.prompt_path, None);
 }
 
 #[test]
@@ -498,13 +495,13 @@ mod workflow_definition {
     #[test]
     fn test_完了要求の転送_承認を往復し指定がなければ省略する() {
         // Given
-        let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml("name: test\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, completion: {require: approval}}").unwrap();
-        let approval = serde_json::json!({"require": "approval"});
+        let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml("name: test\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, approval: true}").unwrap();
+        let approval = serde_json::json!(true);
         for (node, expected) in [
             (domain::NodeDefinition::default(), None),
             (
                 domain::NodeDefinition {
-                    completion: domain::NodeCompletion::require_approval(),
+                    approval: true,
                     ..Default::default()
                 },
                 Some(&approval),
@@ -518,7 +515,7 @@ mod workflow_definition {
             let dto = wire::NodeDefinitionDto::try_from(node).unwrap();
             let value = wire::from_message("releash.client.v1.NodeDefinitionDto", &dto).unwrap();
             // Then
-            assert_eq!(value.get("completion"), expected);
+            assert_eq!(value.get("approval"), expected);
             assert_eq!(
                 wire::from_message(
                     "releash.client.v1.NodeDefinitionDto",
@@ -545,7 +542,7 @@ schemas:
   plan: {type: object, properties: {passed: {type: boolean}}, required: [passed]}
 nodes:
   node:
-    session: {provider: claude, facets: {instruction: inst}}
+    session: {provider: claude, prompts: {user: [inst]}}
     artifact: plan
     input: [{item: plan}]
 "#,
@@ -569,8 +566,8 @@ nodes:
                     "kind": "session",
                     "session": {
                         "provider": "claude",
-                        "facets": {
-                            "instruction": "inst"
+                        "prompts": {
+                            "user":["inst"]
                         }
                     },
                     "artifact": "plan",
@@ -615,15 +612,18 @@ nodes:
             description: String::new(),
             nodes: vec![domain::NodeDefinition {
                 name: "review".to_string(),
-                kind: domain::NodeKind::Session(domain::SessionSpec {
-                    provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
-                    permission: Some(domain::SessionPermission::ReadOnly),
-                    facets: domain::FacetRefs {
-                        knowledge: vec!["knowledge-a".to_string(), "knowledge-b".to_string()],
+                kind: domain::NodeKind::Session {
+                    spec: domain::SessionSpec {
+                        provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
+                        permission: Some(domain::SessionPermission::ReadOnly),
+                        prompts: domain::SessionPrompts {
+                            user: vec!["knowledge-a".to_string(), "knowledge-b".to_string()],
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                }),
+                    artifact: None,
+                },
                 ..Default::default()
             }],
             entry: "review".to_string(),
@@ -635,7 +635,7 @@ nodes:
 
         // Then
         assert_eq!(
-            value["nodes"][0]["session"]["facets"]["knowledge"],
+            value["nodes"][0]["session"]["prompts"]["user"],
             serde_json::json!(["knowledge-a", "knowledge-b"])
         );
         assert_eq!(
@@ -649,19 +649,14 @@ nodes:
     }
 
     #[test]
-    fn test_並列実行の転送_子と配列または成果物の参照を保持する() {
+    fn test_並列実行の転送_要素ごとに実行する子も名前だけを渡す() {
         // Given
         let literal = domain::FanoutSpec {
-            children: vec![domain::ChildEntry {
+            children: vec![domain::FanoutChild {
                 name: "review".into(),
                 inputs: vec![],
-                rules: None,
+                each: None,
             }],
-            items: Some(domain::ItemsSource::Literal(vec![
-                crate::adaptor::gateway::workflow::fact_codec::workflow_value_from_json(
-                    serde_json::json!({"thread_id":"thread-1"}),
-                ),
-            ])),
         };
         // When / Then
         assert_eq!(
@@ -671,24 +666,19 @@ nodes:
             )
             .unwrap(),
             serde_json::json!({
-                "children": [{"name": "review"}],
-                "items": [{"thread_id": "thread-1"}]
+                "children": [{"name": "review"}]
             })
         );
 
         let reference = domain::FanoutSpec {
             children: ["review-opus", "review-gpt"]
                 .into_iter()
-                .map(|name| domain::ChildEntry {
+                .map(|name| domain::FanoutChild {
                     name: name.into(),
                     inputs: vec![],
-                    rules: None,
+                    each: Some(domain::ValueRef::new("threads")),
                 })
                 .collect(),
-            items: Some(domain::ItemsSource::ArtifactField {
-                node: "scan".into(),
-                field_path: domain::value_objects::FieldPath::new(["threads"]),
-            }),
         };
         assert_eq!(
             wire::from_message(
@@ -697,8 +687,7 @@ nodes:
             )
             .unwrap(),
             serde_json::json!({
-                "children": [{"name": "review-opus"}, {"name": "review-gpt"}],
-                "items": "scan.threads"
+                "children": [{"name": "review-opus"}, {"name": "review-gpt"}]
             })
         );
     }
@@ -729,7 +718,7 @@ nodes:
                 .collect::<Vec<_>>(),
             ["dup.lua", "dup.yml"]
         );
-        assert_eq!(dto.diagnostics[0].code.as_deref(), Some("WFS006"));
+        assert_eq!(dto.diagnostics[0].code.as_deref(), Some("WFN003"));
     }
 
     fn workflow_json(
@@ -838,29 +827,29 @@ fn test_workflow応答_connectの詳細と一覧は三状態の値を保ち削�
 #[test]
 fn test_三層のファセット_一覧と診断で隠れた二件を順に送る() {
     use crate::domain::workflow::{
-        services::facet_loading::ReferencedFacet,
-        value_objects::diagnostic::{DiagnosedFacet, DiagnosticReport},
-        Facet, FacetKind, FacetPath, ManagedWorktree, RepositoryTrust,
+        services::prompt_loading::ReferencedPrompt,
+        value_objects::diagnostic::{DiagnosedPrompt, DiagnosticReport},
+        ManagedWorktree, PromptFile, PromptKind, PromptPath, RepositoryTrust,
     };
     // Given
     let tree = ManagedWorktree::new("/wt".into(), "/repo".into(), RepositoryTrust::Trusted);
     let origins = crate::usecase::workflow::test_helpers::test_origins().for_worktree(&tree);
-    let path = FacetPath::new("a.md").unwrap();
+    let path = PromptPath::new("a.md").unwrap();
     let files = origins
         .directories()
         .iter()
-        .map(|dir| dir.facet(&path))
+        .map(|dir| dir.prompt(&path))
         .collect::<Vec<_>>();
-    let item = ReferencedFacet {
-        kind: FacetKind::Policy,
-        facet: Facet::restore(files[0].clone(), "abc".into()),
+    let item = ReferencedPrompt {
+        kind: PromptKind::System,
+        prompt: PromptFile::restore(files[0].clone(), "abc".into()),
         hidden: files[1..].to_vec(),
         usage: vec![],
     };
     let report = DiagnosticReport {
         items: vec![],
         workflows: vec![],
-        facets: vec![DiagnosedFacet {
+        prompts: vec![DiagnosedPrompt {
             kind: item.kind,
             path,
             file: files[0].clone(),
@@ -869,10 +858,10 @@ fn test_三層のファセット_一覧と診断で隠れた二件を順に送�
         }],
     };
     // When
-    let summary = wire::FacetSummaryDto::try_from(item).unwrap();
+    let summary = wire::PromptSummaryDto::try_from(item).unwrap();
     let report = wire::DiagnosticReport::try_from(report).unwrap();
     // Then
-    assert_eq!(summary.hidden_files, report.facets[0].hidden_files);
+    assert_eq!(summary.hidden_files, report.prompts[0].hidden_files);
     assert_eq!(
         summary
             .hidden_files
@@ -913,29 +902,29 @@ fn test_定義概要_転送型に各項目を保持する() {
 }
 
 #[test]
-fn test_facet概要_転送型に各項目を保持する() {
+fn test_prompt概要_転送型に各項目を保持する() {
     use crate::domain::workflow;
     // Given
     let file = crate::usecase::workflow::test_helpers::test_origins().directories()[0]
         .child("coding")
         .unwrap();
-    let domain = workflow::services::facet_loading::ReferencedFacet {
-        facet: workflow::Facet::restore(
+    let domain = workflow::services::prompt_loading::ReferencedPrompt {
+        prompt: workflow::PromptFile::restore(
             file,
             "
 # desc
 body"
                 .into(),
         ),
-        kind: workflow::FacetKind::Policy,
+        kind: workflow::PromptKind::System,
         usage: vec![],
         hidden: vec![],
     };
     // When
-    let mapped = crate::adaptor::presenter::client::FacetSummaryDto::try_from(domain).unwrap();
+    let mapped = crate::adaptor::presenter::client::PromptSummaryDto::try_from(domain).unwrap();
     // Then
     assert_eq!(mapped.path, "coding");
-    assert_eq!(mapped.kind.as_deref(), Some("policy"));
+    assert_eq!(mapped.kind.as_deref(), Some("system"));
     assert!(mapped.hidden_files.is_empty());
     assert_eq!(mapped.origin, 1);
 }
@@ -973,7 +962,7 @@ fn test_定義の概要と詳細_読取失敗と名前の重複を区別する()
         assert_eq!(
             detail.diagnostics[0].code.as_deref(),
             Some(if entry.is_duplicated() {
-                "WFS006"
+                "WFN003"
             } else {
                 "WFS001"
             })

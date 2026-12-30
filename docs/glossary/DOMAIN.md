@@ -14,24 +14,22 @@ Releash のドメイン横断ユビキタス言語を定義する。この文書
 | StopRequest | サーバへの停止要求。Exit だけを持つ | daemon / Daemon |
 | WorkflowDefinition | workflow の定義。NodeDefinition、Contract、配線、辺を持つ | workflow / Global |
 | WorkflowExecution | WorkflowDefinition から開始された1本の実行木 | workflow / Worktree |
-| NodeDefinition | Node の Interface、kind 固有設定、completion の定義 | workflow / WorkflowDefinition |
+| NodeDefinition | Node の Interface、kind ごとの設定、Node の扱い（承認と隔離）の定義 | workflow / WorkflowDefinition |
 | NodeExecution | NodeDefinition または単独 Session の一回の実行インスタンス | workflow / execution tree |
 | Session | provider CLI と継続対話する Node | workflow |
 | Command | 非対話 command を一度実行する葉 Node | workflow |
 | Fanout | children を並列に束ねる合成 Node | workflow |
 | Sequence | children を時系列に束ね、辺を所有する合成 Node | workflow |
-| completion | Node の完了に対する要求の集合。`require: approval` で承認を要求する。要求を省略すると本来の完了条件を使う | NodeDefinition / NodeExecution |
+| completion | Node の完了。本来の完了条件は kind ごとに決まる。`approval: true` を書いた Node は、本来の完了条件を満たした後に人の承認を待つ | NodeDefinition / NodeExecution |
 | 実行木（execution tree） | 実際に開始した NodeExecution が作る再帰木 | Worktree |
 | 辺（edge） | Node completion 後の進行先。Sequence の children エントリが所有する | Sequence |
-| 述語（Predicate） | 辺の判断に使う真偽値の論理式。原子は Artifact の required boolean field への参照で、`and` / `or` で合成する | workflow |
 | Artifact | NodeExecution 間で生成・参照される確定した判断材料 | workflow |
 | Contract | input / Artifact を検証する名前付き schema | WorkflowDefinition |
-| Facet | Session の prompt 構成に使う再利用可能な補助部品 | workflow |
-| Diagnostic | 定義の構文・参照・型・control-flow の検証結果 | workflow definition loader |
+| Diagnostic | 定義の型・参照の解決・名前の規則の検証結果 | workflow definition loader |
 | Workspace | Releash の作業コンテキスト。Worktree を参照するが同一ではない | workspace_state |
 | WorkspaceState | editor tabs、layout、選択など Workspace の UI state | workspace_state |
 | Worktree | Repository の特定 checkout / working tree | repository |
-| 隔離 worktree | `isolated` を指定した Node の attempt ごとに作る実行環境。`singleton` の Session が再び呼ばれて前の呼び出しの後を継ぐときは、新しい環境を作らず、前の呼び出しが使っていた環境を使う | workflow / repository boundary |
+| 隔離 worktree | `isolated: true` を書いた Node の attempt ごとに作る実行環境。`singleton` の Session が再び呼ばれて前の呼び出しの後を継ぐときは、新しい環境を作らず、前の呼び出しが使っていた環境を使う | workflow / repository boundary |
 | Repository | Worktree の背後にある履歴、remote、branch のまとまり | repository |
 | Code | Worktree 内のファイル内容 | code / external state |
 | Diff | Worktree / Repository の状態から計算される差分 | code / derived view |
@@ -122,9 +120,9 @@ WorkflowExecution は木全体の `Running` / `Completed` を所有する。Node
 
 ## Session の会話とプロセス
 
-同じ実行木で同じ定義の `singleton` の Session を呼び直すと、親の Sequence を実行し直した場合も、最初の会話と作業場所を引き継ぐ。隔離した worktree も作り直さない。`items` のある Fanout では item ごとに会話を分け、Fanout を実行し直すと新しい会話を始める。サーバは Node の完了時に、この Session のプロセスを止める。実行木の完了時には、利用者が Terminal を開いて起こしたプロセスを止めず、アーカイブ時に止める。次に呼ばれたときにプロセスが居なければ、同じ会話でプロセスを起こす。`transient` では呼び出しごとに会話を始め、Node の完了時にプロセスを止める。
+同じ実行木で同じ定義の `singleton` の Session を呼び直すと、親の Sequence を実行し直した場合も、最初の会話と作業場所を引き継ぐ。隔離した worktree も作り直さない。`each` を書いた Fanout の子では要素ごとに会話を分け、Fanout を実行し直すと新しい会話を始める。サーバは Node の完了時に、この Session のプロセスを止める。実行木の完了時には、利用者が Terminal を開いて起こしたプロセスを止めず、アーカイブ時に止める。次に呼ばれたときにプロセスが居なければ、同じ会話でプロセスを起こす。`transient` では呼び出しごとに会話を始め、Node の完了時にプロセスを止める。
 
-呼び出しごとに行と Artifact が残る。会話の Terminal、Session が出す色、利用者が Session に付けた名前を持つのは、その会話を最後に使った呼び出しの行だけである。次の呼び出しが会話を引き継ぐと、持つ行はその呼び出しの行に替わる。引き継ぐまでは、前の呼び出しの行が持つ。それより前の行は Terminal を開かず、その呼び出しの Artifact を出す。会話を作り直すと、新しい会話は作り直した呼び出しの行が持ち、前の会話は前の行が持ち続ける。初回だけ facet の指示を送り、以後は今回の入力と提出手順を送る。実行木は、開始時に、定義が参照する facet の本文を記録する。facet の指示は、この本文から組み立てる。開始の後に facet のファイルが変わっても、サーバを再起動しても、実行木をアーカイブして復元しても、同じ本文を使う。サーバは受け付けを記録してから書き込む。再起動後は未受付の入力だけを届ける。提出した応答が終わると今回の Node が完了する。提出せずに応答を終えると介入待ちになる。ただし、応答を終えた後も AgentSession の活動状態が `Working` の間は、介入待ちにならない。
+呼び出しごとに行と Artifact が残る。会話の Terminal、Session が出す色、利用者が Session に付けた名前を持つのは、その会話を最後に使った呼び出しの行だけである。次の呼び出しが会話を引き継ぐと、持つ行はその呼び出しの行に替わる。引き継ぐまでは、前の呼び出しの行が持つ。それより前の行は Terminal を開かず、その呼び出しの Artifact を出す。会話を作り直すと、新しい会話は作り直した呼び出しの行が持ち、前の会話は前の行が持ち続ける。初回だけ、`prompts` の `user` のファイルの本文を指示の本文として送り、以後は今回の入力と提出手順を送る。`prompts` の `system` のファイルの本文は、provider の system prompt に足し、会話を引き継いで provider を起動し直すときも足す。実行木は、開始時に、定義の `prompts` が参照するファイルの本文を記録する。Session に渡す本文は、この記録から組み立てる。開始の後にファイルが変わっても、サーバを再起動しても、実行木をアーカイブして復元しても、同じ本文を使う。サーバは受け付けを記録してから書き込む。再起動後は未受付の入力だけを届ける。提出した応答が終わると今回の Node が完了する。提出せずに応答を終えると介入待ちになる。ただし、応答を終えた後も AgentSession の活動状態が `Working` の間は、介入待ちにならない。
 
 Resume 操作はない。サーバが不在のプロセスを起こすのは、アーカイブされていない Session の Terminal を開くとき、または workflow が再呼び出しの入力を渡すときだけである。
 Terminal を開くときとは、client が Session のタブを表示して、その Session の配信の購読を始めるときである。
@@ -171,16 +169,16 @@ Session のタブは、プロセスが居るかと、この記録から、Termin
 
 ### 隔離 worktree
 
-`isolated` を宣言した NodeExecution は attempt ごとに、親 worktree の HEAD から branch と worktree を生成し、そこを実行コンテキストにする。
+`isolated: true` を書いた Node の NodeExecution は attempt ごとに、親 worktree の HEAD から branch と worktree を生成し、そこを実行コンテキストにする。
 ただし、`singleton` の Session が再び呼ばれて前の呼び出しの後を継ぐときは、新しい worktree を作らず、前の呼び出しが使っていた隔離 worktree を使う。
 前の会話の記録が無く、新しい会話で始めるときも、同じ worktree を使う。
-`shared`（省略時を含む）は親から継承する。実行木の所属は root の Worktree のままであり、隔離 worktree は Workspace にならない。
+`isolated` が `false`（省略時を含む）の Node は、親の worktree を継承する。実行木の所属は root の Worktree のままであり、隔離 worktree は Workspace にならない。
 
 branch は `releash/isolated/<node_execution_id>-a<attempt>`、path は `<repository root の親>/<repository 名>-worktrees/.releash-isolated/<node_execution_id>-a<attempt>` である。
 後を継いだ呼び出しでも、branch と path には、その worktree を作った NodeExecution の ID と attempt が残る。
 命名に埋め込まれた NodeExecution と attempt、および実行木の状態だけで識別する。Worktree 管理の一覧には、実行中も終了後も再起動後も現れない。branch/path は Node 詳細と Artifact から観測できる。Thread は読み側で所有実行木の Workspaceへ結び付ける。
 
-隔離 worktree 内の Code / Diff と Git 履歴は外部状態である。engine は成果の統合も worktree・branch の削除も行わない。統合は人間または親 Sessionが判断して通常の Git 操作として行う。逐次 Nodeで `isolated` を使った成果は隔離 branchに残り、親 worktree で動く後続 Nodeには見えない。
+隔離 worktree 内の Code / Diff と Git 履歴は外部状態である。engine は成果の統合も worktree・branch の削除も行わない。統合は人間または親 Sessionが判断して通常の Git 操作として行う。逐次 Nodeで `isolated: true` を使った成果は隔離 branchに残り、親 worktree で動く後続 Nodeには見えない。
 
 Session 自身の隔離 worktree が失われた場合、実行中の実行木の未完了 Node で Terminal を開くと、サーバは新しい attempt の worktree と provider session を作り、最初の指示を送る。
 親の隔離 worktree を使う Session では、サーバはその worktree を作り直さない。
@@ -205,4 +203,4 @@ Command の Retry には実行 worktree のフォルダが必要である。
 
 ## Diagnostic
 
-Diagnostic は WorkflowDefinition の parse、shape、resolve、typecheck、control-flow の検証結果であり、実行木や NodeExecution の lifecycle state ではない。
+Diagnostic は WorkflowDefinition の型、参照の解決、名前の規則の検証結果であり、実行木や NodeExecution の lifecycle state ではない。

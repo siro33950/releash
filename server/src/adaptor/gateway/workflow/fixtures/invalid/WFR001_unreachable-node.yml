@@ -1,0 +1,4 @@
+description: unreachable node
+nodes:
+  main: {command: {run: echo}}
+  other: {command: {run: echo}}

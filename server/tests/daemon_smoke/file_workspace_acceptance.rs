@@ -253,16 +253,8 @@ async fn test_ファイル検索_b032_b033_512件以下は全件で超過時は5
 }
 
 #[cfg(target_os = "macos")]
-#[tokio::test]
-async fn test_外部エディタ_b027_b035_選択したアプリへworktreeとファイルを一度に渡す() {
-    // Given: a real macOS application records the open-document event it receives.
-    let repo = repository();
-    write(repo.path(), "file.rs");
-    commit(repo.path());
-    let fixture = tempfile::tempdir().unwrap();
-    let record = fixture.path().join("received.txt");
-    let app = fixture.path().join("Acceptance Editor.app");
-    let script = fixture.path().join("editor.applescript");
+fn compile_editor(app: &Path, record: &Path) {
+    let script = app.with_extension("applescript");
     let escaped_record = record
         .to_str()
         .unwrap()
@@ -292,7 +284,7 @@ end open
     .unwrap();
     let compiled = Command::new("/usr/bin/osacompile")
         .arg("-o")
-        .arg(&app)
+        .arg(app)
         .arg(&script)
         .output()
         .unwrap();
@@ -301,20 +293,35 @@ end open
         "{}",
         String::from_utf8_lossy(&compiled.stderr)
     );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn test_外部エディタ_b027_b035_選択したアプリへworktreeとファイルを一度に渡す() {
+    // Given
+    let repo = repository();
+    write(repo.path(), "file.rs");
+    commit(repo.path());
+    let fixture = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let (_daemon, discovery) = start(data.path()).await;
     let (mut socket, _) = connect(&discovery).await;
-    request(
-        &mut socket,
-        "select-editor",
-        wire::command_request::Command::UpdateExternalEditor(wire::UpdateExternalEditorRequest {
-            editor: Some(app.to_str().unwrap().into()),
-        }),
-    )
-    .await;
-    assert_eq!(read_external_editor(&socket).await, app.to_str().unwrap());
-    for file in [None, Some("file.rs")] {
+    for (name, file) in [("Worktree Editor", None), ("File Editor", Some("file.rs"))] {
+        let app = fixture.path().join(format!("{name}.app"));
+        let record = fixture.path().join(format!("{name}.txt"));
+        compile_editor(&app, &record);
         std::fs::write(&record, "").unwrap();
+        request(
+            &mut socket,
+            "select-editor",
+            wire::command_request::Command::UpdateExternalEditor(
+                wire::UpdateExternalEditorRequest {
+                    editor: Some(app.to_str().unwrap().into()),
+                },
+            ),
+        )
+        .await;
+        assert_eq!(read_external_editor(&socket).await, app.to_str().unwrap());
         // When
         request(
             &mut socket,

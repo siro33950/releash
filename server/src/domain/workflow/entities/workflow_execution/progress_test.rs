@@ -22,10 +22,10 @@ fn test_成果提出_schemaを満たす成果の値を保持する() {
             .into(),
             ..fixture::workflow(
                 "wf",
-                vec![NodeDefinition {
-                    artifact: Some("spec-directory".into()),
-                    ..fixture::codex_session("main")
-                }],
+                vec![fixture::with_artifact(
+                    fixture::codex_session("main"),
+                    "spec-directory",
+                )],
             )
         }
     }
@@ -195,4 +195,32 @@ fn test_異常終了_接続先の終了だけを受け付け新しい試行に�
     let fifth = tree.restart_attempt(&node, grounds("agent-4"), ids(), 12.);
     // Then
     assert_eq!(fifth.err(), Some(rejected(&node)));
+}
+
+#[test]
+fn test_コマンド起動_入力名を二重波括弧で囲んだ文字列をそのまま渡す() {
+    use crate::domain::workflow::entities::workflow_execution::test_helpers::{
+        execution_from_definition, execution_id_of, id_source,
+    };
+    use crate::domain::workflow::{InputParam, WorkflowValue};
+    // Given
+    let mut node = fixture::command("main", "echo {{ data }}");
+    node.input.push(InputParam {
+        name: "data".into(),
+        contract: None,
+    });
+    let mut tree = execution_from_definition(fixture::workflow("test", vec![node]));
+    tree.start_root(&mut id_source(), &mut new_definition_id, 1.0)
+        .unwrap();
+    let mut leaf = tree
+        .leaf_start_for(&execution_id_of(&tree, "main"))
+        .unwrap();
+    leaf.bindings = vec![("data".into(), WorkflowValue::String("replaced".into()))];
+    // When
+    let result = tree.leaf_launch(&leaf).unwrap();
+    // Then
+    let Some(LeafLaunch::Command { command, .. }) = result else {
+        panic!("expected command")
+    };
+    assert_eq!(command, "echo {{ data }}");
 }

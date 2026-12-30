@@ -1,8 +1,4 @@
-description: Sequence output is an unknown field
+description: sequence output
 nodes:
-  main:
-    sequence:
-      output: check
-      children: [check]
-  check:
-    command: check
+  main: {sequence: {children: [{step: {next: exit}}], output: step}}
+  step: {command: {run: echo}}

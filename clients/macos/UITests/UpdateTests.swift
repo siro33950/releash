@@ -202,7 +202,8 @@ import XCTest
       description: Update continuity regression
       nodes:
         main:
-          command: sleep 3600
+          command:
+            run: sleep 3600
       """)
     var request = Releash_Client_V1_StartWorkflowRequest()
     request.workflowName = "update-continuity"

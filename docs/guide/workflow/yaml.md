@@ -27,21 +27,25 @@ nodes:
         - summarize:
             inputs:
               task: request
+            next: print_summary
         - print_summary:
             inputs:
               result: summarize
+            next: exit
   summarize:
     session:
       provider: claude
-      facets:
-        instruction: facets/instructions/summarize.md
+      prompts:
+        user:
+          - facets/instructions/summarize.md
     input:
       - task
     artifact: summary
   print_summary:
-    command: 'printf "%s\n" "$TEXT"'
-    env:
-      TEXT: result.text
+    command:
+      run: 'printf "%s\n" "$TEXT"'
+      env:
+        TEXT: result.text
     input:
       - result: summary
 ```
@@ -51,9 +55,7 @@ nodes:
 ```markdown
 # request を要約する
 
-次の依頼を3行以内で要約する。
-
-{{ task }}
+input の `task` の依頼を3行以内で要約する。
 ```
 
 ## トップレベル
@@ -72,7 +74,6 @@ schemas:
 
 - workflow の名前は、拡張子を除いたファイル名です。定義の中には書きません。
 - 上の表にない field を書くと `WFS002` になります。`name` と `builtin` も同じです。
-- [既存の定義をファイル名とパスに移行する手順](./migrate-facet-paths.md)
 
 ## nodes
 
@@ -86,9 +87,11 @@ nodes:
         - make_plan:
             inputs:
               task: request
+            next: count_steps
         - count_steps:
             inputs:
               plan: make_plan
+            next: exit
 ```
 
 各 Node は、種類を決める field（`session` / `command` / `sequence` / `fanout`）をちょうど一つ持ち、同じ階層に次の共通 field を書けます。
@@ -97,13 +100,12 @@ nodes:
 | --- | --- | --- | --- |
 | `input` | list | すべて | 受け取るパラメータ。[input](#input) を参照 |
 | `artifact` | string | Session / Command | Artifact の Contract 名 |
-| `completion` | map | すべて | 承認。[completion](#completion) を参照 |
-| `worktree` | string | すべて | `shared`（既定）/ `isolated` |
-| `env` | map | Command | 環境変数。[command](#command) を参照 |
+| `approval` | boolean | すべて | 承認。[approval](#approval) を参照 |
+| `isolated` | boolean | すべて | 別の worktree で動かす指定。[isolated](#isolated) を参照 |
 
-- 種類を決める field が無い、または2つ以上あると `WFS003` になります。
-- Node の直下に `inputs` / `rules` を書くと `WFS007` になります。これらは Sequence / Fanout の children のエントリに書きます。
-- Sequence / Fanout に `artifact` を書くと `WFS008` です。
+- 種類を決める field が無い、または2つ以上あると `WFS004` になります。
+- Node の直下に、種類を決める field と上の表の field のほかを書くと `WFS002` になります。`inputs` / `next` / `loop_guard` / `each` は Sequence / Fanout の children のエントリに書きます。
+- Sequence / Fanout に `artifact` を書くと `WFS002` です。
 
 ## session
 
@@ -117,35 +119,41 @@ nodes:
   main:
     sequence:
       children:
-        - plan
-        - implement
+        - plan:
+            next: implement
+        - implement:
+            next: review
         - review:
-            rules:
-              - loop_guard:
-                  max_iterations: 3
-                  on_exhausted: done
-              - next: plan
-        - done
+            loop_guard:
+              max_iterations: 3
+              on_exhausted: done
+            next: plan
+        - done:
+            next: exit
   plan:
     session:
       provider: claude
       lifetime: singleton
-      facets:
-        instruction: facets/instructions/plan.md
+      prompts:
+        user:
+          - facets/instructions/plan.md
   implement:
     session:
       provider: claude
       lifetime: singleton
-      facets:
-        instruction: facets/instructions/implement.md
+      prompts:
+        user:
+          - facets/instructions/implement.md
   review:
     session:
       provider: claude
       lifetime: singleton
-      facets:
-        instruction: facets/instructions/review.md
+      prompts:
+        user:
+          - facets/instructions/review.md
   done:
-    command: "true"
+    command:
+      run: "true"
 ```
 
 ```yaml
@@ -154,11 +162,12 @@ make_plan:
     provider: claude
     model: sonnet
     permission: auto
-    facets:
-      policy: facets/policies/planner.md
-      knowledge:
+    prompts:
+      system:
+        - facets/policies/planner.md
+      user:
         - facets/knowledge/project-rules.md
-      instruction: facets/instructions/make-plan.md
+        - facets/instructions/make-plan.md
   input:
     - task
   artifact: plan
@@ -169,12 +178,11 @@ make_plan:
 | `provider` | string | 必須 | `claude` / `codex` |
 | `model` | string | 任意 | provider CLI にそのまま渡すモデル名 |
 | `permission` | string | 任意 | `manual` / `auto` / `bypass` / `read-only` |
-| `facets.policy` | string | 下記 | policy facet のパス（1つ） |
-| `facets.knowledge` | list | 下記 | knowledge facet のパス（複数可、この順で連結） |
-| `facets.instruction` | string | 下記 | instruction facet のパス（1つ） |
+| `prompts.system` | list | 任意 | 本文を、最初の指示とは別に provider へ渡すファイルのパス（複数可、この順で連結）。Claude では system prompt の末尾に足し、Codex では developer の役割のメッセージにする |
+| `prompts.user` | list | 任意 | 本文を最初の指示の本文にするファイルのパス（複数可、この順で連結） |
 
-- facet のパスは、層の直下から見た相対パスです。同じパスのファイルは、[層の並び](./common.md#層の並び) の順に探されます。書き方と探し方は [共通リファレンスの facet ファイル](./common.md#facet-ファイル) を参照してください。
-- `facets` の3つのうち、少なくとも一つを書きます。一つも無いと `WFR900` になります。
+- `prompts` のパスは、層の直下から見た相対パスです。同じパスのファイルは、[層の並び](./common.md#層の並び) の順に探されます。書き方と探し方は [共通リファレンスの Session に渡すファイル](./common.md#session-に渡すファイル) を参照してください。
+- `prompts` は省略できます。`system` も `user` も無い Session には、input の値と提出コマンドの使い方だけが最初の指示として渡ります。
 - `permission` は、provider CLI の起動オプションに次のように対応します。
 
 | `permission` | 意味 | claude | codex |
@@ -190,67 +198,73 @@ make_plan:
 
 ```yaml
 count_steps:
-  command: 'printf "%s" "$STEPS" | jq "{count: length}"'
-  env:
-    STEPS: plan.steps
+  command:
+    run: 'printf "%s" "$STEPS" | jq "{count: length}"'
+    env:
+      STEPS: plan.steps
   input:
     - plan: plan
   artifact: step-count
 ```
 
+`run` と `env` は、`command:` の中に書きます。
+
 | field | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
-| `command` | string | 必須 | worktree を作業ディレクトリにして shell で実行する文字列。空にできない |
+| `run` | string | 必須 | worktree を作業ディレクトリにして shell で実行する文字列。空にできない |
 | `env` | map | 任意 | `<環境変数名>: <パラメータ>` または `<環境変数名>: <パラメータ>.<field>...` |
 
 - `env` の値には、同じ Node の `input` で宣言したパラメータだけを使えます。値が string ならそのまま、それ以外は JSON 文字列として渡ります。
-- 環境変数名は `[A-Za-z_][A-Za-z0-9_]*` です。`RELEASH_` で始まる名前は使えません（`WFR004`）。
-- `command` の中の `{{ <パラメータ> }}` は値に置き換わりますが、shell の quoting は行いません。依頼文や Artifact のように中身を信頼できない値は、`env` で渡して `"$STEPS"` のように引用付きで参照してください。
+- 環境変数名は `[A-Za-z_][A-Za-z0-9_]*` です。`RELEASH_` で始まる名前は使えません（`WFS004`）。
+- `run` は、書いたとおりの文字列が shell に渡ります。input の値は `run` に埋め込まれません。`env` で渡して `"$STEPS"` のように引用付きで参照してください。
 
 ## sequence
 
 ```yaml
 main:
   sequence:
-    entry: run_tests
     children:
       - run_tests:
-          rules:
-            - when:
-                on: passed
-                then: report
-              next: fix
+          next:
+            check: run_tests.passed
+            pass: report
+            fail: fix
       - fix:
           inputs:
             result: run_tests
-          rules:
-            - loop_guard:
-                max_iterations: 3
-                on_exhausted: report
-            - next: run_tests
-      - report
+          loop_guard:
+            max_iterations: 3
+            on_exhausted: report
+          next: run_tests
+      - report:
+          next: exit
 ```
 
 | field | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
 | `children` | list | 必須 | 子のエントリ。空にできない。[children](#children) を参照 |
-| `entry` | string | 任意 | 開始するエントリの名前。省略すると先頭 |
 
-Sequence の Artifact は `<Sequence>.<エントリ名>.<field>` で参照します。
+- Sequence は、`children` の先頭のエントリから始まります。
+- Sequence の Artifact は `<Sequence>.<エントリ名>.<field>` で参照します。
 
 ## fanout
 
 ```yaml
 review_files:
   fanout:
-    items: list_files.files
     children:
-      - review_one
+      - review_one:
+          each: files
+          inputs:
+            path: item
+  input:
+    - files: file-list
 review_one:
   session:
     provider: claude
-    facets:
-      instruction: facets/instructions/review-file.md
+    prompts:
+      user:
+        - facets/instructions/review-file.md
   input:
     - path: file-path
   artifact: review
@@ -260,72 +274,69 @@ review_one:
 checks:
   fanout:
     children:
-      - lint:
-          command: 'pnpm lint'
-      - test:
-          command: 'pnpm test'
+      - lint
+      - test
+lint:
+  command:
+    run: 'pnpm lint'
+test:
+  command:
+    run: 'pnpm test'
 ```
 
 | field | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
 | `children` | list | 必須 | 並列に動かすエントリ。空にできない。最大 64 |
-| `items` | string / list | 任意 | 展開する配列。`<Node>.<field>...` で Artifact の配列 field を参照するか、配列を直接書く |
 
-- `items` を書いた場合、子の input へは供給元 `items` で要素を渡します。子の input が一つだけなら `inputs` を省略できます。
-- 型付きの input で要素を受ける場合、配列の要素の Contract と一致させます。一致しないと `WFT003` になります。
-- Fanout のエントリに `rules` は書けません（`WFC007`）。
-- Artifact の参照は、`items` なしなら `checks.lint.ok`、`items` ありなら `review_files.0.approved` です。
+- 配列の要素ごとに子を動かすには、エントリに `each` を書きます。`each` には、Fanout 自身の input か、その field で、配列を指す参照を書きます。配列は、Fanout を子に持つ Sequence / Fanout が、Fanout の input に配線します。
+- `each` を書いた子は要素の数だけ動き、その回の要素を供給元 `item` で受け取ります。`each` を書かない子は一度動きます。
+- 型付きの input で要素を受ける場合、配列の要素の Contract と一致させます。一致しないと `WFR001` になります。
+- Fanout のエントリに `next` と `loop_guard` は書けません（`WFS002`）。
+- Artifact の参照は、`each` を書かない子なら `checks.lint.ok`、`each` を書いた子なら `review_files.review_one.0.approved` です。
 
 ## children
 
-Sequence と Fanout の `children` のエントリには、4つの書き方があります。
+Sequence と Fanout の `children` のエントリには、2つの書き方があります。
 
 ```yaml
 - classify:
-    rules:
-      - switch:
-          on: verdict
-          cases:
-            SHIP: publish
-            HOLD: rework
+    next:
+      match: classify.verdict
+      cases:
+        SHIP: publish
+        HOLD: rework
+      default: rework
 - publish:
-    command: 'git push'
-    rules: []
-- rework
+    next: exit
+- rework:
+    next: exit
 ```
 
 ```yaml
-rework:
-  sequence:
-    children:
-      - session:
-          provider: codex
-          facets:
-            instruction: facets/instructions/second-opinion.md
-      - apply_rework:
-          session:
-            provider: claude
-            facets:
-              instruction: facets/instructions/rework.md
+- lint
+- review_one:
+    each: files
+    inputs:
+      path: item
 ```
 
 | 書き方 | 例 | 意味 |
 | --- | --- | --- |
-| 名前 | `- rework` | `nodes` の Node を参照する |
-| 名前とエントリの field | `- classify:` の下に `rules` | `nodes` の Node を参照し、エントリの field を書く |
-| 名前と Node | `- publish:` の下に `command` | その場で Node を宣言する。名前は `nodes` と共通 |
-| Node だけ | `- session:` | 名前の無い Node を宣言する。`<親の名前>#<番号>` の名前が付く |
+| 名前 | `- lint` | `nodes` の Node を参照する |
+| 名前とエントリの field | `- classify:` の下に `next` | `nodes` の Node を参照し、エントリの field を書く |
 
-エントリには、Node の field と並べて次の field を書けます。
+Node は `nodes` の直下に書きます。エントリには、次の field だけを書けます。ほかの field は `WFS002` になります。
 
 | field | 型 | 書けるエントリ | 説明 |
 | --- | --- | --- | --- |
 | `inputs` | map | すべて | `<パラメータ名>: <供給元>`。[input](#input) を参照 |
-| `rules` | list | Sequence の子 | 次に進む先。[rules](#rules) を参照 |
+| `next` | string / map | Sequence の子（必須） | 次に進む先。[next](#next) を参照 |
+| `loop_guard` | map | Sequence の子 | このエントリを始められる回数の上限。[next](#next) を参照 |
+| `each` | string | Fanout の子 | 要素ごとに子を動かす配列の参照。[fanout](#fanout) を参照 |
 
-- 同じ Node を2つの Sequence / Fanout の子にすると `WFC006`、同じ Sequence / Fanout に2回置くと `WFC007` になります。
+- Sequence の子に `next` が無いと `WFS003` になります。
+- 同じ Node を2つの Sequence / Fanout の子にすると `WFR001`、同じ Sequence / Fanout に2回置くと `WFN003` になります。
 - `main` は子にできません。
-- 名前を付けていない Node は、辺や配線から参照できません。
 
 ## input
 
@@ -350,75 +361,68 @@ input:
 | `<Node>` | Sequence の子 | 兄弟の Node の Artifact |
 | `<Node>.<field>...` | Sequence の子 | その field |
 | `<パラメータ>` / `<パラメータ>.<field>...` | すべて | 親の Sequence / Fanout 自身の input |
-| `items` | `items` を持つ Fanout の子 | 展開中の要素 |
+| `item` / `item.<field>...` | `each` を書いた Fanout の子 | その回の要素 |
 
-- field は `.` で区切ります。各段は ASCII 英数字で始まり、ASCII 英数字・`-`・`_` だけを使います。
-- 配線先は、子が `input` で宣言したパラメータでなければなりません（`WFR007`）。
-- 兄弟の Node と親のパラメータの両方に同じ名前があると、曖昧なので `WFR008` になります。
-- `request` と `items` はパラメータ名に使えません（`WFR008`）。
+- field は `.` で区切ります。各段は ASCII 英数字で始まり、ASCII 英数字・`-`・`_` だけを使います（`WFN001`）。
+- 子が `input` で宣言したパラメータは、すべて `inputs` で配線します。配線の無いパラメータがあると `WFR002` になります。
+- 配線先は、子が `input` で宣言したパラメータでなければなりません（`WFR001`）。
+- 兄弟の Node と親のパラメータの両方に同じ名前があると、曖昧なので `WFR001` になります。
+- `request` と `item` はパラメータ名に使えません（`WFN002`）。
 
-## rules
+## next
 
-`rules` は、Sequence のエントリが次にどこへ進むかを指定します。条件は、そのエントリの Node の Artifact を参照します。
+`next` は、Sequence のエントリが次にどこへ進むかを指定します。Sequence のエントリには必ず書きます。条件は、そのエントリの Node の Artifact を `<Node>.<field>...` で参照します。
 
 | 要素 | 形 | 振る舞い |
 | --- | --- | --- |
 | 無条件 | `next: <Node>` | 常にその Node へ進む |
-| 真偽 | `when` の `on` と `then`、同じ要素の `next` | `on` が true なら `then`、false なら `next` へ進む |
-| 列挙 | `switch` の `on` と `cases`、同じ要素の `next`（任意） | `on` の値に対応する `cases` の Node へ進む |
-| 回数制限 | `loop_guard` の `max_iterations` と `on_exhausted` | このエントリを上限回数だけ実行済みなら、代わりに `on_exhausted` へ進む |
-| 終了 | `rules: []` | どこにも進まず Sequence を終える |
-
-`rules` を省略したエントリは、次のエントリへ進みます。
+| 終了 | `next: exit` | Sequence を終える |
+| 真偽 | `next` の `check`、`pass`、`fail` | `check` が true なら `pass` へ進む。false か、値が無ければ `fail` へ進む |
+| 列挙 | `next` の `match`、`cases`、`default` | `match` の値に対応する `cases` の行き先へ進む。どの値にも当たらないか、値が無ければ `default` へ進む |
+| 回数制限 | エントリの `loop_guard` の `max_iterations` と `on_exhausted` | このエントリを上限回数だけ始めていたら、代わりに `on_exhausted` へ進む |
 
 例: 真偽で分岐する（[sequence](#sequence) の `run_tests`）。
 
-例: 複数の条件を組み合わせる。
+例: 列挙で分岐する（[children](#children) の `classify`）。
 
-```yaml
-- checks:
-    rules:
-      - when:
-          on:
-            and:
-              - lint.ok
-              - test.ok
-          then: done
-        next: fix_checks
-```
+- `check` の field は boolean でなければなりません（`WFR001`）。Command の `ok` は宣言なしで使えます。
+- `match` の field は string の `enum` でなければならず、`cases` のキーには `enum` の値を書きます（`WFR001`）。`default` は、すべての値を `cases` に書いた場合も必要です（`WFS003`）。
+- `check` と `match` の field は、Contract の `required` に無くてもかまいません。
+- `check` と `match` は、そのエントリの Node の Artifact だけを参照できます（`WFR001`）。
+- 前のエントリへ戻るループを回数で止めるには、ループの中のエントリに `loop_guard` を書きます。`loop_guard` は任意です。`max_iterations` は1以上です（`WFS004`）。
+- 行き先（`next` / `pass` / `fail` / `cases` の値 / `default` / `on_exhausted`）には、同じ Sequence の子、どの Sequence と Fanout の子でもない Node、`exit` を書きます。`nodes` に無い名前と、別の Sequence か Fanout の子は `WFR001` です。
+- どの Sequence と Fanout の子でもない Node へ進むと、その Node は今の Sequence の中で動き、完了すると Sequence が終わります。この Node には `inputs` を書く場所が無いので、`input` を宣言すると `WFR002` です。
+- 行き先に、その Sequence 自身（`main` の中の `main` など）を書くと、今の Sequence の中で、同じ Sequence がもう一度始まります。`loop_guard` の回数は Sequence の実行ごとに数えるので、この繰り返しは `loop_guard` では止まりません。`exit` へ進む分岐で止めます。
+- `each` を書いた子しか無く、どの配列も空の Fanout は、Session も Command も動かさずに完了します。Session も Command も始まらないまま、この完了が 1,000 回続くと、次の 1 回で実行は失敗します。Session か Command が 1 つ始まると、回数は 0 に戻ります。`approval: true` の Fanout は、承認を待って完了するので、この回数に数えません。
+- すべての Node は、`main` から children と行き先を辿って到達できなければなりません（`WFR001`）。
 
-- `on` には、field の参照、`and: [...]`、`or: [...]` を書けます。`and` / `or` の要素にも同じ3つを書けるので、入れ子にできます。空の `and` / `or` は `WFS002` です。
-- `when` の field は、Contract の `required` にある boolean でなければなりません（`WFT001`）。Command の `ok` は宣言なしで使えます。
-- `switch` の field は、Contract の `required` にある string の `enum` でなければなりません（`WFT002`）。すべての値を `cases` に書いたら `next` は書かず、一部だけなら `next` が必要です（`WFC003`）。
-- 一つの `rules` に、`when` / `switch`、`loop_guard`、単独の `next` はそれぞれ一つまでです（`WFC002`）。`when` / `switch` と単独の `next` は併記しません。
-- 前のエントリへ戻るループには、ループのどこかに `loop_guard` が必要です（`WFC005`）。
-- `next` / `then` / `cases` / `on_exhausted` の Node は、同じ Sequence の子か、どの Sequence / Fanout の子でもない Node です。別の Sequence の子へは進めません（`WFC006`）。
-- すべての Node は `main` から到達できなければなりません（`WFC001`）。
-
-## completion
+## approval
 
 ```yaml
 report:
   session:
     provider: claude
-    facets:
-      instruction: facets/instructions/write-report.md
-  completion:
-    require: approval
+    prompts:
+      user:
+        - facets/instructions/write-report.md
+  approval: true
 ```
-
-| field | 型 | 説明 |
-| --- | --- | --- |
-| `require` | string | `approval` だけ。完了条件を満たした後に承認待ちにする |
-
-- `completion` を書く場合は、`require` を書きます。空の map は `WFS002` です。
-
-## worktree
 
 | 値 | 振る舞い |
 | --- | --- |
-| 省略 / `shared` | 親の worktree で動く |
-| `isolated` | 親の worktree の HEAD から新しい branch と worktree を作って動く |
+| 省略 / `false` | 完了条件を満たした時点で完了する |
+| `true` | 完了条件を満たした後に承認待ちにする |
+
+- boolean 以外の値は `WFS004` です。
+
+## isolated
+
+| 値 | 振る舞い |
+| --- | --- |
+| 省略 / `false` | 親の worktree で動く |
+| `true` | 親の worktree の HEAD から新しい branch と worktree を作って動く |
+
+- boolean 以外の値は `WFS004` です。
 
 隔離した Node の Artifact は、Node 名が `implement` なら `implement.worktree.branch` / `implement.worktree.path` のように参照できます。
 
@@ -461,27 +465,4 @@ schemas:
 
 - `properties` の中の型は、同じ書き方で入れ子にできます。
 - `required` の field は `properties` に無ければなりません。
-- array の `items` と、Node の `artifact` / `input` が参照する Contract は、同じ `schemas` に無ければなりません（`WFR002`）。
-
-## 誤りやすい点
-
-### エントリの field の階層
-
-名前と Node を書くエントリでは、`rules` などのエントリの field を Node の field と同じ階層に書きます。
-
-誤り:
-
-```text
-- apply_rework:
-    session:
-      provider: claude
-      facets:
-        instruction: facets/instructions/rework.md
-  rules: []
-```
-
-```text
-error WFS008 41:11 [workflow=triage, node=rework, field=children, user:triage.yml]: children entry 'apply_rework' must be the only key in its mapping
-```
-
-`rules: []` は `apply_rework` の下に置き、`session` と同じ階層に揃えます。
+- array の `items` と、Node の `artifact` / `input` が参照する Contract は、同じ `schemas` に無ければなりません（`WFR001`）。

@@ -1,0 +1,4 @@
+description: unknown target
+nodes:
+  main: {sequence: {children: [{step: {next: missing}}]}}
+  step: {command: {run: echo}}

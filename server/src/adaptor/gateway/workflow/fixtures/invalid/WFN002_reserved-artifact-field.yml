@@ -1,0 +1,4 @@
+description: reserved artifact field
+schemas: {result: {type: object, properties: {ok: {type: boolean}}}}
+nodes:
+  main: {command: {run: echo}, artifact: result}

@@ -83,10 +83,10 @@ impl crate::domain::workflow::ExecutionTreeRepository for RecordedFacts {
     fn next_id(&self) -> ExecutionTreeId {
         unreachable!()
     }
-    async fn find_started_facets<'a>(
+    async fn find_started_prompts<'a>(
         &self,
         _: &'a crate::domain::workflow::entities::workflow_execution::ExecutionTree,
-    ) -> Result<crate::domain::workflow::StartedFacets<'a>, WorkflowError> {
+    ) -> Result<crate::domain::workflow::StartedPrompts<'a>, WorkflowError> {
         unreachable!()
     }
     async fn append_start(

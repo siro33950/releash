@@ -72,8 +72,8 @@ fn test_購読対象_日本語と区切りを含む引数を往復し不正な�
 }
 
 #[test]
-fn test_automation購読対象_facet種別を検証して往復する() {
-    use crate::domain::workflow::FacetKind;
+fn test_automation購読対象_prompt種別を検証して往復する() {
+    use crate::domain::workflow::PromptKind;
     // Given / When / Then
     for (name, args, target) in [
         ("workflows", vec![], SubscriptionTarget::Workflows(None)),
@@ -88,16 +88,16 @@ fn test_automation購読対象_facet種別を検証して往復する() {
             SubscriptionTarget::Workflow(Some("/wt".into()), "dev".into()),
         ),
         (
-            "facets",
-            vec!["policy", "/wt"],
-            SubscriptionTarget::Facets(Some("/wt".into()), FacetKind::Policy),
+            "prompts",
+            vec!["system", "/wt"],
+            SubscriptionTarget::Prompts(Some("/wt".into()), PromptKind::System),
         ),
         (
-            "facet",
-            vec!["policy", "rules/coding.md", "/wt"],
-            SubscriptionTarget::Facet(
+            "prompt",
+            vec!["system", "rules/coding.md", "/wt"],
+            SubscriptionTarget::PromptFile(
                 Some("/wt".into()),
-                FacetKind::Policy,
+                PromptKind::System,
                 "rules/coding.md".into(),
             ),
         ),
@@ -127,14 +127,14 @@ fn test_automation購読対象_facet種別を検証して往復する() {
             SubscriptionTarget::Workflow(None, "dev".into()),
         ),
         (
-            "facets",
-            vec!["policy"],
-            SubscriptionTarget::Facets(None, FacetKind::Policy),
+            "prompts",
+            vec!["system"],
+            SubscriptionTarget::Prompts(None, PromptKind::System),
         ),
         (
-            "facet",
-            vec!["policy", "rules/coding.md"],
-            SubscriptionTarget::Facet(None, FacetKind::Policy, "rules/coding.md".into()),
+            "prompt",
+            vec!["system", "rules/coding.md"],
+            SubscriptionTarget::PromptFile(None, PromptKind::System, "rules/coding.md".into()),
         ),
         ("diagnostics", vec![], SubscriptionTarget::Diagnostics(None)),
     ] {
@@ -153,10 +153,11 @@ fn test_automation購読対象_facet種別を検証して往復する() {
         ("workflows", vec!["/wt", "extra"]),
         ("workflow-names", vec![]),
         ("workflow", vec![]),
-        ("facets", vec!["policies"]),
-        ("facets", vec!["Policy"]),
-        ("facet", vec!["policy"]),
-        ("facet", vec!["unknown", "key"]),
+        ("prompts", vec!["policy"]),
+        ("prompts", vec!["policies"]),
+        ("prompts", vec!["Policy"]),
+        ("prompt", vec!["policy"]),
+        ("prompt", vec!["unknown", "key"]),
         ("diagnostics", vec!["/wt", "extra"]),
     ] {
         assert!(

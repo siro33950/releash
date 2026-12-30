@@ -26,7 +26,7 @@ pub(crate) struct Gateway {
     pub(crate) competing_restart: AtomicBool,
     pub(crate) read_error: Mutex<Option<WorkflowError>>,
     pub(crate) reads: std::sync::atomic::AtomicUsize,
-    pub(crate) facet_busy: AtomicBool,
+    pub(crate) prompt_busy: AtomicBool,
     pub(crate) retry_failure: AtomicBool,
     pub(crate) panic_stop: AtomicBool,
     pub(crate) block_stop: AtomicBool,
@@ -34,7 +34,7 @@ pub(crate) struct Gateway {
     pub(crate) release: tokio::sync::Notify,
     pub(crate) fail_prepare: AtomicBool,
     execution: Mutex<ExecutionTree>,
-    started_facets: std::collections::BTreeMap<wf::FacetPath, String>,
+    started_prompts: std::collections::BTreeMap<wf::PromptPath, String>,
     case: Case,
     pub(crate) facts: Mutex<Vec<PendingNodeFact>>,
     pub(crate) process_calls: Mutex<Vec<&'static str>>,
@@ -138,20 +138,20 @@ impl ExecutionTreeRepository for Gateway {
     fn next_id(&self) -> ExecutionTreeId {
         unreachable!()
     }
-    async fn find_started_facets<'a>(
+    async fn find_started_prompts<'a>(
         &self,
         tree: &'a crate::domain::workflow::entities::workflow_execution::ExecutionTree,
-    ) -> Result<crate::domain::workflow::StartedFacets<'a>, WorkflowError> {
-        if self.facet_busy.swap(false, Ordering::SeqCst) {
+    ) -> Result<crate::domain::workflow::StartedPrompts<'a>, WorkflowError> {
+        if self.prompt_busy.swap(false, Ordering::SeqCst) {
             return Err(WorkflowError::Technical(
                 crate::domain::failure::TechnicalFailure {
                     nature: crate::domain::failure::TechnicalFailureNature::Transient,
-                    message: "facet read busy".into(),
+                    message: "prompt read busy".into(),
                 }
                 .into(),
             ));
         }
-        tree.started_facets(self.started_facets.clone())
+        tree.started_prompts(self.started_prompts.clone())
     }
     async fn append_start(
         &self,
@@ -254,21 +254,26 @@ impl wf::NodeProcessReader for Gateway {
 
 pub(crate) fn singleton_start() -> (ExecutionTree, Vec<NodeStart>) {
     let mut agent = fixture::codex_session("agent");
-    let wf::NodeKind::Session(spec) = &mut agent.kind else {
+    let wf::NodeKind::Session { spec, .. } = &mut agent.kind else {
         unreachable!()
     };
-    spec.facets.instruction = Some("implement".into());
+    spec.prompts.user = vec!["implement".into()];
     spec.lifetime = wf::value_objects::SessionLifetime::Singleton;
-    let mut child = wf::ChildEntry::reference("agent");
+    let mut child = wf::SequenceChild {
+        name: "agent".into(),
+        inputs: vec![],
+        loop_guard: None,
+        next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
+    };
     agent.input.push(wf::InputParam {
         name: "context".into(),
         contract: None,
     });
     child.inputs.push((
         "context".into(),
-        wf::value_objects::InputSourceRef::new("request"),
+        wf::value_objects::ValueRef::new("request"),
     ));
-    child.rules = Some(vec![wf::Rule::Next("agent".into())]);
+    child.next = wf::Next::To(wf::Target::Node("agent".into()));
     let workflow = fixture::workflow("loop", vec![fixture::sequence("main", vec![child]), agent])
         .load(&mut new_definition_id)
         .unwrap();
@@ -305,32 +310,32 @@ pub(crate) fn progress(
     tree: ExecutionTree,
     case: Case,
 ) -> (ExecutionProgressUsecase, Arc<Gateway>) {
-    progress_with_facets(
+    progress_with_prompts(
         tree,
         case,
         [(
-            wf::FacetPath::new("implement").unwrap(),
+            wf::PromptPath::new("implement").unwrap(),
             "implement now".into(),
         )]
         .into(),
     )
 }
 
-pub(crate) fn progress_with_facets(
+pub(crate) fn progress_with_prompts(
     tree: ExecutionTree,
     case: Case,
-    started_facets: std::collections::BTreeMap<wf::FacetPath, String>,
+    started_prompts: std::collections::BTreeMap<wf::PromptPath, String>,
 ) -> (ExecutionProgressUsecase, Arc<Gateway>) {
     let gateway = Arc::new(Gateway {
         execution: Mutex::new(tree),
-        started_facets,
+        started_prompts,
         missing: Mutex::new((case == Case::Missing).then(|| "/repo".into())),
         observed: Mutex::default(),
         instructions: Mutex::default(),
         competing_restart: Default::default(),
         read_error: Default::default(),
         reads: Default::default(),
-        facet_busy: Default::default(),
+        prompt_busy: Default::default(),
         retry_failure: Default::default(),
         panic_stop: Default::default(),
         block_stop: Default::default(),
@@ -372,10 +377,10 @@ pub(crate) async fn fail_preparation(
 
 pub(crate) fn lost_session() -> (ExecutionProgressUsecase, Arc<Gateway>) {
     let mut agent = fixture::codex_session("main");
-    let wf::NodeKind::Session(spec) = &mut agent.kind else {
+    let wf::NodeKind::Session { spec, .. } = &mut agent.kind else {
         unreachable!()
     };
-    spec.facets.instruction = Some("implement".into());
+    spec.prompts.user = vec!["implement".into()];
     let definition = fixture::workflow("wf", vec![agent])
         .load(&mut new_definition_id)
         .unwrap();

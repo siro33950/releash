@@ -2,9 +2,7 @@ use crate::adaptor::gateway::workflow::fact_codec;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::domain::workflow::{
-    ExecutionParentRef, ExecutionTreeLaunch, NodeFact, StartedFact, TreeRootFact,
-};
+use crate::domain::workflow::{ExecutionParentRef, ExecutionTreeLaunch, NodeFact, StartedFact};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +39,28 @@ impl TreeRootContext {
             .as_array()?
             .iter()
             .find(|node| node["id"].as_str() == Some(id))
+    }
+
+    pub(super) fn system_prompts(
+        &self,
+        id: &str,
+    ) -> Result<crate::domain::workflow::SessionPrompts, String> {
+        use crate::domain::workflow::{PromptPath, SessionPrompts};
+        let Some(system) = self
+            .node(id)
+            .and_then(|node| node["kind"]["session"]["prompts"].get("system"))
+        else {
+            return Ok(SessionPrompts::default());
+        };
+        let system: Vec<String> = serde_json::from_value(system.clone())
+            .map_err(|error| format!("invalid prompts.system: {error}"))?;
+        for path in &system {
+            PromptPath::new(path).map_err(|error| error.to_string())?;
+        }
+        Ok(SessionPrompts {
+            system,
+            ..Default::default()
+        })
     }
 }
 
@@ -86,21 +106,7 @@ struct StartedRecord {
     inheritance: Option<crate::domain::workflow::value_objects::ConversationInheritance>,
     worktree: Option<crate::domain::workflow::IsolatedWorktree>,
     parent: Option<ExecutionParentRef>,
-    root: Option<RootRecord>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RootRecord {
-    #[serde(default)]
-    repository_root: Option<String>,
-    workspace_identity: String,
-    worktree_path: String,
-    request: String,
-    #[serde(default)]
-    workflow_name: String,
-    definition: Box<serde_json::value::RawValue>,
-    launched_as: ExecutionTreeLaunch,
+    root: Option<fact_codec::RootRecord>,
 }
 
 pub fn decode_started(detail: &str) -> Result<NodeFact, String> {
@@ -109,36 +115,15 @@ pub fn decode_started(detail: &str) -> Result<NodeFact, String> {
 
 pub(crate) fn definition_error(detail: &str) -> Result<Option<String>, String> {
     let record: StartedRecord = serde_json::from_str(detail).map_err(|error| error.to_string())?;
-    record
+    Ok(record
         .root
-        .map(|root| {
-            let mut deserializer = serde_json::Deserializer::from_str(root.definition.get());
-            Ok(
-                fact_codec::workflow_definition_snapshot_serde::deserialize(&mut deserializer)
-                    .err()
-                    .map(|error| format!("Workflow definition is unavailable: {error}")),
-            )
-        })
-        .transpose()
-        .map(Option::flatten)
+        .and_then(|root| root.restore().err())
+        .map(|error| format!("Workflow definition is unavailable: {error}")))
 }
 
 pub(crate) fn decode_terminal_started(detail: &str) -> Result<NodeFact, String> {
     let record: StartedRecord = serde_json::from_str(detail).map_err(|error| error.to_string())?;
-    let root = record
-        .root
-        .map(|root| {
-            Ok::<_, String>(Box::new(TreeRootFact {
-                repository_root: root.repository_root,
-                workspace_identity: root.workspace_identity,
-                worktree_path: root.worktree_path,
-                request: root.request,
-                workflow_name: root.workflow_name,
-                definition: None,
-                launched_as: root.launched_as,
-            }))
-        })
-        .transpose()?;
+    let root = record.root.map(|root| Box::new(root.into_root(None)));
     Ok(NodeFact::Started(StartedFact {
         definition_id: crate::domain::workflow::NodeDefinitionId::new(record.definition_id)
             .map_err(|error| error.to_string())?,

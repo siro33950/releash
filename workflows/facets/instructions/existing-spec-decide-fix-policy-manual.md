@@ -7,9 +7,7 @@ open ThreadのFullReview指摘をSpecと現在の実装に照らして検証し�
 ## 入力
 
 - `check_open_threads` Artifactの`threads`（対象Thread一覧）
-- `{{ spec }}/requirements.md`
-- `{{ spec }}/behavior.md`
-- `{{ spec }}/design.md`
+- input の `spec` が指すディレクトリの `requirements.md`、`behavior.md`、`design.md`
 - 各Threadの本文と全履歴
 - 現在の実装と差分
 

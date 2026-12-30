@@ -22,32 +22,33 @@ nodes:
       - gather:
           inputs:
             goal: request
-          rules:
-          - next: reviews
-            when:
-              "on": security
-              then: extended
+          next:
+            check: gather.security
+            fail: reviews
+            pass: extended
       - reviews:
           inputs:
             target: gather.summary
-          rules:
-          - next: merge
+          next: merge
       - extended:
           inputs:
             target: gather.summary
+          next: merge
       - merge:
           inputs:
             extended: extended
             reports: reviews
             target: gather.summary
+          next: exit
   gather:
     artifact: target
     input:
     - goal
     session:
-      facets:
-        instruction: facets/instructions/builtin-gather.md
       permission: read-only
+      prompts:
+        user:
+        - facets/instructions/builtin-gather.md
       provider: claude
   reviews:
     fanout:
@@ -81,52 +82,58 @@ nodes:
     - reports
     - extended
     session:
-      facets:
-        instruction: facets/instructions/builtin-merge.md
       permission: read-only
+      prompts:
+        user:
+        - facets/instructions/builtin-merge.md
       provider: claude
   reviews-correctness:
     artifact: report
     input:
     - target
     session:
-      facets:
-        instruction: facets/instructions/builtin-correctness.md
       permission: read-only
+      prompts:
+        user:
+        - facets/instructions/builtin-correctness.md
       provider: claude
   reviews-coverage:
     artifact: report
     input:
     - target
     session:
-      facets:
-        instruction: facets/instructions/builtin-coverage.md
       permission: read-only
+      prompts:
+        user:
+        - facets/instructions/builtin-coverage.md
       provider: claude
   extended-correctness:
     artifact: report
     input:
     - target
     session:
-      facets:
-        instruction: facets/instructions/builtin-correctness.md
       permission: read-only
+      prompts:
+        user:
+        - facets/instructions/builtin-correctness.md
       provider: claude
   extended-coverage:
     artifact: report
     input:
     - target
     session:
-      facets:
-        instruction: facets/instructions/builtin-coverage.md
       permission: read-only
+      prompts:
+        user:
+        - facets/instructions/builtin-coverage.md
       provider: claude
   extended-security:
     artifact: report
     input:
     - target
     session:
-      facets:
-        instruction: facets/instructions/builtin-security.md
       permission: read-only
+      prompts:
+        user:
+        - facets/instructions/builtin-security.md
       provider: claude

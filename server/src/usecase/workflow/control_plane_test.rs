@@ -8,7 +8,7 @@ use crate::usecase::workflow::test_helpers::startup::{progress, FailedStartup};
 fn test_自動承認_承認待ちになった実行だけを対象にする() {
     // Given
     let mut main = definition_fixture::codex_session("main");
-    main.completion = crate::domain::workflow::NodeCompletion::require_approval();
+    main.approval = true;
     let mut tree = execution_from_definition(definition_fixture::workflow("wf", vec![main]));
     tree.start_root(&mut id_source(), &mut definition_id_source(), 1.0)
         .unwrap();
@@ -67,14 +67,21 @@ async fn test_セッションの再開と再試行_親の隔離作業場所を�
     use wf::entities::workflow_execution::{test_helpers::prepared_for_node, ExecutionTreeRestore};
     for retry in [false, true] {
         // Given
-        let mut main =
-            definition_fixture::sequence("main", vec![wf::ChildEntry::reference("work")]);
-        main.worktree = Some(wf::WorktreeMode::Isolated);
+        let mut main = definition_fixture::sequence(
+            "main",
+            vec![wf::SequenceChild {
+                name: "work".into(),
+                inputs: vec![],
+                loop_guard: None,
+                next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
+            }],
+        );
+        main.isolated = true;
         let mut agent = definition_fixture::codex_session("work");
-        let wf::NodeKind::Session(spec) = &mut agent.kind else {
+        let wf::NodeKind::Session { spec, .. } = &mut agent.kind else {
             unreachable!()
         };
-        spec.facets.instruction = Some("implement".into());
+        spec.prompts.user = vec!["implement".into()];
         let workflow = definition_fixture::workflow("wf", vec![main, agent])
             .load(&mut definition_id_source())
             .unwrap();

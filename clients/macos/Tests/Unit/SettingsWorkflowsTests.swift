@@ -15,34 +15,34 @@ final class SettingsWorkflowsTests: XCTestCase {
     state.subscribe(model)
     state.subscribe(model)
     state.selectWorkflow("01_author-spec", model)
-    state.selectFacetKind("policy", model)
+    state.selectPromptKind("system", model)
     // Then
     let (_, observedSubscriptions) = try await eventually(
       {
         (
           (
-            state.workflows.items.count, state.workflow?.value.name, state.facets.items.count,
+            state.workflows.items.count, state.workflow?.value.name, state.prompts.items.count,
             state.diagnostics.items.items.count
           ), http.state.withLock { $0.subscriptions }
         )
       }, until: { $0.0 == (3, "01_author-spec", 4, 4) })
-    let targets = ["workflows", "workflow", "facets", "diagnostics"]
+    let targets = ["workflows", "workflow", "prompts", "diagnostics"]
     let subscriptions = observedSubscriptions.filter { targets.contains($0.target) }
     XCTAssertEqual(subscriptions.count, 4)
     for subscription in subscriptions {
       XCTAssertEqual(
         subscription.args,
         subscription.target == "workflow"
-          ? ["01_author-spec"] : subscription.target == "facets" ? ["policy"] : [])
+          ? ["01_author-spec"] : subscription.target == "prompts" ? ["system"] : [])
     }
     // When
     state.selectWorkflow("broken", model)
-    state.selectFacetKind("knowledge", model)
+    state.selectPromptKind("user", model)
     // Then
     try await eventually(
       {
-        (state.workflow?.value.diagnostics.first?.code, state.facets.items.first?.kind)
-      }, until: { $0.0 == "WFS001" && $0.1 == "knowledge" })
+        (state.workflow?.value.diagnostics.first?.code, state.prompts.items.first?.kind)
+      }, until: { $0.0 == "WFS001" && $0.1 == "user" })
     // When
     var payload = Releash_Client_V1_StatePayload()
     payload.workflow.value.name = "broken"
@@ -94,31 +94,31 @@ final class SettingsWorkflowsTests: XCTestCase {
     // When
     state.subscribe(model)
     state.selectWorkflow("test", model)
-    state.selectFacet("policy", "guide", model)
+    state.selectPrompt("system", "guide", model)
     await state.openWorkflow("test", model)
-    await state.openFacet("guide", model)
+    await state.openPrompt("guide", model)
     try await model.decideRepositoryTrust("/repo", trusted: false)
     // Then
-    let (_, workflowRequests, facetRequests, decisions) = try await eventually(
+    let (_, workflowRequests, promptRequests, decisions) = try await eventually(
       {
         (
           http.state.withLock { $0.subscriptions }, http.requests("OpenWorkflowInEditor"),
-          http.requests("OpenFacetInEditor"), http.requests("DecideRepositoryTrust")
+          http.requests("OpenPromptInEditor"), http.requests("DecideRepositoryTrust")
         )
       },
       until: { snapshot in
-        ["workflows", "diagnostics", "workflow", "facet"].allSatisfy { target in
+        ["workflows", "diagnostics", "workflow", "prompt"].allSatisfy { target in
           snapshot.0.contains { $0.target == target && $0.args.last == "/repo/a" }
         }
       })
     let workflow = try Releash_Client_V1_OpenWorkflowInEditorRequest(
       serializedBytes: XCTUnwrap(workflowRequests.last?.message))
-    let facet = try Releash_Client_V1_OpenFacetInEditorRequest(
-      serializedBytes: XCTUnwrap(facetRequests.last?.message))
+    let prompt = try Releash_Client_V1_OpenPromptInEditorRequest(
+      serializedBytes: XCTUnwrap(promptRequests.last?.message))
     let decision = try Releash_Client_V1_DecideRepositoryTrustRequest(
       serializedBytes: XCTUnwrap(decisions.last?.message))
     XCTAssertEqual(workflow.worktreePath, "/repo/a")
-    XCTAssertEqual(facet.worktreePath, "/repo/a")
+    XCTAssertEqual(prompt.worktreePath, "/repo/a")
     XCTAssertEqual(decision.repoPath, "/repo")
     XCTAssertTrue(decision.hasTrusted)
     XCTAssertFalse(decision.trusted)
@@ -133,25 +133,25 @@ final class SettingsWorkflowsTests: XCTestCase {
     let state = WorkflowsSettingsState()
     // When
     await state.openWorkflow("01_author-spec", model)
-    await state.openFacet("guide", model)
+    await state.openPrompt("guide", model)
     await state.openDirectory(model)
     // Then
     let workflow = try Releash_Client_V1_OpenWorkflowInEditorRequest(
       serializedBytes: XCTUnwrap(http.requests("OpenWorkflowInEditor").last?.message))
     XCTAssertEqual(workflow.name, "01_author-spec")
-    let facet = try Releash_Client_V1_OpenFacetInEditorRequest(
-      serializedBytes: XCTUnwrap(http.requests("OpenFacetInEditor").last?.message))
-    XCTAssertEqual(facet.path, "guide")
+    let prompt = try Releash_Client_V1_OpenPromptInEditorRequest(
+      serializedBytes: XCTUnwrap(http.requests("OpenPromptInEditor").last?.message))
+    XCTAssertEqual(prompt.path, "guide")
     let directory = try Releash_Client_V1_OpenWorkflowDirectoryInEditorRequest(
       serializedBytes: XCTUnwrap(http.requests("OpenWorkflowDirectoryInEditor").last?.message))
     XCTAssertEqual(try directory.serializedData(), Data())
-    for method in ["OpenWorkflowInEditor", "OpenFacetInEditor", "OpenWorkflowDirectoryInEditor"] {
+    for method in ["OpenWorkflowInEditor", "OpenPromptInEditor", "OpenWorkflowDirectoryInEditor"] {
       XCTAssertEqual(http.requests(method).last?.headers["authorization"], ["Bearer operator-test"])
       // When
       http.state.withLock { $0.failedMethod = method }
       switch method {
       case "OpenWorkflowInEditor": await state.openWorkflow("01_author-spec", model)
-      case "OpenFacetInEditor": await state.openFacet("coding", model)
+      case "OpenPromptInEditor": await state.openPrompt("coding", model)
       default: await state.openDirectory(model)
       }
       // Then

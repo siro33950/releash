@@ -67,9 +67,8 @@ pub fn parse_workflow_yaml(source: &str) -> Result<WorkflowDefinitionContent, se
 
 pub fn expected_stage_for_code(code: &str) -> DiagnosticStage {
     match &code[..3] {
-        "WFR" | "WFU" => DiagnosticStage::Resolve,
-        "WFT" => DiagnosticStage::Typecheck,
-        "WFC" => DiagnosticStage::ControlFlow,
+        "WFR" | "WFI" => DiagnosticStage::Resolve,
+        "WFN" => DiagnosticStage::Name,
         _ => DiagnosticStage::ParseShape,
     }
 }

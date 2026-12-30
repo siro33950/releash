@@ -209,39 +209,51 @@ fn projection_definition(
         let mut children: Vec<_> = nodes
             .iter()
             .filter(|c| c.parent.as_ref().is_some_and(|p| p.parent_id == n.id))
-            .map(|c| ChildEntry::reference(&c.node_name))
+            .map(|c| crate::domain::workflow::SequenceChild {
+                name: c.node_name.clone(),
+                inputs: vec![],
+                loop_guard: None,
+                next: Next::To(Target::Exit),
+            })
             .collect();
         if n.kind.is_composite_kind() && children.is_empty() {
             definitions.push(NodeDefinition {
                 name: "child".into(),
                 ..Default::default()
             });
-            children.push(ChildEntry::reference("child"));
+            children.push(crate::domain::workflow::SequenceChild {
+                name: "child".into(),
+                inputs: vec![],
+                loop_guard: None,
+                next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
+            });
         }
         let kind = match n.kind {
-            NodeKindName::Session => NodeKind::Session(Default::default()),
-            NodeKindName::Command => NodeKind::Command(CommandSpec {
-                command: n.display_command.clone().unwrap(),
-                env: Default::default(),
-            }),
-            NodeKindName::Sequence => NodeKind::Sequence(SequenceSpec {
-                entry: None,
-                children,
-            }),
+            NodeKindName::Session => NodeKind::Session {
+                spec: Default::default(),
+                artifact: None,
+            },
+            NodeKindName::Command => NodeKind::Command {
+                spec: CommandSpec {
+                    run: n.display_command.clone().unwrap(),
+                    env: Default::default(),
+                },
+                artifact: None,
+            },
+            NodeKindName::Sequence => NodeKind::Sequence(SequenceSpec { children }),
             NodeKindName::Fanout => NodeKind::Fanout(FanoutSpec {
-                items: None,
-                children,
+                children: children
+                    .into_iter()
+                    .map(|c| FanoutChild::reference(c.name))
+                    .collect(),
             }),
         };
         definitions.push(NodeDefinition {
             name: n.node_name.clone(),
             kind,
-            worktree: n
-                .inheritance
-                .worktree_to_create()
-                .map(|_| WorktreeMode::Isolated),
-            completion: if n.status == RuntimeNodeExecutionStatus::WaitingApproval {
-                NodeCompletion::require_approval()
+            isolated: n.inheritance.worktree_to_create().is_some(),
+            approval: if n.status == RuntimeNodeExecutionStatus::WaitingApproval {
+                true
             } else {
                 Default::default()
             },
@@ -411,34 +423,46 @@ pub(super) fn singleton_session_records() -> SingletonSessionRecords {
     use crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id;
     use crate::domain::workflow::value_objects::{ConversationInheritance, InheritedWorktree};
     use crate::domain::workflow::{
-        ChildEntry, ExecutionParentRef, NodeDefinition, Rule, SequenceSpec,
+        ExecutionParentRef, LoopGuard, Next, NodeDefinition, SequenceChild, SequenceSpec, Target,
     };
     use crate::domain::workflow::{
         NodeFactRecord, NodeKind, SessionInheritedFact, SessionLifetime, SessionNodeRenamedFact,
         SessionSpec,
     };
 
-    let mut workflow = single_node_workflow(NodeKind::Session(SessionSpec {
-        lifetime: SessionLifetime::Singleton,
-        ..Default::default()
-    }));
+    let mut workflow = single_node_workflow(NodeKind::Session {
+        spec: SessionSpec {
+            lifetime: SessionLifetime::Singleton,
+            ..Default::default()
+        },
+        artifact: None,
+    });
     workflow.entry = "main".into();
     workflow.nodes.push(NodeDefinition {
         name: "main".into(),
         kind: NodeKind::Sequence(SequenceSpec {
-            entry: None,
             children: vec![
-                ChildEntry {
-                    rules: Some(vec![
-                        Rule::LoopGuard {
-                            max_iterations: 2,
-                            on_exhausted: "end".into(),
-                        },
-                        Rule::Next("test".into()),
-                    ]),
-                    ..ChildEntry::reference("test")
+                SequenceChild {
+                    loop_guard: Some(LoopGuard {
+                        max_iterations: 2.try_into().unwrap(),
+                        on_exhausted: Target::Node("end".into()),
+                    }),
+                    next: Next::To(Target::Node("test".into())),
+                    ..crate::domain::workflow::SequenceChild {
+                        name: "test".into(),
+                        inputs: vec![],
+                        loop_guard: None,
+                        next: crate::domain::workflow::Next::To(
+                            crate::domain::workflow::Target::Exit,
+                        ),
+                    }
                 },
-                ChildEntry::reference("end"),
+                crate::domain::workflow::SequenceChild {
+                    name: "end".into(),
+                    inputs: vec![],
+                    loop_guard: None,
+                    next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
+                },
             ],
         }),
         ..Default::default()

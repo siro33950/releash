@@ -471,7 +471,6 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
     use releashd::test_support::integration::platform::LocalEventQueryError;
     use releashd::test_support::integration::providers::ProviderKind;
     use releashd::test_support::integration::workflow::ExecutionTreeLaunch;
-    use releashd::test_support::integration::workflow::NodeCompletion;
     use releashd::test_support::integration::workflow::NodeDefinition;
     use releashd::test_support::integration::workflow::NodeFact;
     use releashd::test_support::integration::workflow::NodeKind;
@@ -572,11 +571,13 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
             schemas: Default::default(),
             nodes: vec![NodeDefinition {
                 name: "main".to_string(),
-                kind: NodeKind::Session(SessionSpec::default()),
-                artifact: None,
+                kind: NodeKind::Session {
+                    spec: SessionSpec::default(),
+                    artifact: None,
+                },
                 input: Vec::new(),
-                completion: NodeCompletion::default(),
-                worktree: None,
+                approval: false,
+                isolated: false,
             }],
             entry: "main".to_string(),
         }
@@ -690,7 +691,7 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
                 .unwrap()
                 .iter_mut()
                 .find(|node| node["name"] == "main")
-                .unwrap()["completion"] = serde_json::json!("approval");
+                .unwrap()["approval"] = serde_json::json!("approval");
             assert!(releashd::test_support::integration::workflow::decode(
                 "started",
                 &detail.to_string()

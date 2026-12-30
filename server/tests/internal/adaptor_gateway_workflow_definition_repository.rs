@@ -18,7 +18,7 @@ async fn test_目録_利用者の重複と隠れた同梱定義を区別する()
     ] {
         std::fs::write(
             dir.path().join(name),
-            "description: ok\nnodes: {main: {command: echo}}",
+            "description: ok\nnodes: {main: {command: {run: echo}}}",
         )
         .unwrap();
     }
@@ -43,8 +43,8 @@ async fn test_目録_利用者の重複と隠れた同梱定義を区別する()
         matches!(definition.editor_paths(),Err(WorkflowError::Diagnostics(errors)) if errors.len()==2)
     );
     assert_eq!(
-        catalog.get("bad name").unwrap().diagnostics()[0].code,
-        "WFS006"
+        catalog.get("bad name").unwrap().diagnostics()[0].code(),
+        "WFN001"
     );
 }
 #[tokio::test]
@@ -59,7 +59,7 @@ async fn test_定義読込_読めないファイルと不正な内容を不在�
     std::fs::write(dir.path().join("simple.yml"), [255]).unwrap();
     std::fs::write(
         dir.path().join("old.yml"),
-        "name: old\nbuiltin: true\ndescription: old\nnodes: {main: {command: echo}}",
+        "name: old\nbuiltin: true\ndescription: old\nnodes: {main: {command: {run: echo}}}",
     )
     .unwrap();
     // When
@@ -70,14 +70,14 @@ async fn test_定義読込_読めないファイルと不正な内容を不在�
             .await
             .unwrap()
             .content(),
-        Err(WorkflowError::Diagnostics(items)) if items.len()==1 && items[0].code=="WFS001"
-            && items[0].severity == Severity::Error
-            && items[0].stage == DiagnosticStage::ParseShape
-            && items[0].facet.is_none()
+        Err(WorkflowError::Diagnostics(items)) if items.len()==1 && items[0].code()=="WFS001"
+            && items[0].severity() == Severity::Error
+            && items[0].stage() == DiagnosticStage::ParseShape
+            && items[0].prompt.is_none()
             && items[0].file.as_ref().unwrap().relative_path()=="simple.yml" && items[0].message.starts_with("ワークフロー 'simple' の読み込みに失敗: ")
     ));
     assert!(
-        matches!(repo.get(&origins,catalog.get("old").unwrap()).await.unwrap().content(),Err(WorkflowError::Diagnostics(errors)) if errors.len()==2 && errors.iter().all(|item|item.code=="WFS002"))
+        matches!(repo.get(&origins,catalog.get("old").unwrap()).await.unwrap().content(),Err(WorkflowError::Diagnostics(errors)) if errors.len()==2 && errors.iter().all(|item|item.code()=="WFS002"))
     );
     assert!(matches!(
         catalog.get("none"),
@@ -110,7 +110,7 @@ async fn test_目録_ディレクトリへのリンクを除き切れたリン�
     std::fs::create_dir(dir.path().join("parts")).unwrap();
     std::fs::write(
         dir.path().join("parts/source.yml"),
-        "description: linked\nnodes: {main: {command: echo}}",
+        "description: linked\nnodes: {main: {command: {run: echo}}}",
     )
     .unwrap();
     symlink("parts/source.yml", dir.path().join("alias.yml")).unwrap();
@@ -130,7 +130,7 @@ async fn test_目録_ディレクトリへのリンクを除き切れたリン�
     assert!(catalog.find("socket").is_none());
     assert!(catalog.find("socket-link").is_none());
     assert!(
-        matches!(repo.get(&origins,catalog.get("broken").unwrap()).await.unwrap().content(),Err(WorkflowError::Diagnostics(items)) if items[0].code=="WFS001")
+        matches!(repo.get(&origins,catalog.get("broken").unwrap()).await.unwrap().content(),Err(WorkflowError::Diagnostics(items)) if items[0].code()=="WFS001")
     );
     assert_eq!(entry.files()[0].file().relative_path(), "alias.yml");
     assert_eq!(definition.content().unwrap().name, "alias");
@@ -159,7 +159,7 @@ async fn test_目録_循環リンクの定義だけに読取失敗を返す() {
 
     // Then
     assert!(
-        matches!(definition.content(),Err(WorkflowError::Diagnostics(items)) if items[0].code=="WFS001")
+        matches!(definition.content(),Err(WorkflowError::Diagnostics(items)) if items[0].code()=="WFS001")
     );
 }
 
@@ -175,7 +175,7 @@ async fn test_目録_対象外の循環リンクがあっても定義を取得�
     std::os::unix::fs::symlink("loop.yaml", dir.path().join("loop.yaml")).unwrap();
     std::fs::write(
         dir.path().join("valid.yml"),
-        "description: valid\nnodes: {main: {command: echo}}",
+        "description: valid\nnodes: {main: {command: {run: echo}}}",
     )
     .unwrap();
 
@@ -203,7 +203,7 @@ fn test_組み込み定義_レビューのsessionはclaudeを明示する() {
         .nodes
         .into_iter()
         .filter_map(|node| match node.kind {
-            NodeKind::Session(session) => Some(session.provider),
+            NodeKind::Session { spec: session, .. } => Some(session.provider),
             _ => None,
         })
         .collect();
@@ -222,7 +222,7 @@ fn test_組み込み定義_レビュー専用のsessionを読み取り専用に�
         let workflow = parse_workflow_yaml(&std::fs::read_to_string(&path).unwrap()).unwrap();
         // Then
         for node in workflow.nodes {
-            let NodeKind::Session(session) = node.kind else {
+            let NodeKind::Session { spec: session, .. } = node.kind else {
                 continue;
             };
             session_count += 1;
@@ -336,16 +336,24 @@ fn test_組み込み定義_担当ごとに必要な入力だけを渡す() {
             .nodes
             .iter()
             .flat_map(|node| match &node.kind {
-                NodeKind::Sequence(s) => s.children.as_slice(),
-                NodeKind::Fanout(f) => f.children.as_slice(),
-                _ => &[],
+                NodeKind::Sequence(s) => s
+                    .children
+                    .iter()
+                    .map(|c| (&c.name, &c.inputs))
+                    .collect::<Vec<_>>(),
+                NodeKind::Fanout(f) => f
+                    .children
+                    .iter()
+                    .map(|c| (&c.name, &c.inputs))
+                    .collect::<Vec<_>>(),
+                _ => vec![],
             })
             .collect::<Vec<_>>();
         // Then
         for &(node, inputs) in expected {
-            let child = children.iter().find(|child| child.name == node).unwrap();
+            let child = children.iter().find(|child| child.0 == node).unwrap();
             let mut actual = child
-                .inputs
+                .1
                 .iter()
                 .map(|(key, source)| format!("{key}={}", source.raw()))
                 .collect::<Vec<_>>();
@@ -534,8 +542,7 @@ fn test_組み込み定義_結果から修正先と承認対象を選び上限�
         }
         let artifact = workflow_value_from_json(value);
         // When
-        let result =
-            route_in_scope(&workflow, sequence, &id(from), Some(&artifact), &counts).unwrap();
+        let result = sequence.route(&id(from), Some(&artifact), &counts).unwrap();
         // Then
         assert_eq!(
             result,
@@ -557,7 +564,7 @@ async fn test_部品探索_信用した層を優先し入れ子の参照も同�
     for dir in [&user, &builtin, &repository] {
         fs::create_dir_all(dir.join("parts")).unwrap();
     }
-    fs::write(user.join("flow.lua"),"local r=require('releash'); return r.workflow{description=require('parts.a'),main=r.command{command='true'}}").unwrap();
+    fs::write(user.join("flow.lua"),"local r=require('releash'); return r.workflow{description=require('parts.a'),main=r.command{run='true'}}").unwrap();
     fs::write(user.join("parts/a.lua"), "return 'user'").unwrap();
     fs::write(repository.join("parts/a.lua"), "return require('parts.b')").unwrap();
     fs::write(builtin.join("parts/b.lua"), "return require('checks')").unwrap();
@@ -595,7 +602,7 @@ async fn test_部品探索_途中が通常ファイルなら次の層を探し�
     fs::create_dir_all(user.join("parts")).unwrap();
     fs::create_dir(&repository).unwrap();
     fs::write(repository.join("parts"), "file").unwrap();
-    fs::write(user.join("flow.lua"),"local r=require('releash'); return r.workflow{description=require('parts.a'),main=r.command{command='true'}}").unwrap();
+    fs::write(user.join("flow.lua"),"local r=require('releash'); return r.workflow{description=require('parts.a'),main=r.command{run='true'}}").unwrap();
     let tree = ManagedWorktree::new(
         root.to_str().unwrap().into(),
         "repo".into(),
@@ -649,7 +656,7 @@ async fn test_ディレクトリ指定の診断_同梱だけにある部品を�
     fs::create_dir(&specified).unwrap();
     fs::create_dir_all(builtin.join("parts")).unwrap();
     fs::write(builtin.join("parts/helper.lua"), "return 'builtin'").unwrap();
-    fs::write(specified.join("flow.lua"),"local r=require('releash'); return r.workflow{description=require('parts.helper'),main=r.command{command='true'}}").unwrap();
+    fs::write(specified.join("flow.lua"),"local r=require('releash'); return r.workflow{description=require('parts.helper'),main=r.command{run='true'}}").unwrap();
     let base = DefinitionOrigins::new(WorkflowDirectory::new(temp.path().join("user")), builtin);
     let origins = WorkflowDiagnosticsTarget::new(Some(specified), None)
         .unwrap()

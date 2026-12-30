@@ -77,8 +77,8 @@ pub async fn test_workflowの秘匿_設定取得失敗でも表示とartifactと
         let execution_id = fixture
             .start(
                 "  main:
-    session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}
-    completion: {require: approval}
+    session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}
+    approval: true
     artifact: result
 schemas:
   result:

@@ -277,7 +277,11 @@ fn test_provider起動設定_モデルと自動承認の引数を再開引数の
     ] {
         let launch = resume_with_options(
             "session-1",
-            ProviderLaunchOptions::new(Some("model-x".to_string()), Some(SessionPermission::Auto)),
+            ProviderLaunchOptions::new(
+                Some("model-x".to_string()),
+                Some(SessionPermission::Auto),
+                Some("one\n\"two\"".into()),
+            ),
         );
         let spec = ProviderLaunchSpec::for_provider(
             provider,
@@ -315,6 +319,21 @@ fn test_provider起動設定_モデルと自動承認の引数を再開引数の
             .iter()
             .position(|argument| argument == resume_flag)
             .unwrap();
+        let system = match provider {
+            ProviderKind::Claude => "--append-system-prompt",
+            ProviderKind::Codex => "-c",
+        };
+        assert!(arguments[..resume_index].windows(2).any(|pair| {
+            pair[0] == system
+                && match provider {
+                    ProviderKind::Claude => pair[1] == "one\n\"two\"",
+                    ProviderKind::Codex => pair[1].parse::<toml::Table>().is_ok_and(|t| {
+                        t.get("developer_instructions")
+                            .and_then(toml::Value::as_str)
+                            == Some("one\n\"two\"")
+                    }),
+                }
+        }));
         assert!(model_index < resume_index);
         assert!(permission_index < resume_index);
     }
@@ -577,7 +596,7 @@ fn test_provider起動設定_permissionの4値をprovider別引数列へ写像�
         .unwrap();
         let launch = launch_with_options(
             InitialSessionLaunch::new_with_initial_instruction("complete-action").unwrap(),
-            ProviderLaunchOptions::new(Some("model-x".to_string()), Some(permission)),
+            ProviderLaunchOptions::new(Some("model-x".to_string()), Some(permission), None),
         );
 
         // When
@@ -613,7 +632,7 @@ fn test_provider起動設定_permission省略時は権限引数なしでmodelを
         .unwrap();
         let launch = launch_with_options(
             InitialSessionLaunch::new_with_initial_instruction("complete-action").unwrap(),
-            ProviderLaunchOptions::new(Some("provider-model-value".to_string()), None),
+            ProviderLaunchOptions::new(Some("provider-model-value".to_string()), None, None),
         );
 
         // When
@@ -695,5 +714,39 @@ fn test_provider起動設定_launch_contextをchild_environmentだけに保持�
         assert!(!visible_configuration.contains("agent-1"));
         assert!(!visible_configuration.contains("workflow-1"));
         assert!(!visible_configuration.contains("node-1"));
+    }
+}
+
+#[test]
+fn test_provider起動設定_初回と再開で同じsystem本文を一つの引数として渡す() {
+    // Given
+    let text = "first \"quoted\"\n\nsecond {{ input }}";
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let spec = ProviderLaunchSpec::for_provider(
+            provider,
+            context(),
+            "releash",
+            (provider == ProviderKind::Claude).then_some(std::path::Path::new("/plugin")),
+            serde_json::Value::Null,
+        )
+        .unwrap();
+        let options = || ProviderLaunchOptions::new(None, None, Some(text.into()));
+        for launch in [
+            launch_with_options(InitialSessionLaunch::New, options()),
+            crate::domain::agent_session::test_helpers::resume_with_options("history", options()),
+        ] {
+            // When
+            let arguments = spec.launch_arguments(launch);
+            let extra = &arguments[spec.arguments().len()..];
+            // Then
+            match provider {
+                ProviderKind::Claude => assert_eq!(&extra[..2], ["--append-system-prompt", text]),
+                ProviderKind::Codex => {
+                    assert_eq!(extra[0], "-c");
+                    let config = extra[1].parse::<toml::Table>().unwrap();
+                    assert_eq!(config["developer_instructions"].as_str(), Some(text));
+                }
+            }
+        }
     }
 }

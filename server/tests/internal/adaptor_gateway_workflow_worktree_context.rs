@@ -72,11 +72,17 @@ impl Fixture {
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let mut definition: WorkflowDefinitionContent = releashd::test_support::integration::workflow::parse_workflow_yaml(&format!("name: context\ndescription: test\nnodes:\n  main: {{worktree: isolated, sequence: {{children: [child]}}}}\n  child: {{worktree: {}, session: {{provider: codex, facets: {{instruction: facets/instructions/policy-confirmation.md}}}}}}", if isolated_child {"isolated"} else {"shared"})).unwrap();
+        let mut definition: WorkflowDefinitionContent = releashd::test_support::integration::workflow::parse_workflow_yaml(&format!("name: context\ndescription: test\nnodes:\n  main: {{isolated: true, sequence: {{children: [{{child: {{next: exit}}}}]}}}}\n  child: {{isolated: {}, session: {{provider: codex, prompts: {{user: [facets/instructions/policy-confirmation.md]}}}}}}", isolated_child)).unwrap();
         if fanout {
-            definition.nodes.iter_mut().find(|node| node.name == "main").unwrap().kind =
-                releashd::test_support::integration::workflow::parse_workflow_yaml("name: test\ndescription: test\nnodes:\n  main: {fanout: {items: [x, y], children: [child]}}\n  child: {session: {provider: codex}}")
-                    .unwrap().node_by_name("main").unwrap().kind.clone();
+            definition = releashd::test_support::integration::workflow::parse_workflow_yaml(
+                r#"name: context
+description: test
+nodes:
+  main: {sequence: {children: [{source: {next: dispatch}}, {dispatch: {inputs: {list: source.values}, next: exit}}]}}
+  source: {session: {provider: codex}}
+  dispatch: {input: [list], isolated: true, fanout: {children: [{child: {each: list}}]}}
+  child: {isolated: true, session: {provider: codex}}"#
+            ).unwrap();
         }
         if contract {
             definition.schemas.insert(
@@ -86,18 +92,28 @@ impl Fixture {
                     required: ["summary".into()].into(),
                 },
             );
-            definition
+            let child = definition
                 .nodes
                 .iter_mut()
                 .find(|node| node.name == "child")
-                .unwrap()
-                .artifact = Some("result".into());
+                .unwrap();
+            let releashd::test_support::integration::workflow::NodeKind::Session {
+                artifact, ..
+            } = &mut child.kind
+            else {
+                unreachable!()
+            };
+            *artifact = Some("result".into());
         }
         let definition = definition.load(&mut new_definition_id).unwrap();
-        let root_definition = definition.entry().clone();
+        let root_definition = if fanout {
+            definition.ids_by_display_name("dispatch")[0].clone()
+        } else {
+            definition.entry().clone()
+        };
         let (child_definition, second_definition, items) = if fanout {
             let (expanded, items) = definition
-                .with_item_definitions(&root_definition, 2, &mut new_definition_id)
+                .with_item_definitions(&root_definition, &[Some(2)], &mut new_definition_id)
                 .unwrap();
             (
                 expanded.ids_by_display_name("child#0")[0].clone(),
@@ -111,7 +127,7 @@ impl Fixture {
                 vec![],
             )
         };
-        let root = NodeFactMeta {
+        let mut root = NodeFactMeta {
             tree_id: TREE.into(),
             node_execution_id: id(TREE),
             parent_id: None,
@@ -123,7 +139,77 @@ impl Fixture {
             },
             attempt: 1,
         };
-        releashd::test_support::integration::workflow::append_single_fact(
+        use releashd::test_support::integration::workflow::append_single_fact;
+        let source_id = fanout.then(|| definition.ids_by_display_name("source")[0].clone());
+        let entry = definition.entry().clone();
+        let header = TreeRootFact {
+            repository_root: Some("/repo".into()),
+            workspace_identity: ROOT.into(),
+            worktree_path: ROOT.into(),
+            request: String::new(),
+            workflow_name: definition.name().into(),
+            definition: Some(definition),
+            launched_as: ExecutionTreeLaunch::Workflow,
+        };
+        let mut header = Some(Box::new(header));
+        let mut parent = None;
+        if let Some(source_id) = source_id {
+            let outer = NodeFactMeta {
+                node_execution_id: id("outer"),
+                kind: NodeKindName::Sequence,
+                ..root.clone()
+            };
+            append_single_fact(
+                &store,
+                &outer,
+                &NodeFact::Started(StartedFact {
+                    definition_id: entry,
+                    inheritance: Default::default(),
+                    parent: None,
+                    root: header.take(),
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+            parent = Some(ExecutionParentRef::sequence_child(id("outer")));
+            root.parent_id = Some(id("outer"));
+            root.node_name = "dispatch".into();
+            let source = NodeFactMeta {
+                node_execution_id: id("source"),
+                node_name: "source".into(),
+                kind: NodeKindName::Session,
+                ..root.clone()
+            };
+            for fact in [
+                NodeFact::Started(StartedFact {
+                    definition_id: source_id,
+                    inheritance: Default::default(),
+                    parent: parent.clone(),
+                    root: None,
+                }),
+                NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
+                NodeFact::ArtifactProduced(ArtifactProducedFact {
+                    request_id: None,
+                    contract: None,
+                    value: WorkflowValue::Object(
+                        [(
+                            "values".into(),
+                            WorkflowValue::List(vec![WorkflowValue::Null; 2]),
+                        )]
+                        .into(),
+                    ),
+                }),
+                NodeFact::StopReceived(StopReceivedFact {
+                    activity_after_stop: Default::default(),
+                    result_summary: None,
+                    token_usage: None,
+                }),
+            ] {
+                append_single_fact(&store, &source, &fact, 1).await.unwrap();
+            }
+        }
+        append_single_fact(
             &store,
             &root,
             &NodeFact::Started(StartedFact {
@@ -131,16 +217,8 @@ impl Fixture {
                 inheritance: ConversationInheritance::Never {
                     worktree: Some(IsolatedWorktree::for_attempt("/repo", &id(TREE), 1)),
                 },
-                parent: None,
-                root: Some(Box::new(TreeRootFact {
-                    repository_root: Some("/repo".into()),
-                    workspace_identity: ROOT.into(),
-                    worktree_path: ROOT.into(),
-                    request: String::new(),
-                    workflow_name: definition.name().into(),
-                    definition: Some(definition),
-                    launched_as: ExecutionTreeLaunch::Workflow,
-                })),
+                parent,
+                root: header,
             }),
             1,
         )

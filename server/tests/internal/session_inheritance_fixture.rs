@@ -131,12 +131,11 @@ nodes:
     sequence:
       children:
       - impl:
-          rules:
-          - loop_guard: {max_iterations: 2, on_exhausted: end}
-          - next: impl
-      - end
+          loop_guard: {max_iterations: 2, on_exhausted: end}
+          next: impl
+      - end: {next: exit}
   end:
-    command: true
+    command: {run: 'true'}
   impl:
     session:
       provider: codex

@@ -6,18 +6,14 @@ fn test_lua補完_読み込み側の全項目が対応するクラスに過不�
     let builders = [
         COMMAND,
         SESSION,
-        SESSION_FACETS,
+        SESSION_PROMPTS,
         FANOUT,
         SEQUENCE,
         CHILD,
-        WHEN,
-        SWITCH,
-        LOOP_GUARD,
         OBJECT_SCHEMA,
         ARRAY_SCHEMA,
         STRING_SCHEMA,
         WORKFLOW,
-        COMPLETION,
     ];
     // When
     let stub = declarations();

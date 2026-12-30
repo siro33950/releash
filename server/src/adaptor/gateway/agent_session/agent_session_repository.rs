@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use super::session_facts::{read_session_context, read_session_records, SessionLocation};
+use super::session_facts::{read_launch_context, read_session_records, SessionLocation};
 use crate::adaptor::gateway::local_event_store::writer::PreparedNodeEvent;
 use crate::adaptor::gateway::local_event_store::LocalEventStore;
 use crate::adaptor::gateway::local_event_store::{node_events, reader};
@@ -123,7 +123,7 @@ impl LocalAgentSessionRepository {
                     .locations
                     .get(node.as_str())
                     .ok_or(AgentSessionRepositoryError::Corrupt)?;
-                let context = read_session_context(backend, location).await?;
+                let context = read_launch_context(backend, location).await?;
                 tree.candidates
                     .push(restore_session_view(&id, &tree.facts, &context, *seq)?);
             }
@@ -250,7 +250,7 @@ impl LocalAgentSessionRepository {
         records: &[NodeFactRecord],
     ) -> Result<VersionedAgentSession, AgentSessionRepositoryError> {
         let backend = fact_log::FactLogReadBackend::Live(self.store.clone());
-        let context = read_session_context(&backend, location)
+        let context = read_launch_context(&backend, location)
             .await
             .map_err(AgentSessionRepositoryError::from)?;
         derive_session(session_id, location, &context, records)

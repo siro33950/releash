@@ -30,7 +30,7 @@ use releashd::test_support::integration::platform::GitHostProvider;
 use releashd::test_support::integration::platform::IssueInfo;
 use releashd::test_support::integration::platform::PrStatus;
 use releashd::test_support::integration::repository::RepositoryStateRepositoryGateway;
-use releashd::test_support::integration::workflow::facet_FacetKind as FacetKind;
+use releashd::test_support::integration::workflow::prompt_PromptKind as PromptKind;
 use std::sync::Arc;
 async fn start_read(
     usecase: &releashd::test_support::integration::subscriptions::StateSubscriptionUsecase,
@@ -362,7 +362,7 @@ impl Fixture {
         std::fs::create_dir_all(workflows_dir.join("instructions")).unwrap();
         std::fs::write(
             workflows_dir.join("fixture.yml"),
-            "\ndescription: fixture workflow\nnodes:\n  main:\n    session:\n      provider: claude\n      facets:\n        instruction: instructions/fixture-instruction.md\n",
+            "\ndescription: fixture workflow\nnodes:\n  main:\n    session:\n      provider: claude\n      prompts:\n        user: [instructions/fixture-instruction.md]\n",
         )
         .unwrap();
         std::fs::write(workflows_dir.join("broken.yml"), "name: [").unwrap();
@@ -651,19 +651,19 @@ pub async fn test_状態読取_対象ごとに振り分けて定義の一覧と�
             StateValue::Workflow(r.workflow.get_workflow(None, "fixture").await.unwrap()),
         ),
         (
-            T::Facet(None, FacetKind::Policy, "facets/policies/coding.md".into()),
-            StateValue::Facet(
+            T::PromptFile(None, PromptKind::System, "facets/policies/coding.md".into()),
+            StateValue::PromptFile(
                 r.workflow
-                    .get_facet(None, FacetKind::Policy, "facets/policies/coding.md")
+                    .get_prompt(None, PromptKind::System, "facets/policies/coding.md")
                     .await
                     .unwrap(),
             ),
         ),
         (
-            T::Facets(None, FacetKind::Instruction),
-            StateValue::Facets(
+            T::Prompts(None, PromptKind::User),
+            StateValue::Prompts(
                 r.workflow
-                    .list_facets(None, FacetKind::Instruction)
+                    .list_prompts(None, PromptKind::User)
                     .await
                     .unwrap(),
             ),
@@ -874,7 +874,7 @@ async fn test_状態読取_読めないファイルの詳細と全体の診断�
     };
     assert!(definition.content().is_err());
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].code, "WFS001");
+    assert_eq!(items[0].code(), "WFS001");
     assert_eq!(
         items[0].file.as_ref().unwrap().relative_path(),
         "unreadable.yml"
@@ -1760,7 +1760,7 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
     let name = "simple".to_owned();
     std::fs::write(
         dir.join(format!("{name}.yml")),
-        format!("\ndescription: user workflow\nnodes:\n  main: {{command: 'true'}}\n"),
+        format!("\ndescription: user workflow\nnodes:\n  main: {{command: {{run: 'true'}}}}\n"),
     )
     .unwrap();
     std::fs::create_dir_all(dir.join("facets/policies")).unwrap();
@@ -1774,10 +1774,10 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
             .unwrap(),
     )
     .unwrap();
-    let facets = payload(
+    let prompts = payload(
         &fixture
             .reads
-            .read(&SubscriptionTarget::Facets(None, FacetKind::Policy))
+            .read(&SubscriptionTarget::Prompts(None, PromptKind::System))
             .await
             .unwrap(),
     )
@@ -1795,10 +1795,10 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
         .unwrap();
     assert_eq!(row.origin(), wire::DefinitionOrigin::User);
     assert_eq!(row.description.as_deref(), Some("user workflow"));
-    let Some(wire::state_payload::Value::Facets(facets)) = facets.value else {
-        panic!("facets payload");
+    let Some(wire::state_payload::Value::Prompts(prompts)) = prompts.value else {
+        panic!("prompts payload");
     };
-    let row = facets
+    let row = prompts
         .items
         .iter()
         .find(|row| {
@@ -1840,13 +1840,13 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
         .find(|row| row.name == "simple" && row.origin() == wire::DefinitionOrigin::Builtin)
         .unwrap();
     assert_eq!(hidden.hidden_by, [user]);
-    let facet = report
-        .facets
+    let prompt = report
+        .prompts
         .iter()
-        .find(|row| row.path == builtin.path && row.kind == "policy")
+        .find(|row| row.path == builtin.path && row.kind == "system")
         .unwrap();
     assert_eq!(
-        facet.hidden_files.as_slice(),
+        prompt.hidden_files.as_slice(),
         std::slice::from_ref(&builtin)
     );
 }

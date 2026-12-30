@@ -1,0 +1,4 @@
+description: reserved contract name
+schemas: {request: string}
+nodes:
+  main: {command: {run: echo}}

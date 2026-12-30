@@ -6,7 +6,7 @@ pub(crate) mod tests {
     use releashd::test_support::integration::workflow::WorkflowDefinitionContent as WorkflowDefinitionYaml;
     use std::sync::Arc;
 
-    use releashd::test_support::integration::workflow::definition_FacetRefs as FacetRefs;
+    use releashd::test_support::integration::workflow::definition_SessionPrompts as SessionPrompts;
 
     use releashd::test_support::integration::workflow::NodeDefinition;
     use releashd::test_support::integration::workflow::NodeKind;
@@ -77,13 +77,16 @@ pub(crate) mod tests {
             schemas: Default::default(),
             nodes: vec![NodeDefinition {
                 name: "main".to_string(),
-                kind: NodeKind::Session(SessionSpec {
-                    facets: FacetRefs {
-                        instruction: Some("review-acceptance".to_string()),
+                kind: NodeKind::Session {
+                    spec: SessionSpec {
+                        prompts: SessionPrompts {
+                            user: vec!["review-acceptance".to_string()],
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                }),
+                    artifact: None,
+                },
                 ..NodeDefinition::default()
             }],
             entry: "main".to_string(),
@@ -435,7 +438,7 @@ async fn test_定義フォルダrpc_登録したhandlerがusecaseを呼びフォ
 }
 
 #[tokio::test]
-async fn test_facet編集rpc_相対パスだけを開く() {
+async fn test_prompt編集rpc_相対パスだけを開く() {
     use releashd::test_support::integration::{client_protocol::wire, transport, workflow};
     // Given
     let (app, data_dir, _store) = tests::make_read_only_app();
@@ -446,8 +449,8 @@ async fn test_facet編集rpc_相対パスだけを開く() {
     // When / Then
     for path in ["policies/custom.md", "../custom.md", "unknown"] {
         let result = dispatch
-            .dispatch(wire::command_request::Command::OpenFacetInEditor(
-                wire::OpenFacetInEditorRequest {
+            .dispatch(wire::command_request::Command::OpenPromptInEditor(
+                wire::OpenPromptInEditorRequest {
                     worktree_path: None,
                     path: Some(path.into()),
                 },

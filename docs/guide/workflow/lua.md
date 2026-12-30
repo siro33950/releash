@@ -24,8 +24,8 @@ local summary = r.schema.object{
 local task = r.input("task")
 local summarize = r.session{
   name = "summarize",
-  provider = r.provider.claude,
-  facets = { instruction = "facets/instructions/summarize.md" },
+  provider = "claude",
+  prompts = { user = { "facets/instructions/summarize.md" } },
   input = { task },
   artifact = summary,
 }
@@ -33,7 +33,7 @@ local summarize = r.session{
 local result = r.input("result", summary)
 local print_summary = r.command{
   name = "print_summary",
-  command = [[printf "%s\n" "$TEXT"]],
+  run = [[printf "%s\n" "$TEXT"]],
   env = { TEXT = result.text },
   input = { result },
 }
@@ -42,8 +42,8 @@ return r.workflow{
   description = "request を要約し、要約文を出力する",
   main = r.sequence{
     children = {
-      r.child{ node = summarize, inputs = { task = r.request } },
-      r.child{ node = print_summary, inputs = { result = summarize } },
+      r.child{ node = summarize, inputs = { task = r.request }, next = print_summary },
+      r.child{ node = print_summary, inputs = { result = summarize }, next = r.exit },
     },
   },
 }
@@ -56,9 +56,7 @@ return r.workflow{
 ```markdown
 # request を要約する
 
-次の依頼を3行以内で要約する。
-
-{{ task }}
+input の `task` の依頼を3行以内で要約する。
 ```
 
 ## 評価のしかた
@@ -75,8 +73,9 @@ return r.workflow{
 | builder で作る値の数 | 100,000 |
 
 - 構文の誤りは `WFS009` です。
-- Lua の書き方の誤り（`WFS002`、`WFS009`、`WFS010`、`WFS011`）があると、評価はその誤りで止まり、Diagnostic は1件出ます。
-- 評価が終わった定義の内容の誤りは、同じ内容の YAML と同じものが報告されます。ある誤りがその先の検査を止める場合も、YAML と同じです（[共通リファレンスの Diagnostic](./common.md#見る場所)）。
+- Lua の書き方の誤り（builder を呼ぶ形の誤り、`WFS009`、`WFS010`、`WFS011`）があると、評価はその誤りで止まり、Diagnostic は1件出ます。
+- builder を呼ぶ形の誤りは、builder が値を作れない場合です。引数が table 1 つでない、`r.input` の名前が文字列でない、`r.workflow` の `main` が Node でない、`name` が文字列でない、`r.schema.object` に `properties` が無い、Node と input 以外の値に添字を付けた、がこれに当たります。
+- builder は、引数の内容（未知の項目、必須の項目の省略、値の形、参照）を確かめません。評価が終わった定義の内容の誤りは、同じ内容の YAML と同じものが報告されます。ある誤りがその先の検査を止める場合も、YAML と同じです（[共通リファレンスの Diagnostic](./common.md#見る場所)）。
 - Node を指す Diagnostic の位置は、その Node を作った builder を書いた行です。Node を指さない Diagnostic の位置は、`main` の Node を作った builder の行です。
 
 ## require
@@ -91,7 +90,6 @@ local r = require("releash")
 | それ以外 | 層のディレクトリ配下の Lua ファイル。`require("dev.test_and_fix")` は `dev/test_and_fix.lua` を読む |
 
 - モジュールは、[層の並び](./common.md#層の並び) の順に探され、先に見つかった層のファイルが読まれます。`require` を書いた定義がどの層にあっても、同じ順で探されます。どの層にも見つからないと `WFS011` です。
-- `require("facets")` は `WFS011` です。facet は、[r.session](#rsession) の `facets` にパスの文字列を書いて参照します。
 - 層の直下の `.lua` は workflow 定義として読み込まれます。モジュールはサブディレクトリに置きます。名前が `.` で始まるフォルダの中の `.lua` は読めません。
 - モジュールが互いに `require` し合うと、エラーになります。
 
@@ -100,40 +98,34 @@ local r = require("releash")
 Lua では、builder が返す値を変数に入れ、その値で Node や Contract を参照します。
 
 - Node の `name` は任意です。付けた名前は Diagnostic と UI に表示され、YAML の Node 名と同じ規則に従います。
-- `name` を付けずに `children` に置いた Node には `<親の名前>#<番号>` の名前が付きます。ただし、ほかの Node の `inputs` や Fanout の `items` の供給元にした Node と、`children` に置かず遷移先や `entry` にだけ使った Node には、`node`、`node-2` のような名前が付きます。
-- `entry` には、その Sequence の `children` に置いた Node を渡します。それ以外の Node を渡すと `WFR001` です。遷移先に別の Sequence / Fanout の子を渡すと `WFC006` です。この2つの誤りがある定義では、渡した Node に `name` が無いと、`children` に置いてあっても `node`、`node-2` のような名前になることがあります。
+- `name` を付けない Node には、`node`、`node-2` のような名前が付きます。
 - `name` を付けない Contract には `schema-<番号>` の名前が付きます。Diagnostic のメッセージにはこの名前が出ます。
 - `name` を付けない Contract のうち中身が同じものは、1つの Contract として読み込まれます。`name` を付けた Contract はまとめられません。
 - `r.workflow{}` の `main` に渡した Node は、`name` を付けていても `main` という名前で読み込まれます。
-- 同じ Node の値は、一つの `r.child{}` にしか置けません。同じ Sequence / Fanout に2回置くと `WFC007`、2つの Sequence / Fanout に置くと `WFC006` です。同じ部品を複数使う場合は、[関数で部品を作る](#関数で部品を作る) を参照してください。
+- 同じ Node の値は、一つの `r.child{}` にしか置けません。同じ Sequence / Fanout に2回置くと `WFN003`、2つの Sequence / Fanout に置くと `WFR001` です。同じ部品を複数使う場合は、[関数で部品を作る](#関数で部品を作る) を参照してください。
 
 ## API 一覧
 
 | API | 戻り値 |
 | --- | --- |
 | `r.workflow{ description, main }` | workflow |
-| `r.session{ name?, provider, lifetime?, model?, permission?, facets?, artifact?, input?, completion?, worktree? }` | Session |
-| `r.command{ name?, command, env?, artifact?, input?, completion?, worktree? }` | Node |
-| `r.sequence{ name?, entry?, children, input?, completion?, worktree? }` | Node |
-| `r.fanout{ name?, children, items?, input?, completion?, worktree? }` | Node |
-| `r.child{ node, inputs?, rules? }` | エントリ |
+| `r.session{ name?, provider, lifetime?, model?, permission?, prompts?, artifact?, input?, approval?, isolated? }` | Node |
+| `r.command{ name?, run, env?, artifact?, input?, approval?, isolated? }` | Node |
+| `r.sequence{ name?, children, input?, approval?, isolated? }` | Node |
+| `r.fanout{ name?, children, input?, approval?, isolated? }` | Node |
+| `r.child{ node, inputs?, each?, next?, loop_guard? }` | エントリ |
 | `r.input(name, contract?)` | input |
-| `r.request` / `r.items` | 供給元 |
-| `r.next(node)` | rule |
-| `r.when{ on, on_true, next }` | rule |
-| `r.all{ ... }` / `r.any{ ... }` | 条件 |
-| `r.switch{ on, cases, next? }` | rule |
-| `r.loop_guard{ max_iterations, on_exhausted }` | rule |
-| `r.completion.approval` | 承認の要求 |
-| `r.worktree.shared` / `r.worktree.isolated` | worktree |
-| `r.provider.claude` / `r.provider.codex` | provider |
+| `r.request` / `r.item` | 供給元 |
+| `r.exit` | 行き先。Sequence を終える |
 | `r.schema.object{ name?, properties, required? }` | Contract |
 | `r.schema.array{ name?, items }` | Contract |
 | `r.schema.string{ enum? }` | Contract |
 | `r.schema.boolean()` / `r.schema.integer()` / `r.schema.number()` | Contract |
 
 - builder は table を1つ受け取ります。`r.schema.string()` のように引数なしで呼ぶと `WFS002` です。
-- 表にない引数を渡すと `WFS002` です。
+- 表にない引数を渡すと `WFS002`、必須の引数を省くと `WFS003`、引数の値の形が違うと `WFS004` です。
+- 表にない API を呼ぶと `WFS010` です。
+- 引数の名前と、決まった候補から選ぶ値は、YAML と同じです。`provider` は文字列 `"claude"` / `"codex"`、`approval` と `isolated` は `true` / `false` で書きます。
 
 ## r.workflow
 
@@ -142,8 +134,8 @@ return r.workflow{
   description = "計画を立て、手順の数を数える",
   main = r.sequence{
     children = {
-      r.child{ node = make_plan, inputs = { task = r.request } },
-      r.child{ node = count_steps, inputs = { plan = make_plan } },
+      r.child{ node = make_plan, inputs = { task = r.request }, next = count_steps },
+      r.child{ node = count_steps, inputs = { plan = make_plan }, next = r.exit },
     },
   },
 }
@@ -157,7 +149,6 @@ return r.workflow{
 | `main` | Node | 必須 | 実行を始める Node。`main` という名前で読み込まれる |
 
 - workflow の名前は、拡張子を除いたファイル名です。`name` や `builtin` を渡すと `WFS002` です。
-- [既存の定義をファイル名とパスに移行する手順](./migrate-facet-paths.md)
 
 ## r.session
 
@@ -168,30 +159,31 @@ return r.workflow{
 ```lua
 local r = require("releash")
 local plan = r.session{
-  name = "plan", provider = r.provider.claude, lifetime = "singleton",
-  facets = { instruction = "facets/instructions/plan.md" },
+  name = "plan", provider = "claude", lifetime = "singleton",
+  prompts = { user = { "facets/instructions/plan.md" } },
 }
 local implement = r.session{
-  name = "implement", provider = r.provider.claude, lifetime = "singleton",
-  facets = { instruction = "facets/instructions/implement.md" },
+  name = "implement", provider = "claude", lifetime = "singleton",
+  prompts = { user = { "facets/instructions/implement.md" } },
 }
 local review = r.session{
-  name = "review", provider = r.provider.claude, lifetime = "singleton",
-  facets = { instruction = "facets/instructions/review.md" },
+  name = "review", provider = "claude", lifetime = "singleton",
+  prompts = { user = { "facets/instructions/review.md" } },
 }
-local done = r.command{ name = "done", command = "true" }
+local done = r.command{ name = "done", run = "true" }
 
 return r.workflow{
   description = "計画、実装、レビューを繰り返す",
   main = r.sequence{
     children = {
-      r.child{ node = plan },
-      r.child{ node = implement },
-      r.child{ node = review, rules = {
-        r.loop_guard{ max_iterations = 3, on_exhausted = done },
-        r.next(plan),
-      } },
-      r.child{ node = done },
+      r.child{ node = plan, next = implement },
+      r.child{ node = implement, next = review },
+      r.child{
+        node = review,
+        loop_guard = { max_iterations = 3, on_exhausted = done },
+        next = plan,
+      },
+      r.child{ node = done, next = r.exit },
     },
   },
 }
@@ -201,13 +193,15 @@ return r.workflow{
 local task = r.input("task")
 local make_plan = r.session{
   name = "make_plan",
-  provider = r.provider.claude,
+  provider = "claude",
   model = "sonnet",
   permission = "auto",
-  facets = {
-    policy = "facets/policies/planner.md",
-    knowledge = { "facets/knowledge/project-rules.md" },
-    instruction = "facets/instructions/make-plan.md",
+  prompts = {
+    system = { "facets/policies/planner.md" },
+    user = {
+      "facets/knowledge/project-rules.md",
+      "facets/instructions/make-plan.md",
+    },
   },
   input = { task },
   artifact = plan,
@@ -219,17 +213,17 @@ local make_plan = r.session{
 | 引数 | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
 | `name` | string | 任意 | Node 名 |
-| `provider` | provider | 必須 | `r.provider.claude` / `r.provider.codex` |
+| `provider` | string | 必須 | `"claude"` / `"codex"` |
 | `model` | string | 任意 | provider CLI にそのまま渡すモデル名 |
 | `permission` | string | 任意 | `"manual"` / `"auto"` / `"bypass"` / `"read-only"` |
-| `facets` | table | 下記 | `policy`（facet のパス 1つ）、`knowledge`（facet のパスのリスト）、`instruction`（facet のパス 1つ） |
+| `prompts` | table | 任意 | `system`（本文を、最初の指示とは別に provider へ渡すファイルのパスのリスト。Claude では system prompt の末尾に足し、Codex では developer の役割のメッセージにする）、`user`（本文を最初の指示の本文にするファイルのパスのリスト） |
 | `input` | input のリスト | 任意 | 受け取るパラメータ |
 | `artifact` | Contract | 任意 | Artifact の Contract（object） |
-| `completion` | table | 任意 | [承認](#承認) を参照 |
-| `worktree` | worktree | 任意 | [worktree](#worktree) を参照 |
+| `approval` | boolean | 任意 | [承認](#承認) を参照 |
+| `isolated` | boolean | 任意 | [isolated](#isolated) を参照 |
 
-- `facets` には少なくとも一つの facet が必要です。一つも無いと `WFR900` です。
-- facet のパスは、層の直下から見た相対パスの文字列です。同じパスのファイルは、[層の並び](./common.md#層の並び) の順に探されます。書き方と探し方は [共通リファレンスの facet ファイル](./common.md#facet-ファイル) を参照してください。
+- `prompts` のパスは、層の直下から見た相対パスの文字列です。同じパスのファイルは、[層の並び](./common.md#層の並び) の順に探されます。書き方と探し方は [共通リファレンスの Session に渡すファイル](./common.md#session-に渡すファイル) を参照してください。
+- `prompts` は省略できます。`system` も `user` も無い Session には、input の値と提出コマンドの使い方だけが最初の指示として渡ります。
 - `permission` の各値の意味と provider CLI の起動オプションは、[YAML リファレンスの session](./yaml.md#session) と同じです。
 
 ## r.command
@@ -238,7 +232,7 @@ local make_plan = r.session{
 local plan_input = r.input("plan", plan)
 local count_steps = r.command{
   name = "count_steps",
-  command = [[printf "%s" "$STEPS" | jq "{count: length}"]],
+  run = [[printf "%s" "$STEPS" | jq "{count: length}"]],
   env = { STEPS = plan_input.steps },
   input = { plan_input },
   artifact = step_count,
@@ -250,38 +244,33 @@ local count_steps = r.command{
 | 引数 | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
 | `name` | string | 任意 | Node 名 |
-| `command` | string | 必須 | worktree を作業ディレクトリにして shell で実行する文字列 |
+| `run` | string | 必須 | worktree を作業ディレクトリにして shell で実行する文字列 |
 | `env` | table | 任意 | `<環境変数名> = <input>` または `<環境変数名> = <input>.<field>...` |
 | `input` | input のリスト | 任意 | 受け取るパラメータ |
 | `artifact` | Contract | 任意 | stdout を読む Contract（object） |
-| `completion` | table | 任意 | [承認](#承認) を参照 |
-| `worktree` | worktree | 任意 | [worktree](#worktree) を参照 |
+| `approval` | boolean | 任意 | [承認](#承認) を参照 |
+| `isolated` | boolean | 任意 | [isolated](#isolated) を参照 |
 
-- `env` の値には、同じ Node の `input` に入れた input だけを使えます。`r.input` の値以外を渡すと `WFS002` です。
+- `env` の値には、同じ Node の `input` に入れた input だけを使えます。それ以外の値を渡すと、YAML の `env` に同じ値を書いたときと同じ Diagnostic になります。
 - input の field も渡せます（`plan.summary`）。Contract を付けた input（`r.input("plan", plan)`）では、field が Contract にあるかを診断が確かめます。
-- 環境変数名の規則と、`command` の中の `{{ }}` の注意は、[YAML リファレンスの command](./yaml.md#command) と同じです。
+- 環境変数名の規則と、input の値を `run` に渡す方法は、[YAML リファレンスの command](./yaml.md#command) と同じです。
 
 ## r.sequence
 
 ```lua
 main = r.sequence{
-  entry = run_tests,
   children = {
     r.child{
       node = run_tests,
-      rules = {
-        r.when{ on = run_tests.passed, on_true = report, next = fix },
-      },
+      next = { check = run_tests.passed, pass = report, fail = fix },
     },
     r.child{
       node = fix,
       inputs = { result = run_tests },
-      rules = {
-        r.loop_guard{ max_iterations = 3, on_exhausted = report },
-        r.next(run_tests),
-      },
+      loop_guard = { max_iterations = 3, on_exhausted = report },
+      next = run_tests,
     },
-    r.child{ node = report },
+    r.child{ node = report, next = r.exit },
   },
 },
 ```
@@ -291,13 +280,13 @@ main = r.sequence{
 | 引数 | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
 | `name` | string | 任意 | Node 名 |
-| `entry` | Node | 任意 | 開始する子の Node。省略すると先頭 |
 | `children` | エントリのリスト | 必須 | `r.child{}` のリスト。空にできない |
 | `input` | input のリスト | 任意 | 受け取るパラメータ |
-| `completion` | table | 任意 | [承認](#承認) を参照 |
-| `worktree` | worktree | 任意 | [worktree](#worktree) を参照 |
+| `approval` | boolean | 任意 | [承認](#承認) を参照 |
+| `isolated` | boolean | 任意 | [isolated](#isolated) を参照 |
 
-Sequence の Artifact は `<Sequence の値>.<子の名前>.<field>` で参照します。
+- Sequence は、`children` の先頭のエントリから始まります。
+- Sequence の Artifact は `<Sequence の値>.<子の名前>.<field>` で参照します。
 
 ## r.fanout
 
@@ -305,18 +294,19 @@ Sequence の Artifact は `<Sequence の値>.<子の名前>.<field>` で参照�
 local path = r.input("path", file_path)
 local review_one = r.session{
   name = "review_one",
-  provider = r.provider.claude,
-  facets = { instruction = "facets/instructions/review-file.md" },
+  provider = "claude",
+  prompts = { user = { "facets/instructions/review-file.md" } },
   input = { path },
   artifact = review,
 }
 
+local files = r.input("files", file_list)
 local review_files = r.fanout{
   name = "review_files",
-  items = list_files.files,
   children = {
-    r.child{ node = review_one, inputs = { path = r.items } },
+    r.child{ node = review_one, each = files, inputs = { path = r.item } },
   },
+  input = { files },
 }
 ```
 
@@ -324,8 +314,8 @@ local review_files = r.fanout{
 local checks = r.fanout{
   name = "checks",
   children = {
-    r.child{ node = r.command{ name = "lint", command = "pnpm lint" } },
-    r.child{ node = r.command{ name = "test", command = "pnpm test" } },
+    r.child{ node = r.command{ name = "lint", run = "pnpm lint" } },
+    r.child{ node = r.command{ name = "test", run = "pnpm test" } },
   },
 }
 ```
@@ -336,39 +326,32 @@ local checks = r.fanout{
 | --- | --- | --- | --- |
 | `name` | string | 任意 | Node 名 |
 | `children` | エントリのリスト | 必須 | 並列に動かす `r.child{}` のリスト。空にできない。最大 64 |
-| `items` | 供給元 / table | 任意 | 展開する配列。`<Node>.<field>` か、配列の table |
 | `input` | input のリスト | 任意 | 受け取るパラメータ |
-| `completion` | table | 任意 | [承認](#承認) を参照 |
-| `worktree` | worktree | 任意 | [worktree](#worktree) を参照 |
+| `approval` | boolean | 任意 | [承認](#承認) を参照 |
+| `isolated` | boolean | 任意 | [isolated](#isolated) を参照 |
 
-- `items` には input を直接渡せません。Artifact の配列 field を渡します。
-- 要素は、子の `inputs` に `r.items` で渡します。
-- 要素を型付きの input で受ける場合は、配列の要素と input に同じ Contract の値を使います（`file_path`）。配列の要素と input の Contract は名前で比べられ、名前が違うと `WFT003` です。`name` を付けない Contract は、中身が同じなら1つの Contract になります。
-- Artifact の参照は、`items` なしなら `checks.lint.ok`、`items` ありなら `review_files["0"].approved` です。
+- 配列の要素ごとに子を動かすには、`r.child{}` に `each` を書きます。`each` には、Fanout 自身の input か、その field を渡します。それ以外の参照を渡すと `WFR001` です。
+- `each` を書いた子は、その回の要素を、`inputs` に `r.item` で受け取ります。
+- 要素を型付きの input で受ける場合は、配列の要素と input に同じ Contract の値を使います（`file_path`）。配列の要素と input の Contract は名前で比べられ、名前が違うと `WFR001` です。`name` を付けない Contract は、中身が同じなら1つの Contract になります。
+- Artifact の参照は、`each` を書かない子なら `checks.lint.ok`、`each` を書いた子なら `review_files.review_one["0"].approved` です。
 
 ## r.child
 
 `children` の要素は、すべて `r.child{}` で書きます。
 
 ```lua
-local rework = r.sequence{
-  name = "rework",
-  children = {
-    r.child{
-      node = r.session{
-        provider = r.provider.codex,
-        facets = { instruction = "facets/instructions/second-opinion.md" },
-      },
-    },
-    r.child{
-      node = r.session{
-        name = "apply_rework",
-        provider = r.provider.claude,
-        facets = { instruction = "facets/instructions/rework.md" },
-      },
+children = {
+  r.child{
+    node = classify,
+    next = {
+      match = classify.verdict,
+      cases = { SHIP = publish, HOLD = rework },
+      default = rework,
     },
   },
-}
+  r.child{ node = publish, next = r.exit },
+  r.child{ node = rework, next = r.exit },
+},
 ```
 
 対応する YAML: [children](./yaml.md#children)
@@ -377,7 +360,9 @@ local rework = r.sequence{
 | --- | --- | --- | --- |
 | `node` | Node | 必須 | 子にする Node。builder をその場で呼んでもよい |
 | `inputs` | table | 任意 | `<パラメータ名> = <供給元>` |
-| `rules` | rule のリスト | 任意 | Sequence の子だけ。次に進む先 |
+| `next` | Node / `r.exit` / table | Sequence の子では必須 | Sequence の子だけ。次に進む先。[next](#next) を参照 |
+| `loop_guard` | table | 任意 | Sequence の子だけ。`{ max_iterations, on_exhausted }`。[next](#next) を参照 |
+| `each` | input / `<input>.<field>...` | 任意 | Fanout の子だけ。要素ごとに子を動かす配列。[r.fanout](#rfanout) を参照 |
 
 `inputs` の供給元には次を渡せます。
 
@@ -387,72 +372,44 @@ local rework = r.sequence{
 | Node の値 | 兄弟の Node の Artifact |
 | `<Node>.<field>...` | その field |
 | input の値 / `<input>.<field>...` | 親の Sequence / Fanout 自身の input |
-| `r.items` | `items` を持つ Fanout の展開中の要素 |
+| `r.item` / `r.item.<field>...` | `each` を書いた Fanout の子の、その回の要素 |
 
-- 配線先は、子が `input` で宣言したパラメータでなければなりません（`WFR007`）。
+- 子が `input` で宣言したパラメータは、すべて `inputs` で配線します。配線の無いパラメータがあると `WFR002` です。
+- 配線先は、子が `input` で宣言したパラメータでなければなりません（`WFR001`）。
 
-## rules
+## next
 
-`r.child{}` の `rules` に、次に進む先を書きます。条件には、その子の Node の値から辿った field を使います。
+`r.child{}` の `next` に、次に進む先を書きます。Sequence の子には必ず書きます。条件には、その子の Node の値から辿った field を使います。
 
-| API | 振る舞い |
+| 書き方 | 振る舞い |
 | --- | --- |
-| `r.next(node)` | 常に `node` へ進む |
-| `r.when{ on, on_true, next }` | `on` が true なら `on_true`、false なら `next` へ進む |
-| `r.switch{ on, cases, next? }` | `on` の値に対応する `cases` の Node へ進む |
-| `r.loop_guard{ max_iterations, on_exhausted }` | この子を上限回数だけ実行済みなら、代わりに `on_exhausted` へ進む |
-| `rules = {}` | どこにも進まず Sequence を終える |
+| `next = node` | 常に `node` へ進む |
+| `next = r.exit` | Sequence を終える |
+| `next = { check, pass, fail }` | `check` が true なら `pass` へ進む。false か、値が無ければ `fail` へ進む |
+| `next = { match, cases, default }` | `match` の値に対応する `cases` の行き先へ進む。どの値にも当たらないか、値が無ければ `default` へ進む |
+| `loop_guard = { max_iterations, on_exhausted }` | この子を上限回数だけ始めていたら、代わりに `on_exhausted` へ進む |
 
 例: 真偽で分岐する（[r.sequence](#rsequence) の `run_tests`）。
 
-例: 列挙で分岐する。
+例: 列挙で分岐する（[r.child](#rchild) の `classify`）。
 
-```lua
-r.child{
-  node = classify,
-  rules = {
-    r.switch{
-      on = classify.verdict,
-      cases = { SHIP = publish, HOLD = rework },
-    },
-  },
-},
-```
+対応する YAML: [next](./yaml.md#next)
 
-対応する YAML: [children](./yaml.md#children)
-
-例: 複数の条件を組み合わせる。
-
-```lua
-r.child{
-  node = checks,
-  rules = {
-    r.when{
-      on = r.all{ checks.lint.ok, checks.test.ok },
-      on_true = done,
-      next = fix_checks,
-    },
-  },
-},
-```
-
-対応する YAML: [rules](./yaml.md#rules)
-
-- `r.all{}` は全部が true、`r.any{}` はどれかが true のときに true です。要素には field と `r.all{}` / `r.any{}` を混ぜて入れ子にできます。空にすると `WFS002` です。
-- 遷移先（`r.next` の引数、`on_true`、`next`、`cases` の値、`on_exhausted`）の規則、field の型の条件、`next` を書く・書かないの規則、一つの `rules` に置ける数、ループの `loop_guard` は、[YAML リファレンスの rules](./yaml.md#rules) と同じです。
+- 行き先（`next`、`pass`、`fail`、`cases` の値、`default`、`on_exhausted`）には、同じ Sequence の子の Node、どの Sequence と Fanout の子でもない Node、`r.exit` を渡します。
+- 行き先の規則、field の型の条件、`default` の規則、`loop_guard` の規則は、[YAML リファレンスの next](./yaml.md#next) と同じです。
 
 ## 承認
 
 ```lua
 local report = r.session{
   name = "report",
-  provider = r.provider.claude,
-  facets = { instruction = "facets/instructions/write-report.md" },
-  completion = { require = r.completion.approval },
+  provider = "claude",
+  prompts = { user = { "facets/instructions/write-report.md" } },
+  approval = true,
 }
 ```
 
-- `completion` は `{ require = r.completion.approval }` の table で書きます。`r.completion.approval` を直接渡したり、文字列を渡したりすると `WFS002` です。
+- `approval` は `true` / `false` で書きます。boolean 以外の値は `WFS004` です。
 - 4種類どの builder にも書けます。
 
 翻訳後の YAML（参考）: 子を持つ Sequence に承認を要求する場合
@@ -462,8 +419,10 @@ local r = require('releash')
 return r.workflow{
   description = 'test',
   main = r.sequence{
-    children = { r.child{ node = r.command{ name = 'leaf', command = 'true' } } },
-    completion = { require = r.completion.approval },
+    children = {
+      r.child{ node = r.command{ name = 'leaf', run = 'true' }, next = r.exit },
+    },
+    approval = true,
   },
 }
 ```
@@ -475,19 +434,21 @@ nodes:
     sequence:
       children:
         - leaf:
-            command: 'true'
-    completion:
-      require: approval
+            next: exit
+    approval: true
+  leaf:
+    command:
+      run: 'true'
 ```
 
-## worktree
+## isolated
 
 | 値 | 振る舞い |
 | --- | --- |
-| 省略 / `r.worktree.shared` | 親の worktree で動く |
-| `r.worktree.isolated` | 親の worktree の HEAD から新しい branch と worktree を作って動く |
+| 省略 / `false` | 親の worktree で動く |
+| `true` | 親の worktree の HEAD から新しい branch と worktree を作って動く |
 
-- 文字列（`"isolated"`）は受け付けません。
+- boolean 以外の値は `WFS004` です。
 - 隔離した Node の Artifact は、Session の値が `implement` なら `implement.worktree.branch` / `implement.worktree.path` のように参照できます。
 
 ## r.schema
@@ -534,28 +495,26 @@ local r = require("releash")
 local M = {}
 
 function M.build(prefix, command)
-  local run = r.command{ name = prefix .. "_run", command = command }
+  local run = r.command{ name = prefix .. "_run", run = command }
   local fix = r.session{
     name = prefix .. "_fix",
-    provider = r.provider.codex,
-    facets = { instruction = "facets/instructions/fix-tests.md" },
+    provider = "codex",
+    prompts = { user = { "facets/instructions/fix-tests.md" } },
   }
-  local done = r.command{ name = prefix .. "_done", command = "true" }
+  local done = r.command{ name = prefix .. "_done", run = "true" }
   return r.sequence{
     name = prefix,
     children = {
       r.child{
         node = run,
-        rules = { r.when{ on = run.ok, on_true = done, next = fix } },
+        next = { check = run.ok, pass = done, fail = fix },
       },
       r.child{
         node = fix,
-        rules = {
-          r.loop_guard{ max_iterations = 3, on_exhausted = done },
-          r.next(run),
-        },
+        loop_guard = { max_iterations = 3, on_exhausted = done },
+        next = run,
       },
-      r.child{ node = done },
+      r.child{ node = done, next = r.exit },
     },
   }
 end
@@ -569,12 +528,15 @@ return M
 local r = require("releash")
 local test_and_fix = require("dev.test_and_fix")
 
+local rust = test_and_fix.build("rust", "cargo test")
+local web = test_and_fix.build("web", "pnpm test")
+
 return r.workflow{
   description = "Rust と frontend をそれぞれ検査して直す",
   main = r.sequence{
     children = {
-      r.child{ node = test_and_fix.build("rust", "cargo test") },
-      r.child{ node = test_and_fix.build("web", "pnpm test") },
+      r.child{ node = rust, next = web },
+      r.child{ node = web, next = r.exit },
     },
   },
 }

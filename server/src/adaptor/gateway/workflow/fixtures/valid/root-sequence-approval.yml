@@ -1,10 +1,12 @@
+---
 description: root sequence can declare completion approval
 nodes:
   main:
     sequence:
       children:
-      - worker
-    completion:
-      require: approval
+      - worker:
+          next: exit
+    approval: true
   worker:
-    command: echo work
+    command:
+      run: echo work

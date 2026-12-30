@@ -1486,6 +1486,7 @@ fn test_会話再開_定義のモデルと権限を起動に渡す() {
     let options = crate::domain::agent_session::ProviderLaunchOptions::new(
         Some("model-a".into()),
         Some(crate::domain::workflow::SessionPermission::Bypass),
+        None,
     );
     let mut session = AgentSession::create(
         "agent",

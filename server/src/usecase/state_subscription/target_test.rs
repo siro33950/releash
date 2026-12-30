@@ -66,12 +66,12 @@ fn test_repository通知_path一致の対象だけを選ぶ() {
 
 #[test]
 fn test_automation購読_定義の変化に反応し置き場の監視を要求する() {
-    use crate::domain::workflow::FacetKind;
+    use crate::domain::workflow::PromptKind;
     // Given
     let targets = [
         SubscriptionTarget::Workflows(None),
         SubscriptionTarget::Workflow(None, "wf".into()),
-        SubscriptionTarget::Facets(None, FacetKind::Policy),
+        SubscriptionTarget::Prompts(None, PromptKind::System),
         SubscriptionTarget::Diagnostics(None),
     ];
     // When / Then
@@ -313,8 +313,8 @@ fn test_登録解除_信用と対象のある定義購読を更新する() {
         T::Workflows(path.clone()),
         T::WorkflowNames("/wt".into()),
         T::Workflow(path.clone(), "flow".into()),
-        T::Facets(path.clone(), FacetKind::Policy),
-        T::Facet(path.clone(), FacetKind::Policy, "a".into()),
+        T::Prompts(path.clone(), PromptKind::System),
+        T::PromptFile(path.clone(), PromptKind::System, "a".into()),
         T::Diagnostics(path),
         T::RepositoryLayer("/wt".into()),
     ] {

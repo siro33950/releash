@@ -9,7 +9,7 @@ fn test_field_path_段0個を保持できる() {
     let path = FieldPath::new(segments);
 
     // Then
-    assert!(path.is_empty());
+    assert!(path.segments().is_empty());
     assert_eq!(path.segments(), &[] as &[String]);
 }
 
@@ -89,13 +89,13 @@ fn test_field_path_空文字と空白と空の段を拒否する() {
 #[test]
 fn test_field_path_field部分のドット表記を構築できる() {
     // Given / When
-    let path = FieldPath::from_dotted("outer.inner.leaf").unwrap();
-    let legacy_path = FieldPath::from_dotted("legacy flag.enabled").unwrap();
+    let path = FieldPath::new("outer.inner.leaf".split('.'));
+    let legacy_path = FieldPath::new("legacy flag.enabled".split('.'));
 
     // Then
     assert_eq!(path.segments(), ["outer", "inner", "leaf"]);
     assert_eq!(path.as_string(), "outer.inner.leaf");
     assert_eq!(legacy_path.segments(), ["legacy flag", "enabled"]);
-    assert!(FieldPath::from_dotted("").is_err());
-    assert!(FieldPath::from_dotted("outer..leaf").is_err());
+    assert!(FieldPath::from_reference("").is_err());
+    assert!(FieldPath::from_reference("outer..leaf").is_err());
 }

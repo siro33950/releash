@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 
 use crate::domain::workflow::{
-    DiagnosticsDirectory, FacetPath, LuaModuleName, ManagedWorktree, RepositoryLayer,
+    DiagnosticsDirectory, LuaModuleName, ManagedWorktree, PromptPath, RepositoryLayer,
     WorkflowDirectory,
 };
 
-/// workflow 定義か Facet のファイルがある層。
+/// workflow 定義か PromptFile のファイルがある層。
 ///
-/// 並びは、層を探す順である。同じ名前の定義か同じパスの Facet が複数の層にあるときは、
+/// 並びは、層を探す順である。同じ名前の定義か同じパスの PromptFile が複数の層にあるときは、
 /// 先に並ぶ層（近い層）のものが使われる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DefinitionOrigin {
@@ -64,8 +64,8 @@ impl OriginDirectory {
         })
     }
 
-    /// このディレクトリの、Facet のパス `path` のファイルを表す。
-    pub fn facet(&self, path: &FacetPath) -> OriginFile {
+    /// このディレクトリの、PromptFile のパス `path` のファイルを表す。
+    pub fn prompt(&self, path: &PromptPath) -> OriginFile {
         OriginFile {
             directory: self.clone(),
             relative_path: path.as_str().into(),
@@ -82,9 +82,9 @@ impl OriginDirectory {
     }
 }
 
-/// 対象の worktree について、workflow 定義、部品、Facet を探す層の並び。
+/// 対象の worktree について、workflow 定義、部品、PromptFile を探す層の並び。
 ///
-/// 一覧、詳細、起動、診断、起動メニュー、Lua の `require`、Facet の参照は、どれも同じ対象の同じ並びを使う。
+/// 一覧、詳細、起動、診断、起動メニュー、Lua の `require`、PromptFile の参照は、どれも同じ対象の同じ並びを使う。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinitionOrigins {
     /// 対象の worktree。worktree を対象にしないときは None。
@@ -195,10 +195,10 @@ impl DefinitionOrigins {
     }
 }
 
-/// 層のディレクトリからの相対パスで指す、定義か Facet のファイル。
+/// 層のディレクトリからの相対パスで指す、定義か PromptFile のファイル。
 ///
 /// 相対パスは、層のディレクトリの外を指さない。`OriginDirectory::child` と
-/// `OriginDirectory::facet` だけが作る。
+/// `OriginDirectory::prompt` だけが作る。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OriginFile {
     directory: OriginDirectory,

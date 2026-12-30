@@ -287,7 +287,7 @@ pub(crate) mod reconciliation_tests {
         store: &Arc<LocalEventStore>,
         dir: &std::path::Path,
     ) -> Result<wf::ExecutionTreeId, wf::WorkflowError> {
-        let workflow = wf::parse_workflow_yaml("name: review\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: review.md}}}").unwrap();
+        let workflow = wf::parse_workflow_yaml("name: review\ndescription: test\nnodes:\n  main: {session: {provider: codex, prompts: {user: [review.md]}}}").unwrap();
         let origins = wf::DefinitionOrigins::new(
             wf::WorkflowDirectory::new(dir.to_owned()),
             wf::builtin_directory(),
@@ -307,8 +307,8 @@ pub(crate) mod reconciliation_tests {
 description: test
 nodes:
   main: {fanout: {children: [one, two]}}
-  one: {session: {provider: codex, facets: {instruction: one.md}}}
-  two: {session: {provider: codex, facets: {instruction: two.md}}}",
+  one: {session: {provider: codex, prompts: {user: [one.md]}}}
+  two: {session: {provider: codex, prompts: {user: [two.md]}}}",
         )
         .unwrap();
         let origins = wf::DefinitionOrigins::new(
@@ -332,7 +332,7 @@ nodes:
             panic!("expected review session")
         };
         repository
-            .find_started_facets(&tree)
+            .find_started_prompts(&tree)
             .await
             .unwrap()
             .session_leaf_launch(&candidate)
@@ -340,7 +340,7 @@ nodes:
     }
 
     #[tokio::test]
-    async fn test_facetの固定_編集後の実行と削除後に復元した実行で開始時の本文を使い分ける() {
+    async fn test_promptの固定_編集後の実行と削除後に復元した実行で開始時の本文を使い分ける() {
         // Given
         let (dir, store) = open_store();
         let archives = wf::ExecutionTreeArchiveFactRepository::new(store.clone());
@@ -508,13 +508,13 @@ nodes:
         // Given
         let (dir, store) = open_store();
         let mut workflow = wf::parse_workflow_yaml(
-            "name: large\ndescription: test\nnodes:\n  main: {command: echo}",
+            "name: large\ndescription: test\nnodes:\n  main: {command: {run: echo}}",
         )
         .unwrap();
-        let wf::NodeKind::Command(spec) = &mut workflow.nodes[0].kind else {
+        let wf::NodeKind::Command { spec, .. } = &mut workflow.nodes[0].kind else {
             unreachable!()
         };
-        spec.command = "x".repeat(MAX_BATCH_DECODED_BYTES);
+        spec.run = "x".repeat(MAX_BATCH_DECODED_BYTES);
         let origins = wf::DefinitionOrigins::new(
             wf::WorkflowDirectory::new(dir.path().to_owned()),
             wf::builtin_directory(),
@@ -537,15 +537,24 @@ nodes:
     async fn test_実行開始_fanoutの事実の合計が追記の上限を超えても全件記録する() {
         for (count, description_bytes) in [
             (MAX_BATCH_EVENTS - 1, 4),
-            (MAX_BATCH_EVENTS - 2, MAX_BATCH_DECODED_BYTES - 512 * 1024),
-            (MAX_BATCH_EVENTS - 1, MAX_BATCH_DECODED_BYTES - 512 * 1024),
+            (
+                MAX_BATCH_EVENTS - 2,
+                MAX_BATCH_DECODED_BYTES - 2 * 1024 * 1024,
+            ),
+            (
+                MAX_BATCH_EVENTS - 1,
+                MAX_BATCH_DECODED_BYTES - 2 * 1024 * 1024,
+            ),
         ] {
             // Given
             let (_dir, store) = open_store();
-            let items = vec!["item"; count].join(", ");
-            let mut workflow = wf::parse_workflow_yaml(&format!(
-                "name: many\ndescription: test\nnodes:\n  main: {{fanout: {{items: [{items}], children: [work]}}}}\n  work: {{input: [item], command: echo}}"
-            )).unwrap();
+            let children = (0..=count).map(|i| format!("work{i}")).collect::<Vec<_>>();
+            let nodes = children
+                .iter()
+                .map(|name| format!("  {name}: {{command: {{run: echo}}}}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut workflow=wf::parse_workflow_yaml(&format!("name: many\ndescription: test\nnodes:\n  main: {{fanout: {{children: [{}]}}}}\n{nodes}",children.join(", "))).unwrap();
             workflow.description = "x".repeat(description_bytes);
             // When
             let tree =
@@ -558,7 +567,7 @@ nodes:
                     .iter()
                     .filter(|record| matches!(record.fact, NodeFact::Started(_)))
                     .count(),
-                count + 1
+                count + 2
             );
         }
     }
@@ -569,10 +578,29 @@ nodes:
         // Given
         let (dir, store) = open_store();
         std::fs::write(dir.path().join("review.md"), "review").unwrap();
-        let items = vec!["item"; MAX_BATCH_EVENTS].join(", ");
-        let workflow = wf::parse_workflow_yaml(&format!(
-            "name: many\ndescription: test\nnodes:\n  main: {{fanout: {{items: [{items}], children: [empty]}}}}\n  empty: {{input: [item], fanout: {{items: [], children: [work]}}}}\n  work: {{input: [item], session: {{provider: codex, facets: {{instruction: review.md}}}}}}"
-        )).unwrap();
+        let depth = 8;
+        let names = (0..MAX_BATCH_EVENTS.div_ceil(depth))
+            .map(|i| format!("branch{i}"))
+            .collect::<Vec<_>>();
+        let nodes = names
+            .iter()
+            .flat_map(|name| {
+                (0..depth).map(move |level| {
+                    let child = if level + 1 == depth {
+                        String::new()
+                    } else {
+                        format!("{name}_{}", level + 1)
+                    };
+                    format!("  {name}_{level}: {{fanout: {{children: [{child}]}}}}")
+                })
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let roots = names
+            .iter()
+            .map(|name| format!("{name}_0"))
+            .collect::<Vec<_>>();
+        let workflow=wf::parse_workflow_yaml(&format!("name: many\ndescription: test\nnodes:\n  main: {{fanout: {{children: [{}]}}}}\n{nodes}\n  work: {{session: {{provider: codex, prompts: {{user: [review.md]}}}}}}",roots.join(", "))).unwrap();
         let origins = wf::DefinitionOrigins::new(
             wf::WorkflowDirectory::new(dir.path().to_owned()),
             wf::builtin_directory(),
@@ -611,7 +639,7 @@ nodes:
         let (dir, store) = open_store();
         std::fs::write(dir.path().join("review.md"), "review").unwrap();
         let workflow = wf::parse_workflow_yaml(
-            "name: review\ndescription: test\nnodes:\n  main: {fanout: {items: [], children: [work]}}\n  work: {input: [item], session: {provider: codex, facets: {instruction: review.md}}}",
+            "name: review\ndescription: test\nnodes:\n  main: {fanout: {children: [empty]}}\n  empty: {fanout: {children: []}}\n  work: {input: [item], session: {provider: codex, prompts: {user: [review.md]}}}",
         ).unwrap();
         let origins = wf::DefinitionOrigins::new(
             wf::WorkflowDirectory::new(dir.path().to_owned()),
@@ -657,7 +685,7 @@ nodes:
         std::fs::write(dir.path().join("review.md"), "review").unwrap();
         let db = rusqlite::Connection::open(StoreLayout::new(dir.path()).database_path()).unwrap();
         db.execute_batch("CREATE TRIGGER fail_child BEFORE INSERT ON node_events WHEN NEW.seq = 2 BEGIN SELECT RAISE(ABORT, 'child failure'); END;").unwrap();
-        let workflow = wf::parse_workflow_yaml("name: review\ndescription: test\nnodes:\n  main: {fanout: {children: [work]}}\n  work: {session: {provider: codex, facets: {instruction: review.md}}}").unwrap();
+        let workflow = wf::parse_workflow_yaml("name: review\ndescription: test\nnodes:\n  main: {fanout: {children: [work]}}\n  work: {session: {provider: codex, prompts: {user: [review.md]}}}").unwrap();
         let origins = wf::DefinitionOrigins::new(
             wf::WorkflowDirectory::new(dir.path().to_owned()),
             wf::builtin_directory(),
@@ -697,7 +725,7 @@ nodes:
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(events, [(1, "main".to_owned()), (2, "one".to_owned())]);
-        let facets = db
+        let prompts = db
             .prepare("SELECT path, body FROM started_facets ORDER BY path")
             .unwrap()
             .query_map([], |row| {
@@ -707,7 +735,7 @@ nodes:
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(
-            facets,
+            prompts,
             [
                 ("one.md".to_owned(), "first".to_owned()),
                 ("two.md".to_owned(), "second".to_owned())
@@ -716,14 +744,14 @@ nodes:
     }
 
     #[tokio::test]
-    async fn test_facetの固定_旧定義の木だけを読み込めない実行としてアーカイブできる() {
+    async fn test_promptの固定_旧定義の木だけを読み込めない実行としてアーカイブできる() {
         // Given
         let (dir, store) = open_store();
         std::fs::write(dir.path().join("review.md"), "current").unwrap();
         let old = start_review(&store, dir.path()).await.unwrap();
         let current = start_review(&store, dir.path()).await.unwrap();
         let db = rusqlite::Connection::open(StoreLayout::new(dir.path()).database_path()).unwrap();
-        db.execute("UPDATE node_events SET detail = json_remove(detail, '$.root.definition.facets_fixed') WHERE tree_id = ?1 AND seq = 1", [old.as_str()]).unwrap();
+        db.execute("UPDATE node_events SET detail = json_remove(detail, '$.root.definition.prompts_fixed') WHERE tree_id = ?1 AND seq = 1", [old.as_str()]).unwrap();
         db.execute(
             "DELETE FROM started_facets WHERE tree_id = ?1",
             [old.as_str()],
@@ -758,12 +786,12 @@ nodes:
     }
 
     #[tokio::test]
-    async fn test_facetの固定_本文の記録に失敗すると開始の事実も残らない() {
+    async fn test_promptの固定_本文の記録に失敗すると開始の事実も残らない() {
         // Given
         let (dir, store) = open_store();
         std::fs::write(dir.path().join("review.md"), "review").unwrap();
         let db = rusqlite::Connection::open(StoreLayout::new(dir.path()).database_path()).unwrap();
-        db.execute_batch("CREATE TRIGGER fail_facets BEFORE INSERT ON started_facets BEGIN SELECT RAISE(ABORT, 'facet failure'); END;").unwrap();
+        db.execute_batch("CREATE TRIGGER fail_prompts BEFORE INSERT ON started_facets BEGIN SELECT RAISE(ABORT, 'prompt failure'); END;").unwrap();
 
         // When
         let result = start_review(&store, dir.path()).await;
@@ -1506,7 +1534,7 @@ pub(crate) mod terminal_fact_tests {
         ))
         .unwrap();
         let root = started_root(
-            "name: command\ndescription: test\nnodes:\n  main: {command: 'true'}\n",
+            "name: command\ndescription: test\nnodes:\n  main: {command: {run: 'true'}}\n",
             NodeKindName::Command,
         );
         append_fact_batch_for_seed(&store, &[root], 1000, "start-root").unwrap();
@@ -1638,7 +1666,7 @@ pub(crate) mod terminal_fact_tests {
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let root = started_root("name: wf\ndescription: test\nnodes:\n  main:\n    session: {provider: codex}\n    completion: {require: approval}\n", NodeKindName::Session);
+        let root = started_root("name: wf\ndescription: test\nnodes:\n  main:\n    session: {provider: codex}\n    approval: true\n", NodeKindName::Session);
         append_fact_batch_for_seed(&store, &[root], 1000, "start-root").unwrap();
 
         let root = read_tree_records(&store, TREE).await.unwrap()[0]
@@ -1882,7 +1910,7 @@ pub(crate) mod terminal_fact_tests {
         ))
         .unwrap();
         let (mut meta, mut fact) = started_root(
-            "name: wf\ndescription: test\nnodes:\n  main: {command: true}",
+            "name: wf\ndescription: test\nnodes:\n  main: {command: {run: 'true'}}",
             NodeKindName::Command,
         );
         meta.node_name = "renamed".into();
@@ -2154,7 +2182,7 @@ pub async fn test_復旧の読取_開始事実のない記録を破損として�
 }
 
 #[tokio::test]
-async fn test_facetの固定_再接続後も本文は専用の読取だけで取得し不正なパスを拒否する() {
+async fn test_promptの固定_再接続後も本文は専用の読取だけで取得し不正なパスを拒否する() {
     use releashd::test_support::integration::persistence::StoreLayout;
     use releashd::test_support::integration::workflow::{self as wf, ExecutionTreeRepository};
     // Given
@@ -2168,7 +2196,7 @@ async fn test_facetの固定_再接続後も本文は専用の読取だけで取
     };
     let store = open();
     let path = "facets/instructions/policy-confirmation.md";
-    let workflow = wf::parse_workflow_yaml(&format!("name: review\ndescription: test\nnodes:\n  main: {{session: {{provider: codex, facets: {{instruction: {path}}}}}}}")).unwrap();
+    let workflow = wf::parse_workflow_yaml(&format!("name: review\ndescription: test\nnodes:\n  main: {{session: {{provider: codex, prompts: {{user: [{path}]}}}}}}")).unwrap();
     let started = wf::persist_started_workflow(&store, workflow, "/repo", "/repo".into()).await;
     let id = wf::ExecutionTreeId::new(&started.id).unwrap();
     drop(store);
@@ -2181,11 +2209,14 @@ async fn test_facetの固定_再接続後も本文は専用の読取だけで取
     // Then
     assert_eq!(reopened.query_count(), queries + 1);
     // When
-    let facets = repository.find_started_facets(&tree).await.unwrap();
+    let prompts = repository.find_started_prompts(&tree).await.unwrap();
 
     // Then
     let body = std::fs::read_to_string(wf::builtin_directory().join(path)).unwrap();
-    assert_eq!(facets.contents()[&wf::FacetPath::new(path).unwrap()], body);
+    assert_eq!(
+        prompts.contents()[&wf::PromptPath::new(path).unwrap()],
+        body
+    );
     let db =
         rusqlite::Connection::open(StoreLayout::new(directory.path()).database_path()).unwrap();
     let detail: String = db
@@ -2203,8 +2234,9 @@ async fn test_facetの固定_再接続後も本文は専用の読取だけで取
     // Then
     assert!(tree.is_active());
     assert!(matches!(
-        repository.find_started_facets(&tree).await,
-        Err(wf::WorkflowError::Technical(_))
+        repository.find_started_prompts(&tree).await,
+        Err(wf::WorkflowError::Technical(wf::WorkflowTechnicalFailure::Store(failure)))
+            if matches!(failure.source, releashd::test_support::integration::platform::StorageFailureSource::Query(LocalEventQueryError::Corrupt { .. }))
     ));
 
     // When

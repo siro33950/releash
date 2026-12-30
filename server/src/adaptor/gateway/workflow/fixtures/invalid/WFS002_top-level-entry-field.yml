@@ -1,5 +1,0 @@
-description: entry does not belong to WorkflowDefinition
-entry: main
-nodes:
-  main:
-    command: printf done

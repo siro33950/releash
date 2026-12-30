@@ -1,0 +1,4 @@
+description: top level external event
+external_event: main
+nodes:
+  main: {command: {run: echo}}

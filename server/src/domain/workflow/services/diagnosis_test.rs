@@ -1,19 +1,19 @@
 use super::*;
-use crate::domain::workflow::value_objects::diagnostic::{DiagnosticFacet, Severity};
+use crate::domain::workflow::value_objects::diagnostic::{DiagnosticPrompt, Severity};
 use crate::domain::workflow::{
-    services::facet_loading::FacetLocations, DefinitionOrigins, DiagnosticsDirectory, Facet,
-    FacetKind, FacetPath, FacetRefs, NodeDefinition, NodeKind, ParsedDefinition, SessionSpec,
-    WorkflowDefinitionContent, WorkflowDirectory,
+    services::prompt_loading::PromptLocations, DefinitionOrigins, DiagnosticsDirectory,
+    NodeDefinition, NodeKind, ParsedDefinition, PromptFile, PromptKind, PromptPath, SessionPrompts,
+    SessionSpec, WorkflowDefinitionContent, WorkflowDirectory,
 };
 
 #[test]
-fn test_ファセット診断_同梱情報と不正な変数の診断に参照欄の種類と対象ファイルを付ける() {
+fn test_指示の診断_波括弧を許し同梱情報に種類とファイルを付ける() {
     // Given
     let origins = DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into());
     let [user, builtin]: [_; 2] = origins.directories().try_into().unwrap();
     let catalog = WorkflowCatalog::new(vec![user.child("sample.yml").unwrap()]);
-    let path = FacetPath::new("facets/policies/coding.md").unwrap();
-    let file = builtin.facet(&path);
+    let path = PromptPath::new("facets/policies/coding.md").unwrap();
+    let file = builtin.prompt(&path);
     let definitions = [WorkflowDefinition::restore(
         catalog.get("sample").unwrap().clone(),
         |_| ParsedDefinition::Valid {
@@ -21,13 +21,16 @@ fn test_ファセット診断_同梱情報と不正な変数の診断に参照�
                 name: "sample".into(),
                 nodes: vec![NodeDefinition {
                     name: "main".into(),
-                    kind: NodeKind::Session(SessionSpec {
-                        facets: FacetRefs {
-                            instruction: Some(path.as_str().into()),
+                    kind: NodeKind::Session {
+                        spec: SessionSpec {
+                            prompts: SessionPrompts {
+                                user: vec![path.as_str().into()],
+                                ..Default::default()
+                            },
                             ..Default::default()
                         },
-                        ..Default::default()
-                    }),
+                        artifact: None,
+                    },
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -35,8 +38,11 @@ fn test_ファセット診断_同梱情報と不正な変数の診断に参照�
             node_spans: Default::default(),
         },
     )];
-    let facets = FacetLocations::new(&origins, vec![(path, [file.origin()].into())])
-        .resolve(vec![Facet::restore(file.clone(), "{{spec..b}}".into())])
+    let prompts = PromptLocations::new(&origins, vec![(path, [file.origin()].into())])
+        .resolve(vec![PromptFile::restore(
+            file.clone(),
+            "{{spec..b}}".into(),
+        )])
         .unwrap();
 
     // When
@@ -46,22 +52,27 @@ fn test_ファセット診断_同梱情報と不正な変数の診断に参照�
         false,
         &catalog,
         &definitions,
-        &facets,
+        &prompts,
     );
 
     // Then
-    let expected = DiagnosticFacet {
-        kind: FacetKind::Instruction,
+    let expected = DiagnosticPrompt {
+        kind: PromptKind::User,
         path: "facets/policies/coding.md".into(),
     };
-    for (code, severity) in [("FAC000", Severity::Info), ("FAC003", Severity::Error)] {
+    assert!(!result
+        .items
+        .iter()
+        .any(|item| item.severity() == Severity::Error));
+    {
+        let (code, severity) = ("WFI002", Severity::Info);
         let item = result
             .items
             .iter()
-            .find(|item| item.code == code)
+            .find(|item| item.code() == code)
             .expect(code);
-        assert_eq!(item.severity, severity);
-        assert_eq!(item.facet.as_ref(), Some(&expected));
+        assert_eq!(item.severity(), severity);
+        assert_eq!(item.prompt.as_ref(), Some(&expected));
         assert_eq!(item.file.as_ref(), Some(&file));
     }
 }
@@ -86,7 +97,7 @@ fn test_診断対象_隠れた同梱定義の重複はアプリだけで数え�
             node_spans: Default::default(),
         },
     )];
-    let facets = FacetLocations::new(&origins, vec![])
+    let prompts = PromptLocations::new(&origins, vec![])
         .resolve(vec![])
         .unwrap();
     // When
@@ -96,7 +107,7 @@ fn test_診断対象_隠れた同梱定義の重複はアプリだけで数え�
         false,
         &catalog,
         &definitions,
-        &facets,
+        &prompts,
     );
     let specified = report(
         &WorkflowDiagnosticsTarget::Directory(DiagnosticsDirectory::new("/user".into()).unwrap()),
@@ -104,7 +115,7 @@ fn test_診断対象_隠れた同梱定義の重複はアプリだけで数え�
         false,
         &catalog,
         &definitions,
-        &facets,
+        &prompts,
     );
     // Then
     for result in [&applied, &specified] {
@@ -131,7 +142,7 @@ fn test_信用の診断_読まない層があるときだけ理由を示す() {
     ] {
         let tree = ManagedWorktree::new("/wt".into(), "/repo".into(), trust);
         let origins = base.for_worktree(&tree);
-        let facets = FacetLocations::new(&origins, vec![])
+        let prompts = PromptLocations::new(&origins, vec![])
             .resolve(vec![])
             .unwrap();
         // When
@@ -141,13 +152,13 @@ fn test_信用の診断_読まない層があるときだけ理由を示す() {
             present,
             &WorkflowCatalog::new(vec![]),
             &[],
-            &facets,
+            &prompts,
         );
         // Then
         assert_eq!(result.total().info_count, infos);
         if infos == 1 {
-            assert_eq!(result.items[0].code, "WFI001");
-            assert_eq!(result.items[0].message,"リポジトリ '/repo' を信用していないため、'/wt/.releash' の定義とファセットを読んでいません");
+            assert_eq!(result.items[0].code(), "WFI001");
+            assert_eq!(result.items[0].message,"リポジトリ '/repo' を信用していないため、'/wt/.releash' の定義と prompts のファイルを読んでいません");
         }
     }
 }

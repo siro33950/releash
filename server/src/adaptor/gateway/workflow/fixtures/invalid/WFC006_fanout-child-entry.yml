@@ -1,8 +1,0 @@
-description: fanout child cannot be the workflow root
-nodes:
-  main:
-    command: echo work
-  dispatch:
-    fanout:
-      children:
-      - main

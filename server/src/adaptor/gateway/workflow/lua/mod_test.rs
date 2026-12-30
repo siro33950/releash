@@ -20,7 +20,6 @@ fn test_lua参照パス_分岐とルートを正しい段順に復元する() {
         SourceDraft::Request.path(),
         SourceDraft::Items.path(),
     ] {
-        assert!(paths.is_root(root));
         assert!(paths.fields(root).is_empty());
     }
     assert_eq!(SourceDraft::Request.path(), SourcePaths::REQUEST);
@@ -74,6 +73,7 @@ fn test_lua参照パス_深いチェーンを線形に保持してarena上限で
             source: "review.lua".to_string(),
             line: 4,
         };
+        let roots = host.source_paths.parents.len() + 1;
         let depth = MAX_HOST_ARENA_ENTRIES - host.arena_entries();
         for _ in 0..depth {
             let LuaData::Handle(next) = host.index(&current, "field", location.clone()).unwrap()
@@ -83,111 +83,18 @@ fn test_lua参照パス_深いチェーンを線形に保持してarena上限で
             current = next;
         }
         let path = host.sources[current.index].path();
-        assert_eq!(host.source_paths.parents.len(), depth + 3);
+        assert_eq!(host.source_paths.parents.len(), depth + roots);
         assert_eq!(host.source_paths.fields(path), vec!["field"; depth]);
         let error = host.index(&current, "field", location.clone()).unwrap_err();
         assert_eq!(error.category, "WFS010");
         assert_eq!(error.location, Some(location));
         assert_eq!(host.arena_entries(), MAX_HOST_ARENA_ENTRIES);
-        assert_eq!(host.source_paths.parents.len(), depth + 3);
-    }
-}
-
-#[test]
-fn test_lua容量検査_一件と述語サイズの追加は上限ちょうどまで受理する() {
-    // Given
-    let location = LuaSourceLocation {
-        source: "budget.lua".to_string(),
-        line: 7,
-    };
-    for additional in [1, 7] {
-        for (total, accepted) in [(99_999, true), (100_000, true), (100_001, false)] {
-            let mut host = WorkflowLuaHost::new();
-            let current = total - additional;
-            host.predicate_entries = current - host.arena_entries();
-            // When
-            let result = host.ensure_arena_budget(additional, &location);
-            // Then
-            assert_eq!(host.arena_entries(), current);
-            if accepted {
-                assert!(result.is_ok(), "{current} + {additional}: {result:?}");
-            } else {
-                let error = result.unwrap_err();
-                assert_eq!(error.category, "WFS010");
-                assert_eq!(
-                    error.message,
-                    "Lua definition exceeded the limit of 100000 builder values"
-                );
-                assert_eq!(error.field, None);
-                assert_eq!(error.location, Some(location.clone()));
-            }
-        }
-    }
-}
-
-#[test]
-fn test_lua容量検査_追加件数の算術上限を超えても拒否する() {
-    // Given
-    let host = WorkflowLuaHost::new();
-    let location = LuaSourceLocation {
-        source: "budget.lua".to_string(),
-        line: 3,
-    };
-    // When
-    let error = host.ensure_arena_budget(usize::MAX, &location).unwrap_err();
-    // Then
-    assert_eq!(error.category, "WFS010");
-    assert_eq!(
-        error.message,
-        "Lua definition exceeded the limit of 100000 builder values"
-    );
-    assert_eq!(error.field, None);
-    assert_eq!(error.location, Some(location));
-}
-
-#[test]
-fn test_lua容量検査_空述語と入口の容量エラーの優先順位を保つ() {
-    // Given
-    let location = LuaSourceLocation {
-        source: "budget.lua".to_string(),
-        line: 3,
-    };
-    for function in [FN_ALL, FN_ANY] {
-        for (current, code, message) in [
-            (
-                99_999,
-                "WFS002",
-                "predicate and/or must contain at least one element",
-            ),
-            (
-                100_000,
-                "WFS010",
-                "Lua definition exceeded the limit of 100000 builder values",
-            ),
-        ] {
-            let mut host = WorkflowLuaHost::new();
-            host.predicate_entries = current - host.arena_entries();
-            // When
-            let error = host
-                .call(
-                    function,
-                    vec![LuaData::Table(LuaTableData::default())],
-                    location.clone(),
-                )
-                .unwrap_err();
-            // Then
-            assert_eq!(error.category, code);
-            assert_eq!(error.message, message);
-            assert_eq!(error.location, Some(location.clone()));
-            assert_eq!(error.field, None);
-            assert_eq!(host.arena_entries(), current);
-            assert!(host.predicates.is_empty());
-        }
+        assert_eq!(host.source_paths.parents.len(), depth + roots);
     }
 }
 
 use crate::domain::workflow as wf;
-use crate::domain::workflow::{Rule, WorkflowDefinitionContent};
+use crate::domain::workflow::WorkflowDefinitionContent;
 
 fn load_with_limits(
     name: &str,
@@ -205,8 +112,8 @@ fn load(source: &str) -> Result<LuaWorkflowDefinition, LuaWorkflowError> {
 fn test_lua未消費参照_sequenceのchildの予約fieldを受理する() {
     // Given
     let source = r#"local r = require('releash')
-local c = r.command{ name = 'check', command = 'true' }
-local s = r.sequence{ children = { r.child{ node = c } } }
+local c = r.command{ name = 'check', run = 'true' }
+local s = r.sequence{ children = { r.child{node=c,next=r.exit} } }
 local ref = s.check.ok
 return r.workflow{ description = 'example', main = s }
 "#;
@@ -215,7 +122,7 @@ return r.workflow{ description = 'example', main = s }
     let loaded = load(source).unwrap();
 
     // Then
-    wf::validation::validate(&loaded.workflow).unwrap();
+    assert!(wf::validation::validate_all(&loaded.workflow).is_empty());
 }
 
 #[test]
@@ -225,9 +132,9 @@ fn test_lua未消費参照_入れ子のsequenceとartifactの多段fieldを受�
 local result = r.schema.object{ properties = {
   nested = r.schema.object{ properties = { passed = r.schema.boolean() } },
 } }
-local c = r.command{ name = 'check', command = 'true', artifact = result }
-local s = r.sequence{ name = 'part', children = { r.child{ node = c } } }
-local main = r.sequence{ children = { r.child{ node = s } } }
+local c = r.command{ name = 'check', run = 'true', artifact = result }
+local s = r.sequence{ name = 'part', children = { r.child{ node = c,next=r.exit } } }
+local main = r.sequence{ children = { r.child{ node = s,next=r.exit } } }
 local ref = main.part.check.nested.passed
 return r.workflow{ description = 'example', main = main }
 "#;
@@ -236,7 +143,7 @@ return r.workflow{ description = 'example', main = main }
     let loaded = load(source).unwrap();
 
     // Then
-    wf::validation::validate(&loaded.workflow).unwrap();
+    assert!(wf::validation::validate_all(&loaded.workflow).is_empty());
 }
 
 #[test]
@@ -245,8 +152,8 @@ fn test_lua未消費参照_sequenceの未使用のfieldは定義に含めない(
     for path in ["s.missing.ok", "s.check.missing", "s.check.ok.missing"] {
         let source = format!(
             r#"local r = require('releash')
-local c = r.command{{ name = 'check', command = 'true' }}
-local s = r.sequence{{ children = {{ r.child{{ node = c }} }} }}
+local c = r.command{{ name = 'check', run = 'true' }}
+local s = r.sequence{{ children = {{ r.child{{ node = c,next=r.exit }} }} }}
 local ref = {path}
 return r.workflow{{ description = 'example', main = s }}
 "#
@@ -263,9 +170,9 @@ return r.workflow{{ description = 'example', main = s }}
 fn test_lua未消費参照_mainから到達しないdraftは検証しない() {
     // Given
     let source = r#"local r = require('releash')
-local draft = r.command{ name = 'draft', command = 'true' }
+local draft = r.command{ name = 'draft', run = 'true' }
 local ref = draft.missing
-return r.workflow{ description = 'example', main = r.command{ command = 'true' } }
+return r.workflow{ description = 'example', main = r.command{ run = 'true' } }
 "#;
 
     // When
@@ -273,14 +180,14 @@ return r.workflow{ description = 'example', main = r.command{ command = 'true' }
 
     // Then
     assert_eq!(loaded.workflow.nodes.len(), 1);
-    wf::validation::validate(&loaded.workflow).unwrap();
+    assert!(wf::validation::validate_all(&loaded.workflow).is_empty());
 }
 
 #[test]
 fn test_lua未消費参照_fanoutのchildの未配線参照を従来どおり受理する() {
     // Given
     let source = r#"local r = require('releash')
-local c = r.command{ name = 'check', command = 'true' }
+local c = r.command{ name = 'check', run = 'true' }
 local ref = c.ok
 return r.workflow{ description = 'example', main = r.fanout{ children = { r.child{ node = c } } } }
 "#;
@@ -289,7 +196,7 @@ return r.workflow{ description = 'example', main = r.fanout{ children = { r.chil
     let loaded = load(source).unwrap();
 
     // Then
-    wf::validation::validate(&loaded.workflow).unwrap();
+    assert!(wf::validation::validate_all(&loaded.workflow).is_empty());
 }
 
 #[test]
@@ -310,7 +217,7 @@ fn test_lua未消費参照_未使用のinputは定義に含めない() {
             r#"local r = require('releash')
 local input = r.input('data'{contract})
 local ref = input.{field}
-return r.workflow{{ description = 'example', main = r.command{{ command = 'true' }} }}
+return r.workflow{{ description = 'example', main = r.command{{ run = 'true' }} }}
 "#
         );
 
@@ -327,15 +234,15 @@ fn test_lua未消費参照_fanoutの名前キーと添字キーと入れ子を�
     // Given
     for (items, path) in [
         ("", "main.fan.check.ok"),
-        ("items = {'one'},", "main.fan['0'].ok"),
-        ("items = {'one'},", "main.fan['100'].ok"),
+        ("input={r.input('list')},", "main.fan['0'].ok"),
+        ("input={r.input('list')},", "main.fan['100'].ok"),
         ("", "main.fan"),
     ] {
         let source = format!(
             r#"local r = require('releash')
-local c = r.command{{ name = 'check', command = 'true', input = {{ r.input('item') }} }}
+local c = r.command{{ name = 'check', run = 'true', input = {{ r.input('item') }} }}
 local fan = r.fanout{{ name = 'fan', {items} children = {{ r.child{{ node = c }} }} }}
-local main = r.sequence{{ children = {{ r.child{{ node = fan }} }} }}
+local main = r.sequence{{ children = {{ r.child{{ node = fan,next=r.exit }} }} }}
 local ref = {path}
 return r.workflow{{ description = 'example', main = main }}
 "#
@@ -354,12 +261,12 @@ fn test_lua未消費参照_fanoutの未使用のfieldは定義に含めない() 
     // Given
     for (items, path) in [
         ("", "fan.missing.ok"),
-        ("items = {'one'},", "fan['007'].ok"),
+        ("input={r.input('list')},", "fan['007'].ok"),
         ("", "fan.check.ok.missing"),
     ] {
         let source = format!(
             r#"local r = require('releash')
-local c = r.command{{ name = 'check', command = 'true' }}
+local c = r.command{{ name = 'check', run = 'true' }}
 local fan = r.fanout{{ {items} children = {{ r.child{{ node = c }} }} }}
 local ref = {path}
 return r.workflow{{ description = 'example', main = fan }}
@@ -373,469 +280,32 @@ return r.workflow{{ description = 'example', main = fan }}
     }
 }
 
-const PREDICATE_SOURCE: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/src/adaptor/gateway/workflow/fixtures/valid/predicate-routing.lua"
-));
-const PREDICATE_EXPRESSION: &str = "r.all{ judge.passed, r.any{ judge.clean, judge.skipped } }";
-
 #[test]
-fn test_lua参照解決_三つの利用箇所で参照起点と位置と容量計上を保持する() {
+fn test_lua定義_削除した関数で遷移や条件を定義できない() {
     // Given
-    for value in ["source", "producer", "input"] {
-        for (builder, expression) in [
-            (
-                "child",
-                format!("r.child{{ node = producer, inputs = {{ data = {value} }} }}"),
-            ),
-            (
-                "switch",
-                format!("r.switch{{ on = {value}, cases = {{ yes = producer }} }}"),
-            ),
-            (
-                "when",
-                format!("r.when{{ on = {value}, on_true = producer, next = producer }}"),
-            ),
-        ] {
-            let source = format!(
-                r#"local r = require('releash')
-local producer = r.command{{ command = 'true' }}
-local input = r.input('data')
-local source = producer.passed
-return {expression}
-"#
-            );
-            // When
-            let evaluation = evaluate(
-                LuaEvaluationRequest {
-                    source_name: "sources.lua",
-                    source: &source,
-                    limits: LuaLimits::default(),
-                },
-                WorkflowLuaHost::new(),
-            );
-            // Then
-            if builder != "child" && value != "source" {
-                let error = evaluation.err().expect("条件には成果物の項目が必要");
-                assert_eq!(error.category.as_deref(), Some("WFS002"));
-                assert_eq!(error.location.unwrap().line, 5);
-                continue;
-            }
-            let evaluation = evaluation.unwrap();
-            let host = evaluation.host;
-            let index = match builder {
-                "child" => {
-                    assert_eq!(evaluation.value, handle(HANDLE_CHILD, 0));
-                    assert_eq!(host.children[0].inputs.len(), 1);
-                    assert_eq!(host.children[0].inputs[0].0, "data");
-                    host.children[0].inputs[0].1
-                }
-                _ => {
-                    assert_eq!(evaluation.value, handle(HANDLE_RULE, 0));
-                    match &host.rules[0] {
-                        RuleDraft::Switch { on, .. } => *on,
-                        RuleDraft::When {
-                            on: Predicate::Ref(index),
-                            ..
-                        } => *index,
-                        other => panic!("{other:?}"),
-                    }
-                }
-            };
-            let added_sources = usize::from(value != "source");
-            assert_eq!(index, if value == "source" { 2 } else { 3 });
-            assert_eq!(host.sources.len(), 3 + added_sources);
-            assert_eq!(host.predicate_entries, 0);
-            assert_eq!(host.arena_entries(), 6 + added_sources);
-            let (root, path, location) = match &host.sources[index] {
-                SourceDraft::Node {
-                    node,
-                    path,
-                    location,
-                } => (SourceRoot::Node(*node), path, location),
-                SourceDraft::Input {
-                    input,
-                    path,
-                    location,
-                } => (SourceRoot::Input(*input), path, location),
-                other => panic!("{other:?}"),
-            };
-            assert_eq!(
-                root,
-                if value == "input" {
-                    SourceRoot::Input(0)
-                } else {
-                    SourceRoot::Node(0)
-                }
-            );
-            let expected_fields: Vec<&str> = if value == "source" {
-                vec!["passed"]
-            } else {
-                vec![]
-            };
-            assert_eq!(host.source_paths.fields(*path), expected_fields);
-            assert_eq!(location.source, "sources.lua");
-            assert_eq!(location.line, if value == "source" { 4 } else { 5 });
-        }
-    }
-}
-
-fn predicate_budget_host(expression: &str) -> (WorkflowLuaHost, LuaData) {
-    let source = format!(
-        "local r = require('releash')\n\
-         local judge = r.command{{ command = 'judge' }}\n\
-         local done = r.command{{ command = 'done' }}\n\
-         local fix = r.command{{ command = 'fix' }}\n\
-         local source = judge.passed\n\
-         return {expression}\n"
-    );
-    let evaluation = evaluate(
-        LuaEvaluationRequest {
-            source_name: "budget.lua",
-            source: &source,
-            limits: LuaLimits::default(),
-        },
-        WorkflowLuaHost::new(),
-    )
-    .unwrap();
-    (evaluation.host, evaluation.value)
-}
-
-fn when_arguments(on: LuaData) -> Vec<LuaData> {
-    vec![LuaData::Table(LuaTableData {
-        entries: [
-            ("on", on),
-            ("on_true", handle(HANDLE_NODE, 1)),
-            ("next", handle(HANDLE_NODE, 2)),
-        ]
-        .into_iter()
-        .map(|(key, value)| (LuaTableKey::String(key.to_string()), value))
-        .collect(),
-    })]
-}
-
-#[test]
-fn test_lua述語解決_存在しないhandleは利用箇所のfieldと位置で拒否する() {
-    // Given
-    let location = LuaSourceLocation {
-        source: "missing-predicate.lua".to_string(),
-        line: 7,
-    };
-    for function in [FN_WHEN, FN_ALL, FN_ANY] {
-        let (mut host, _) = predicate_budget_host("source");
-        let before = host.arena_entries();
-        let value = handle(HANDLE_PREDICATE, host.predicates.len());
-        let (arguments, field) = if function == FN_WHEN {
-            (when_arguments(value), "on")
-        } else {
-            (
-                vec![LuaData::Table(LuaTableData {
-                    entries: [(LuaTableKey::Integer(1), value)].into_iter().collect(),
-                })],
-                "predicate element",
-            )
-        };
-
-        // When
-        let error = host
-            .call(function, arguments, location.clone())
-            .unwrap_err();
-
-        // Then
-        assert_eq!(error.category, "WFS002");
-        assert_eq!(
-            error.message,
-            "predicate must be a field reference or an and/or map"
-        );
-        assert_eq!(error.field.as_deref(), Some(field));
-        assert_eq!(error.location, Some(location.clone()));
-        assert_eq!(host.arena_entries(), before);
-        assert_eq!(host.predicate_entries, 0);
-        assert!(host.predicates.is_empty());
-        assert!(host.rules.is_empty());
-    }
-}
-
-#[test]
-fn test_lua単一参照のwhen_rule一件だけ計上してbaseの容量境界を保つ() {
-    // Given
-    let location = LuaSourceLocation {
-        source: "budget.lua".to_string(),
-        line: 7,
-    };
-    for current in [None, Some(99_999), Some(100_000)] {
-        let (mut host, source) = predicate_budget_host("source");
-        let source_index = expect_handle(&source, HANDLE_SOURCE).unwrap();
-        if let Some(current) = current {
-            host.predicate_entries = current - host.arena_entries();
-        }
-        let before = host.arena_entries();
-        let predicate_entries = host.predicate_entries;
-        let sources = host.sources.len();
-
-        // When
-        let result = host.call(FN_WHEN, when_arguments(source), location.clone());
-
-        // Then
-        assert_eq!(host.sources.len(), sources);
-        assert!(host.predicates.is_empty());
-        assert_eq!(host.predicate_entries, predicate_entries);
-        if before < MAX_HOST_ARENA_ENTRIES {
-            assert_eq!(result.unwrap(), handle(HANDLE_RULE, 0));
-            assert_eq!(host.arena_entries(), before + 1);
-            assert_eq!(host.rules.len(), 1);
-            let RuleDraft::When {
-                on,
-                on_true,
-                next,
-                predicate_size,
-            } = &host.rules[0]
-            else {
-                panic!("expected when rule");
-            };
-            assert_eq!(*on, Predicate::Ref(source_index));
-            assert_eq!(*predicate_size, 1);
-            assert_eq!((*on_true, *next), (1, 2));
-        } else {
-            let error = result.unwrap_err();
-            assert_eq!(error.category, "WFS010");
-            assert_eq!(
-                error.message,
-                "Lua definition exceeded the limit of 100000 builder values"
-            );
-            assert_eq!(error.field, None);
-            assert_eq!(error.location, Some(location.clone()));
-            assert_eq!(host.arena_entries(), before);
-            assert!(host.rules.is_empty());
-        }
-    }
-}
-
-#[test]
-fn test_lua合成述語_同じsourceの各refと根を計上して上限で拒否する() {
-    // Given
-    let location = LuaSourceLocation {
-        source: "budget.lua".to_string(),
-        line: 7,
-    };
-    for function in [FN_ALL, FN_ANY] {
-        for count in [1, 3] {
-            for remaining in [None, Some(count + 1), Some(count)] {
-                let (mut host, source) = predicate_budget_host("source");
-                let source_index = expect_handle(&source, HANDLE_SOURCE).unwrap();
-                if let Some(remaining) = remaining {
-                    host.predicate_entries =
-                        MAX_HOST_ARENA_ENTRIES - remaining - host.arena_entries();
-                }
-                let before = host.arena_entries();
-                let predicate_entries = host.predicate_entries;
-                let sources = host.sources.len();
-                let arguments = vec![LuaData::Table(LuaTableData {
-                    entries: (1..=count)
-                        .map(|index| (LuaTableKey::Integer(index as i64), source.clone()))
-                        .collect(),
-                })];
-
-                // When
-                let result = host.call(function, arguments, location.clone());
-
-                // Then
-                assert_eq!(host.sources.len(), sources);
-                assert!(host.rules.is_empty());
-                if remaining != Some(count) {
-                    assert_eq!(result.unwrap(), handle(HANDLE_PREDICATE, 0));
-                    assert_eq!(host.arena_entries(), before + count + 1);
-                    assert_eq!(host.predicate_entries, predicate_entries + count + 1);
-                    let refs = vec![Predicate::Ref(source_index); count];
-                    let expected = if function == FN_ALL {
-                        Predicate::And(refs)
-                    } else {
-                        Predicate::Or(refs)
-                    };
-                    assert_eq!(host.predicates, vec![(expected, count + 1)]);
-                } else {
-                    let error = result.unwrap_err();
-                    assert_eq!(error.category, "WFS010");
-                    assert_eq!(
-                        error.message,
-                        "Lua definition exceeded the limit of 100000 builder values"
-                    );
-                    assert_eq!(error.field, None);
-                    assert_eq!(error.location, Some(location.clone()));
-                    assert_eq!(host.arena_entries(), MAX_HOST_ARENA_ENTRIES);
-                    assert!(host.predicates.is_empty());
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn test_lua述語再利用_合成とwhenは複製全体と一件を計上して上限で拒否する() {
-    // Given
-    let location = LuaSourceLocation {
-        source: "budget.lua".to_string(),
-        line: 7,
-    };
-    for function in [FN_ALL, FN_ANY, FN_WHEN] {
-        for remaining in [None, Some(6), Some(5), Some(4)] {
-            let (mut host, value) =
-                predicate_budget_host("r.all{ source, r.any{ source, source } }");
-            let (predicate, size) = host.predicates[1].clone();
-            assert_eq!(size, 5);
-            assert_eq!(host.predicate_entries, 8);
-            if let Some(remaining) = remaining {
-                host.predicate_entries += MAX_HOST_ARENA_ENTRIES - remaining - host.arena_entries();
-            }
-            let before = host.arena_entries();
-            let predicate_entries = host.predicate_entries;
-            let sources = host.sources.len();
-            let arguments = if function == FN_WHEN {
-                when_arguments(value)
-            } else {
-                vec![LuaData::Table(LuaTableData {
-                    entries: [(LuaTableKey::Integer(1), value)].into_iter().collect(),
-                })]
-            };
-
-            // When
-            let result = host.call(function, arguments, location.clone());
-
-            // Then
-            assert_eq!(host.sources.len(), sources);
-            if remaining.is_none_or(|remaining| remaining > size) {
-                assert_eq!(host.arena_entries(), before + size + 1);
-                if function == FN_WHEN {
-                    assert_eq!(result.unwrap(), handle(HANDLE_RULE, 0));
-                    assert_eq!(host.predicate_entries, predicate_entries + size);
-                    assert_eq!(host.predicates.len(), 2);
-                    assert_eq!(host.rules.len(), 1);
-                    let RuleDraft::When {
-                        on,
-                        on_true,
-                        next,
-                        predicate_size,
-                    } = &host.rules[0]
-                    else {
-                        panic!("expected when rule");
-                    };
-                    assert_eq!(*on, predicate);
-                    assert_eq!(*predicate_size, size);
-                    assert_eq!((*on_true, *next), (1, 2));
-                } else {
-                    assert_eq!(result.unwrap(), handle(HANDLE_PREDICATE, 2));
-                    assert_eq!(host.predicate_entries, predicate_entries + size + 1);
-                    assert!(host.rules.is_empty());
-                    let expected = if function == FN_ALL {
-                        Predicate::And(vec![predicate])
-                    } else {
-                        Predicate::Or(vec![predicate])
-                    };
-                    assert_eq!(host.predicates[2], (expected, size + 1));
-                }
-            } else {
-                let error = result.unwrap_err();
-                assert_eq!(error.category, "WFS010");
-                assert_eq!(
-                    error.message,
-                    "Lua definition exceeded the limit of 100000 builder values"
-                );
-                assert_eq!(error.field, None);
-                assert_eq!(error.location, Some(location.clone()));
-                let added = if remaining == Some(size) { size } else { 0 };
-                assert_eq!(host.arena_entries(), before + added);
-                assert_eq!(host.predicate_entries, predicate_entries + added);
-                assert!(host.rules.is_empty());
-                assert_eq!(host.predicates.len(), 2);
-            }
-        }
-    }
-}
-
-#[test]
-fn test_lua述語_不正な要素と自child以外の参照起点を拒否する() {
-    // Given
-    for expression in [
-        "r.all{ true }",
-        "r.any{ 'passed' }",
-        "r.all{ 3 }",
-        "r.any{ {} }",
-        "r.all{ judge.passed, r.any{ false } }",
-        "r.all{ field = judge.passed }",
-        "r.all{ judge.passed, r.any{ done.ok } }",
-        "r.any{ judge.passed, r.request }",
-        "r.all{ judge.passed, r.items }",
-        "r.any{ r.input('value') }",
-        "r.any{ r.input('value', r.schema.object{properties = {passed = r.schema.boolean()}, required = {'passed'}}).passed }",
-        "r.all{ judge }",
-    ] {
-        let source = PREDICATE_SOURCE.replace(PREDICATE_EXPRESSION, expression);
+    for key in ["when", "switch", "all", "any", "next", "loop_guard"] {
+        let source = format!("local r=require('releash') return r.{key}{{}}");
         // When
         let error = load(&source).unwrap_err();
         // Then
-        assert_eq!(error.code, "WFS002", "{expression}: {error:?}");
+        assert_eq!(error.code, "WFS010");
     }
 }
-
 #[test]
-fn test_lua述語_switchのsourceには述語を受理しない() {
-    // Given
-    let source = PREDICATE_SOURCE.replace("r.when{", "r.switch{").replace(
-        "on_true = done, next = fix",
-        "cases = { yes = done }, next = fix",
-    );
-    // When
-    let error = load(&source).unwrap_err();
-    // Then
-    assert_eq!(error.code, "WFS002");
-    assert_eq!(error.message, "field 'on' must be Source");
-}
-
-#[test]
-fn test_lua述語_再利用による展開もarena上限に数える() {
-    // Given
-    let source = r#"local r = require('releash')
-local judge = r.command{ command = 'judge' }
-local predicate = r.all{ judge.ok }
-for i = 1, 30 do predicate = r.all{ predicate, predicate } end
-return r.workflow{ description = 'test', main = judge }
-"#;
-    // When
-    let error = load(source).unwrap_err();
-    // Then
-    assert_eq!(error.code, "WFS010");
-    assert!(error.message.contains("builder values"));
-}
-
-#[test]
-fn test_completion要求_luaのrequire値は承認handleだけを受理する() {
-    // Given
-    for value in ["'approval'", "r.provider.claude"] {
-        let source = format!("local r = require('releash')\nreturn r.workflow{{ description = 'test', main = r.command{{ command = 'true', completion = {{ require = {value} }} }} }}");
-        // When
-        let error = load(&source).unwrap_err();
-        // Then
-        assert_eq!(error.code, "WFS002");
-        assert_eq!(error.message, "completion require must be approval");
-        assert_eq!(error.field.as_deref(), Some("completion"));
-    }
-}
-
-#[test]
-fn test_lua定義_無名の子に親名と添字を付ける() {
+fn test_lua定義_無名の子に識別子と連番を付ける() {
     // Given
     // When
     let loaded = load(
         r#"
 local r = require("releash")
-local first = r.command{ command = "echo first" }
-local second = r.command{ command = "echo second" }
+local first = r.command{ run = "echo first" }
+local second = r.command{ run = "echo second" }
 return r.workflow{
   description = "Review",
   main = r.sequence{
     children = {
-      r.child{ node = first },
-      r.child{ node = second },
+      r.child{ node = first,next=second },
+      r.child{ node = second,next=r.exit },
     },
   },
 }
@@ -846,8 +316,8 @@ return r.workflow{
     // Then
     assert_eq!(loaded.workflow.entry, "main");
     assert_eq!(loaded.workflow.entry_node().unwrap().name, "main");
-    assert!(loaded.workflow.node_by_name("main#0").is_some());
-    assert!(loaded.workflow.node_by_name("main#1").is_some());
+    assert!(loaded.workflow.node_by_name("node").is_some());
+    assert!(loaded.workflow.node_by_name("node-2").is_some());
 }
 
 #[test]
@@ -857,7 +327,7 @@ fn test_lua定義_未知の項目を呼び出し行で拒否する() {
     let error = load(
         r#"
 local r = require("releash")
-local child = r.command{ command = "echo", unknown = true }
+local child = r.command{ run = "echo", unknown = true }
 return r.workflow{ description = "Review", main = child }
 "#,
     )
@@ -880,7 +350,7 @@ fn test_lua権限_指定した4値をセッション定義に保持する() {
         let source = format!(
             r#"
 local r = require("releash")
-return r.workflow{{ description = "Review", main = r.session{{ provider = r.provider.claude, permission = "{value}" }} }}
+return r.workflow{{ description = "Review", main = r.session{{ provider = 'claude', permission = "{value}" }} }}
 "#
         );
 
@@ -914,14 +384,14 @@ fn test_lua権限_未知値とプロバイダー固有値を指定行で拒否�
         let source = format!(
             r#"
 local r = require("releash")
-return r.workflow{{ description = "Review", main = r.session{{ provider = r.provider.claude, permission = "{invalid}" }} }}
+return r.workflow{{ description = "Review", main = r.session{{ provider = 'claude', permission = "{invalid}" }} }}
 "#
         );
 
         // When
         let error = load(&source).unwrap_err();
         // Then
-        assert_eq!(error.code, "WFS002");
+        assert_eq!(error.code, "WFS004");
         assert_eq!(error.field.as_deref(), Some("permission"));
         assert!(error.message.contains(invalid));
         assert_eq!(error.location.unwrap().line, 3);
@@ -948,7 +418,7 @@ fn test_lua定義_未使用のfieldを読み飛ばす() {
     let source = r#"
 local r = require("releash")
 local child = r.command{
-  command = "echo",
+  run = "echo",
   artifact = r.schema.object{ properties = { ok = r.schema.boolean() } },
 }
 local invalid = child.missing
@@ -961,14 +431,14 @@ return r.workflow{ description = "Review", main = child }
 }
 
 #[test]
-fn test_lua定義_未解決のfacet名を共通検査に渡す() {
+fn test_lua定義_未解決のprompt名を共通検査に渡す() {
     // Given
     let source = r#"
 local r = require("releash")
 
 local child = r.session{
-  provider = r.provider.claude,
-  facets = { instruction = 'missing' },
+  provider = 'claude',
+  prompts = { user = {'missing'} },
 }
 return r.workflow{ description = "Review", main = child }
 "#;
@@ -982,9 +452,10 @@ return r.workflow{ description = "Review", main = child }
             .unwrap()
             .session()
             .unwrap()
-            .facets
-            .instruction
-            .as_deref(),
+            .prompts
+            .user
+            .first()
+            .map(String::as_str),
         Some("missing")
     );
 }
@@ -1010,27 +481,27 @@ local payload = r.schema.object{
   required = { "topics" },
 }
 local scan = r.command{
-  command = "scan",
+  run = "scan",
   artifact = r.schema.object{
     properties = { payload = payload },
   },
 }
 local worker = r.session{
-  provider = r.provider.codex,
-  facets = { instruction = 'review' },
+  provider = 'codex',
+  prompts = { user = {'review'} },
   input = { r.input("topic", topic) },
 }
 local spread = r.fanout{
-  items = scan.payload.topics,
+  input = {r.input("topics")},
   children = {
-    r.child{ node = worker, inputs = { topic = r.items } },
+    r.child{ node = worker, each=r.input("topics"), inputs = { topic = r.item } },
   },
 }
 return r.workflow{
   description = "Review",
   main = r.sequence{ children = {
-    r.child{ node = scan },
-    r.child{ node = spread },
+    r.child{ node = scan,next=spread },
+    r.child{ node = spread,inputs={topics=scan.payload.topics},next=r.exit },
   } },
 }
 "#,
@@ -1045,7 +516,7 @@ return r.workflow{
         .map(|node| node.name.as_str())
         .collect::<Vec<_>>();
     names.sort_unstable();
-    let mut expected = ["main", "node", "main#1#0", "main#1"];
+    let mut expected = ["main", "node", "node-3", "node-2"];
     expected.sort_unstable();
     assert_eq!(names, expected);
     let validation_errors = wf::validation::validate_all(&loaded.workflow);
@@ -1058,13 +529,11 @@ fn test_lua定義_遷移先にだけ使う二つの無名ノードに連番の�
     // Given
     let source = r#"
 local r = require("releash")
-local check = r.command{ name = "check", command = "check" }
-local yes = r.command{ command = "yes" }
-local no = r.command{ command = "no" }
+local check = r.command{ name = "check", run = "check" }
+local yes = r.command{ run = "yes" }
+local no = r.command{ run = "no" }
 return r.workflow{ description = "Review", main = r.sequence{ children = {
-  r.child{ node = check, rules = {
-    r.when{ on = check.ok, on_true = yes, next = no },
-  } },
+  r.child{node=check,next={check=check.ok,pass=yes,fail=no}},r.child{node=yes,next=r.exit},r.child{node=no,next=r.exit},
 } } }
 "#;
 
@@ -1073,7 +542,12 @@ return r.workflow{ description = "Review", main = r.sequence{ children = {
 
     // Then
     let main = loaded.workflow.root_sequence().unwrap();
-    let Some([Rule::When { then, next, .. }]) = main.children[0].rules.as_deref() else {
+    let wf::Next::Check {
+        pass: wf::Target::Node(then),
+        fail: wf::Target::Node(next),
+        ..
+    } = &main.children[0].next
+    else {
         panic!("expected a when rule");
     };
     let mut targets = [then.as_str(), next.as_str()];
@@ -1086,7 +560,7 @@ return r.workflow{ description = "Review", main = r.sequence{ children = {
             .unwrap()
             .command_spec()
             .unwrap()
-            .command,
+            .run,
         "yes"
     );
     assert_eq!(
@@ -1096,7 +570,7 @@ return r.workflow{ description = "Review", main = r.sequence{ children = {
             .unwrap()
             .command_spec()
             .unwrap()
-            .command,
+            .run,
         "no"
     );
 }
@@ -1111,19 +585,15 @@ local route = r.schema.object{ properties = {
   status = r.schema.string{ enum = { "A" } },
 }, required = { "flag", "status" } }
 local result = r.schema.object{ properties = { route = route } }
-local yes = r.command{ name = "yes", command = "yes" }
-local no = r.command{ name = "no", command = "no" }
-local when_source = r.command{ name = "when-source", command = "source", artifact = result }
-local switch_source = r.command{ name = "switch-source", command = "source", artifact = result }
+local yes = r.command{ name = "yes", run = "yes" }
+local no = r.command{ name = "no", run = "no" }
+local when_source = r.command{ name = "when-source", run = "source", artifact = result }
+local switch_source = r.command{ name = "switch-source", run = "source", artifact = result }
 return r.workflow{ description = "routing", main = r.sequence{ children = {
-  r.child{ node = when_source, rules = {
-    r.when{ on = when_source.route.flag, on_true = switch_source, next = switch_source },
-  } },
-  r.child{ node = switch_source, rules = {
-    r.switch{ on = switch_source.route.status, cases = { A = yes }, next = no },
-  } },
-  r.child{ node = yes },
-  r.child{ node = no },
+  r.child{ node=when_source,next={check=when_source.route.flag,pass=switch_source,fail=switch_source}},
+  r.child{ node=switch_source,next={match=switch_source.route.status,cases={A=yes},default=no}},
+  r.child{node=yes,next=r.exit},
+  r.child{node=no,next=r.exit},
 } } }
 "#;
     // When
@@ -1146,12 +616,12 @@ local payload = r.input("payload", r.schema.object{
   properties = { message = r.schema.string{} },
   required = { "message" },
 })
-local leaf = r.command{ command = "echo", input = { r.input("value") } }
+local leaf = r.command{ run = "echo", input = { r.input("value") } }
 return r.workflow{
   description = "Review",
   main = r.sequence{
     input = { payload },
-    children = { r.child{ node = leaf, inputs = { value = payload.message } } },
+    children = { r.child{ node = leaf,next=r.exit, inputs = { value = payload.message } } },
   },
 }
 "#,
@@ -1174,11 +644,11 @@ local result = r.schema.object{ properties = {
     nested = r.schema.object{ properties = { title = r.schema.string{} } },
   } },
 } }
-local source = r.command{ name = "source", command = "source", artifact = result }
-local target = r.command{ name = "target", command = "target", input = { r.input("title") } }
+local source = r.command{ name = "source", run = "source", artifact = result }
+local target = r.command{ name = "target", run = "target", input = { r.input("title") } }
 return r.workflow{ description = "wiring", main = r.sequence{ children = {
-  r.child{ node = source },
-  r.child{ node = target, inputs = { title = source.payload.nested.title } },
+  r.child{ node = source,next=target },
+  r.child{ node = target,next=r.exit, inputs = { title = source.payload.nested.title } },
 } } }
 "#,
     )
@@ -1234,12 +704,12 @@ fn test_lua配線_型なしinputのfieldを保持する() {
     let source = r#"
 local r = require("releash")
 local payload = r.input("payload")
-local leaf = r.command{ command = "echo", input = { r.input("value") } }
+local leaf = r.command{ run = "echo", input = { r.input("value") } }
 return r.workflow{
   description = "Review",
   main = r.sequence{
     input = { payload },
-    children = { r.child{ node = leaf, inputs = { value = payload.message } } },
+    children = { r.child{ node = leaf,next=r.exit, inputs = { value = payload.message } } },
   },
 }
 "#;
@@ -1261,7 +731,7 @@ fn test_lua定義_名前付きの起点もmainとして読み込む() {
 local r = require("releash")
 return r.workflow{
   description = "Review",
-  main = r.command{ name = "root", command = "true" },
+  main = r.command{ name = "root", run = "true" },
 }
 "#;
     // When
@@ -1280,7 +750,7 @@ return r.workflow{ description = "Review" }
     // When
     let error = load(source).unwrap_err();
     // Then
-    assert_eq!(error.code, "WFS002");
+    assert_eq!(error.code, "WFS003");
     assert_eq!(error.field.as_deref(), Some("main"));
     assert_eq!(error.message, "missing required field 'main'");
     let location = error.location.unwrap();
@@ -1294,7 +764,7 @@ fn test_lua未消費参照_多段の末尾が既知でも未知でも読み込�
     let source = r#"
 local r = require("releash")
 local child = r.command{
-  command = "echo",
+  run = "echo",
   artifact = r.schema.object{ properties = {
     nested = r.schema.object{ properties = { value = r.schema.string{} } },
   } },
@@ -1324,19 +794,19 @@ local payload = r.schema.object{
   properties = { nested = r.schema.object{ properties = { value = text } } },
 }
 local source = r.command{
-  name = "source", command = "source",
+  name = "source", run = "source",
   artifact = r.schema.object{ properties = { payload = payload } },
 }
 local input = r.input("input", payload)
 local target = r.command{
-  name = "target", command = "echo {{ input.nested.value }}",
+  name = "target", run = "echo {{ input.nested.value }}",
   input = { input }, env = { VALUE = input.nested.value },
 }
 return r.workflow{
   description = "Review",
   main = r.sequence{ children = {
-    r.child{ node = source },
-    r.child{ node = target, inputs = { input = source.payload } },
+    r.child{ node = source,next=target },
+    r.child{ node = target,next=r.exit, inputs = { input = source.payload } },
   } },
 }
 "#;
@@ -1361,65 +831,16 @@ return r.workflow{
 }
 
 #[test]
-fn test_lua定義_fanoutのitemsにfieldなしの参照を渡すと宣言行で拒否する() {
+fn test_lua定義_fanoutの旧itemsは宣言行で拒否する() {
     // Given
-    let source = r#"
-local r = require("releash")
-local source = r.command{ command = "source" }
-local child = r.command{ command = "child" }
-local spread = r.fanout{
-  items = source,
-  children = { r.child{ node = child } },
-}
-return r.workflow{
-  description = "Review",
-  main = r.sequence{ children = {
-    r.child{ node = source }, r.child{ node = spread },
-  } },
-}
-"#;
+    let source = "local r=require('releash')
+return r.workflow{description='test',main=r.fanout{items={},children={}}}";
     // When
-    let loaded = load(source).unwrap_err();
+    let error = load(source).unwrap_err();
     // Then
-    assert_eq!(loaded.location.as_ref().unwrap().line, 5);
-    assert_eq!(loaded.code, "WFS002");
-    assert!(loaded
-        .message
-        .contains("fanout.items must be a literal array or a <node>.<field> Artifact reference"));
-}
-
-#[test]
-fn test_lua定義_fanoutのitemsに不正なfield名を使うと拒否する() {
-    // Given
-    let source = r#"
-local r = require("releash")
-local source = r.command{
-  name = "source",
-  command = "source",
-  artifact = r.schema.object{ properties = {
-    ["legacy values"] = r.schema.array{ items = r.schema.string{} },
-  } },
-}
-local child = r.command{ name = "child", command = "child" }
-local spread = r.fanout{
-  name = "spread",
-  items = source["legacy values"],
-  children = { r.child{ node = child } },
-}
-return r.workflow{
-  description = "Review",
-  main = r.sequence{ children = {
-    r.child{ node = source }, r.child{ node = spread },
-  } },
-}
-"#;
-    // When
-    let loaded = load(source).unwrap_err();
-    // Then
-    assert_eq!(loaded.code, "WFS002");
-    assert!(loaded
-        .message
-        .contains("fanout.items must be a literal array or a <node>.<field> Artifact reference"));
+    assert_eq!(error.code, "WFS002");
+    assert_eq!(error.location.unwrap().line, 2);
+    assert_eq!(error.message, "unknown field 'items'");
 }
 
 #[test]
@@ -1436,15 +857,15 @@ local result = r.schema.object{
 }
 local inspect = r.command{
   name = "inspect",
-  command = "echo inspect",
+  run = "echo inspect",
   artifact = result,
   input = { r.input("request_text") },
-  completion = { require = r.completion.approval },
+  approval=true,
 }
 return r.workflow{
   description = "Review",
   main = r.sequence{ children = {
-    r.child{ node = inspect, inputs = { request_text = r.request } },
+    r.child{ node = inspect,next=r.exit, inputs = { request_text = r.request } },
   } },
 }
 "#,
@@ -1467,14 +888,13 @@ nodes:
     sequence:
       children:
         - inspect:
-            command: echo inspect
-            artifact: result
-            input:
-              - request_text
-            completion:
-              require: approval
-            inputs:
-              request_text: request
+            next: exit
+            inputs: {request_text: request}
+  inspect:
+    command: {run: echo inspect}
+    artifact: result
+    input: [request_text]
+    approval: true
 "#,
         )
         .unwrap();
@@ -1530,77 +950,6 @@ nodes:
 }
 
 #[test]
-fn test_lua定義_分岐と繰り返しと承認と空の規則を構築する() {
-    // Given
-    // When
-    let loaded = load(
-        r#"
-local r = require("releash")
-local check = r.command{
-  command = "check",
-}
-local classify = r.command{
-  command = "classify",
-  completion = { require = r.completion.approval },
-  artifact = r.schema.object{
-    properties = { status = r.schema.string{ enum = { "done", "retry" } } },
-    required = { "status" },
-  },
-}
-local retry = r.command{ command = "retry" }
-local done = r.command{ command = "done" }
-return r.workflow{
-  description = "Review",
-  main = r.sequence{ children = {
-    r.child{
-      node = check,
-      rules = { r.when{ on = check.ok, on_true = classify, next = retry } },
-    },
-    r.child{
-      node = classify,
-      rules = { r.switch{ on = classify.status, cases = {
-        done = done,
-        retry = retry,
-      }, next = done } },
-    },
-    r.child{
-      node = retry,
-      rules = {
-        r.loop_guard{ max_iterations = 3, on_exhausted = done },
-        r.next(check),
-      },
-    },
-    r.child{ node = done, rules = {} },
-  } },
-}
-"#,
-    )
-    .unwrap();
-
-    let main = loaded.workflow.root_sequence().unwrap();
-    // Then
-    assert!(matches!(
-        main.children[0].rules.as_deref(),
-        Some([Rule::When { .. }])
-    ));
-    assert!(matches!(
-        main.children[1].rules.as_deref(),
-        Some([Rule::Switch { .. }])
-    ));
-    assert!(matches!(
-        main.children[2].rules.as_deref(),
-        Some([Rule::LoopGuard { .. }, Rule::Next(_)])
-    ));
-    assert_eq!(main.children[3].rules.as_deref(), Some(&[][..]));
-    assert_eq!(
-        loaded.workflow.node_by_name("main#1").unwrap().completion,
-        NodeCompletion::require_approval()
-    );
-    let errors = wf::validation::validate_all(&loaded.workflow);
-    assert!(errors.is_empty(), "{errors:#?}");
-}
-
-#[test]
 fn test_lua容量制限_builderの総数が上限を超える定義を拒否する() {
     // Given
 
@@ -1609,11 +958,11 @@ fn test_lua容量制限_builderの総数が上限を超える定義を拒否す�
         r#"
 local r = require("releash")
 for _ = 1, 200000 do
-  r.command{ command = "x" }
+  r.command{ run = "x" }
 end
 return r.workflow{
   description = "Review",
-  main = r.sequence{ children = { r.child{ node = r.command{ command = "true" } } } },
+  main = r.sequence{ children = { r.child{ node = r.command{ run = "true" } } } },
 }
 "#,
     )
@@ -1632,10 +981,10 @@ fn test_lua容量制限_一つの子のinputsで上限を超える定義を拒�
     let error = load(
         r#"
 local r = require("releash")
-local target = r.command{ command = "x" }
+local target = r.command{ run = "x" }
 -- arena を上限の手前まで埋めてから、1 回の r.child で残りを超える inputs を渡す。
 for _ = 1, 99000 do
-  r.command{ command = "x" }
+  r.command{ run = "x" }
 end
 local inputs = {}
 for i = 1, 5000 do
@@ -1643,7 +992,7 @@ for i = 1, 5000 do
 end
 return r.workflow{
   description = "Review",
-  main = r.sequence{ children = { r.child{ node = target, inputs = inputs } } },
+  main = r.sequence{ children = { r.child{ node = target,next=r.exit, inputs = inputs } } },
 }
 "#,
     )
@@ -1681,7 +1030,7 @@ fn test_lua容量制限_命令数とメモリの上限を超えても次の読�
 local r = require("releash")
 return r.workflow{
   description = "Review",
-  main = r.command{ command = "true" },
+  main = r.command{ run = "true" },
 }
 "#,
     );
@@ -1699,12 +1048,12 @@ fn test_luaのsession_成果のfieldは辺で参照でき関数として呼ぶ�
     let source = r#"local r = require('releash')
 
 local result = r.schema.object{ name = 'result', properties = { child = r.schema.boolean(), check = r.schema.boolean() }, required = {'child','check'} }
-local work = r.session{ name = 'work', provider = r.provider.codex, facets = {policy = 'coding'}, artifact = result }
-local yes = r.command{ name = 'yes', command = 'true' }
-local no = r.command{ name = 'no', command = 'true' }
+local work = r.session{ name = 'work', provider = 'codex', prompts = {system={'coding'}}, artifact = result }
+local yes = r.command{ name = 'yes', run = 'true' }
+local no = r.command{ name = 'no', run = 'true' }
 local main = r.sequence{ children = {
-  r.child{ node = work, rules = { r.when{ on = r.all{work.child, work.check}, on_true = yes, next = no } } },
-  r.child{ node = yes }, r.child{ node = no },
+  r.child{node=work,next={check=work.check,pass=yes,fail=no}},
+  r.child{node=yes,next=r.exit}, r.child{node=no,next=r.exit},
 } }
 return r.workflow{ description = 'test', main = main }
 "#;
@@ -1713,27 +1062,19 @@ return r.workflow{ description = 'test', main = main }
     let loaded = load(source).unwrap();
     let call = load(&source.replace("local yes", "work.check{}\nlocal yes")).unwrap_err();
     // Then
-    wf::validation::validate(&loaded.workflow).unwrap();
+    assert!(wf::validation::validate_all(&loaded.workflow).is_empty());
     assert_eq!(call.code, "WFS010");
 }
 
 #[test]
-fn test_luaの完了要求_未知のキーがあれば承認の有無によらず拒否する() {
+fn test_lua定義_削除した定数の参照時に評価を止める() {
     // Given
-    for fields in [
-        "extra = true",
-        "require = r.completion.approval, extra = true",
-    ] {
-        let source = format!("local r = require('releash')\nreturn r.workflow{{description='test', main=r.session{{provider=r.provider.codex, completion={{{fields}}}}}}}");
+    for key in ["items", "completion", "worktree", "provider"] {
+        let source=format!("local r=require('releash') local unused=r.{key} return r.workflow{{description='test',main=r.command{{run='echo'}}}}");
         // When
         let error = load(&source).unwrap_err();
         // Then
-        assert_eq!(error.code, "WFS002");
-        assert_eq!(error.field.as_deref(), Some("completion"));
-        assert_eq!(
-            error.message,
-            "completion map only accepts the key 'require'"
-        );
+        assert_eq!(error.code, "WFS010");
     }
 }
 
@@ -1743,7 +1084,7 @@ fn test_lua変換_深いcontractの展開を容量エラーで打ち切る() {
     let source = r#"local r=require('releash')
 local item=r.schema.string{}
 for i=1,1000 do item=r.schema.array{items=item} end
-return r.workflow{description='test',main=r.command{command='true',artifact=item}}"#;
+return r.workflow{description='test',main=r.command{run ='true',artifact=item}}"#;
     // When
     let error = load(source).unwrap_err();
     // Then
@@ -1755,8 +1096,8 @@ return r.workflow{description='test',main=r.command{command='true',artifact=item
 fn test_lua定義_無名の子の入れ子が展開上限を超えると評価エラーを返す() {
     // Given
     let source = r#"local r=require('releash')
-local node=r.command{command='true'}
-for i=1,100 do node=r.sequence{children={r.child{node=node}}} end
+local node=r.command{run ='true'}
+for i=1,100 do node=r.sequence{children={r.child{node=node,next=r.exit}}} end
 return r.workflow{description='test',main=node}"#;
     // When
     let error = load(source).unwrap_err();
@@ -1771,7 +1112,7 @@ fn test_lua容量制限_入力を持つ子の再利用で展開上限を超え�
     let source = r#"local r=require('releash')
 local inputs={}
 for i=1,100 do inputs['key'..i]=r.request end
-local child=r.child{node=r.command{command='true'},inputs=inputs}
+local child=r.child{node=r.command{run ='true'},inputs=inputs}
 local children={}
 for i=1,991 do children[i]=child end
 return r.workflow{description='test',main=r.sequence{children=children}}"#;
@@ -1788,7 +1129,7 @@ fn test_lua契約_名前を付けたオブジェクトを二十段入れ子に�
     let source = r#"local r=require('releash')
 local item=r.schema.string{}
 for i=1,20 do item=r.schema.object{name='level'..i,properties={value=item}} end
-return r.workflow{description='test',main=r.command{command='true',artifact=item}}"#;
+return r.workflow{description='test',main=r.command{run ='true',artifact=item}}"#;
     // When
     let loaded = load(source).unwrap();
     // Then
@@ -1801,7 +1142,7 @@ fn test_lua容量制限_名前付き契約を複数の項目で再利用して�
     let source = r#"local r=require('releash')
 local item=r.schema.string{}
 for i=1,20 do item=r.schema.object{name='level'..i,properties={left=item,right=item}} end
-return r.workflow{description='test',main=r.command{command='true',artifact=item}}"#;
+return r.workflow{description='test',main=r.command{run ='true',artifact=item}}"#;
     // When
     let error = load(source).unwrap_err();
     // Then
@@ -1813,14 +1154,14 @@ return r.workflow{description='test',main=r.command{command='true',artifact=item
 fn test_lua容量制限_再利用した分岐の選択肢を展開数に含める() {
     // Given
     let source = r#"local r=require('releash')
-local judge=r.command{command='judge'}
-local done=r.command{command='done'}
+local judge=r.command{run ='judge'}
+local done=r.command{run ='done'}
 local cases={}
 for i=1,100 do cases[i]=done end
-local rule=r.switch{on=judge.exit_code,cases=cases}
-local rules={}
-for i=1,991 do rules[i]=rule end
-local main=r.sequence{children={r.child{node=judge,rules=rules},r.child{node=done}}}
+local child=r.child{node=judge,next={match=judge.exit_code,cases=cases,default=done}}
+local children={r.child{node=done,next=r.exit}}
+for i=1,1000 do children[i+1]=child end
+local main=r.sequence{children=children}
 return r.workflow{description='test',main=main}"#;
     // When
     let error = load(source).unwrap_err();
@@ -1830,39 +1171,31 @@ return r.workflow{description='test',main=main}"#;
 }
 
 #[test]
-fn test_lua容量制限_再利用した条件式の全要素を展開数に含める() {
+fn test_lua容量制限_未使用の子でも保存した辺の容量を合算する() {
     // Given
     let source = r#"local r=require('releash')
-local judge=r.command{command='judge'}
-local done=r.command{command='done'}
-local terms={}
-for i=1,98 do terms[i]=judge.ok end
-local rule=r.when{on=r.all{r.any(terms),judge.ok},on_true=done,next=done}
-local rules={}
-for i=1,981 do rules[i]=rule end
-local main=r.sequence{children={r.child{node=judge,rules=rules},r.child{node=done}}}
-return r.workflow{description='test',main=main}"#;
+ local c=r.command{run='echo'}
+ local cases={}
+ for i=1,200 do cases[i]=r.exit end
+ for i=1,501 do r.child{node=c,next={match=c.code,cases=cases,default=r.exit}} end
+ return r.workflow{description='test',main=c}"#;
     // When
     let error = load(source).unwrap_err();
     // Then
     assert_eq!(error.code, "WFS010");
-    assert_eq!(error.message, "child expansion limit exceeded");
+    assert!(error.message.contains("builder values"), "{error}");
 }
 
 #[test]
-fn test_lua容量制限_同じ子を繰り返すときも参照ごとに条件式を数える() {
+fn test_lua容量制限_再利用する子の未知の項目も展開ごとに数える() {
     // Given
     let source = r#"local r=require('releash')
-local judge=r.command{command='judge'}
-local done=r.command{command='done'}
-local terms={}
-for i=1,98 do terms[i]=judge.ok end
-local rule=r.when{on=r.all{r.any(terms),judge.ok},on_true=done,next=done}
-local child=r.child{node=judge,rules={rule}}
+local payload={}
+for i=1,200 do payload[i]={value='unexpected'} end
+local child=r.child{node=r.command{run='true'},children=payload}
 local children={}
-for i=1,971 do children[i]=child end
-children[972]=r.child{node=done}
-return r.workflow{description='test',main=r.sequence{children=children}}"#;
+for i=1,501 do children[i]=child end
+return r.workflow{description='test',main=r.fanout{children=children}}"#;
     // When
     let error = load(source).unwrap_err();
     // Then
@@ -1871,42 +1204,25 @@ return r.workflow{description='test',main=r.sequence{children=children}}"#;
 }
 
 #[test]
-fn test_lua補完_成果物の項目を要求するbuilderは戻り値を使わなくても不正な参照を拒否する() {
+fn test_lua変換_未知のchildrenの子ハンドルを展開しない() {
     // Given
-    for call in [
-        "r.fanout{items=VALUE,children={r.child{node=node}}}",
-        "r.when{on=VALUE,on_true=node,next=node}",
-        "r.switch{on=VALUE,cases={yes=node}}",
-        "r.all{VALUE}",
-        "r.any{VALUE}",
-    ] {
-        for value in [
-            "node",
-            "input",
-            "input.field",
-            "r.request",
-            "r.items",
-            "{node}",
-            "node.flag",
-        ] {
-            let expression = call.replace("VALUE", value);
-            let source = format!(
-                r#"local r=require('releash')
-local input=r.input('doc')
-local node=r.command{{command='true'}}
-{expression}
-return r.workflow{{description='test',main=node}}"#
-            );
-            // When
-            let result = load_with_limits("probe.lua", &source, LuaLimits::default());
-            // Then
-            if value == "node.flag" {
-                result.unwrap_or_else(|e| panic!("{expression}: {e:?}"));
-            } else {
-                let error = result.unwrap_err();
-                assert_eq!(error.code, "WFS002", "{expression}");
-                assert_eq!(error.location.unwrap().line, 4, "{expression}");
-            }
-        }
-    }
+    let source = r#"local r=require('releash')
+local step=r.command{name='step',run='echo'}
+local child=r.child{node=step}
+local outer=r.child{node=step,children={child,child}}
+return r.workflow{description='example',main=r.fanout{children={outer}}}"#;
+    // When
+    let doc = render(
+        "example.lua",
+        source,
+        &WorkflowLuaHost::new().origins,
+        LuaLimits::default(),
+    )
+    .unwrap();
+    let value: Value = serde_saphyr::from_str(&doc.yaml).unwrap();
+    // Then
+    assert_eq!(
+        value["nodes"]["main"]["fanout"]["children"][0]["step"]["children"],
+        json!([null, null])
+    );
 }

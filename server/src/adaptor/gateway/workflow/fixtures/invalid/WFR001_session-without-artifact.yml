@@ -1,0 +1,4 @@
+description: session without artifact
+nodes:
+  main: {sequence: {children: [{step: {next: {check: step.ok, pass: exit, fail: exit}}}]}}
+  step: {session: {provider: codex}}

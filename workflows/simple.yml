@@ -30,57 +30,60 @@ nodes:
           inputs:
             failures: verify.feedback
             task: request
-          rules:
-          - loop_guard:
-              max_iterations: 3
-              on_exhausted: unresolved
-          - next: verify
+          loop_guard:
+            max_iterations: 3
+            on_exhausted: unresolved
+          next: verify
       - verify:
           inputs:
             goal: request
-          rules:
-          - switch:
-              cases:
-                blocked: unresolved
-                fix: implement
-                investigate: unresolved
-                pass: accept
-              "on": result
+          next:
+            cases:
+              blocked: unresolved
+              fix: implement
+              investigate: unresolved
+              pass: accept
+            default: unresolved
+            match: verify.result
       - accept:
           inputs:
             summary: verify.summary
-          rules: []
-      - unresolved
+          next: exit
+      - unresolved:
+          next: exit
   implement:
     artifact: report
     input:
     - task
     - failures
     session:
-      facets:
-        instruction: facets/instructions/builtin-implement.md
-        policy: facets/policies/coding.md
       lifetime: singleton
       permission: auto
+      prompts:
+        system:
+        - facets/policies/coding.md
+        user:
+        - facets/instructions/builtin-implement.md
       provider: claude
   verify:
     artifact: check
     input:
     - goal
     session:
-      facets:
-        instruction: facets/instructions/builtin-verify.md
       permission: auto
+      prompts:
+        user:
+        - facets/instructions/builtin-verify.md
       provider: claude
   accept:
-    command: printf '%s\n' "$SUMMARY"
-    completion:
-      require: approval
-    env:
-      SUMMARY: summary
+    approval: true
+    command:
+      env:
+        SUMMARY: summary
+      run: printf '%s\n' "$SUMMARY"
     input:
     - summary
   unresolved:
-    command: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"
-    completion:
-      require: approval
+    approval: true
+    command:
+      run: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"

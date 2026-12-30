@@ -1,6 +1,6 @@
 use crate::domain::code::ReviewBase;
 
-use crate::domain::workflow::{FacetKind, ManagedWorktree};
+use crate::domain::workflow::{ManagedWorktree, PromptKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SubscriptionTarget {
@@ -68,11 +68,11 @@ pub enum SubscriptionTarget {
     WorkflowNames(String),
     /// workflow 定義の詳細。対象の worktree と workflow の名前で指す。worktree の None は `Workflows` と同じ。
     Workflow(Option<String>, String),
-    /// Facet の一覧。対象の worktree と種類で指す。worktree の None は `Workflows` と同じ。
-    Facets(Option<String>, FacetKind),
-    /// Facet の詳細。対象の worktree、種類、Facet のパスで指す。worktree の None は `Workflows` と同じ。
-    Facet(Option<String>, FacetKind, String),
-    /// 定義と Facet の診断。対象の worktree を持つ。worktree の None は `Workflows` と同じ。
+    /// PromptFile の一覧。対象の worktree と種類で指す。worktree の None は `Workflows` と同じ。
+    Prompts(Option<String>, PromptKind),
+    /// PromptFile の詳細。対象の worktree、種類、PromptFile のパスで指す。worktree の None は `Workflows` と同じ。
+    PromptFile(Option<String>, PromptKind, String),
+    /// 定義と PromptFile の診断。対象の worktree を持つ。worktree の None は `Workflows` と同じ。
     Diagnostics(Option<String>),
     /// worktree のリポジトリの層の扱い。worktree を持つ。画面が、信用するかを利用者に尋ねるかを決めるのに使う。
     RepositoryLayer(String),
@@ -95,7 +95,7 @@ pub enum WatchRequirement {
     Files(String, StateChangeSource),
 }
 
-/// 定義と Facet の層から読む対象が、変化を受け取るために要る監視を返す。
+/// 定義と PromptFile の層から読む対象が、変化を受け取るために要る監視を返す。
 ///
 /// `workflows_dir` は利用者の層のディレクトリ、`worktree` は対象の worktree である。
 ///
@@ -107,7 +107,7 @@ pub enum WatchRequirement {
 ///   が最も近い既存の祖先から監視し、`.releash/` とその祖先の変化だけを知らせる。
 ///
 /// worktree のほかのファイルの変化と、実行や Session の進み（`StateChangeSource::Worktree`）では、
-/// `Workflow`、`Facets`、`Facet`、`Diagnostics`、`WorkflowNames`、`RepositoryLayer` の対象を読み直さない。
+/// `Workflow`、`Prompts`、`PromptFile`、`Diagnostics`、`WorkflowNames`、`RepositoryLayer` の対象を読み直さない。
 /// `Workflows` の対象だけは、一覧に実行中の表示を持つので、今と同じに `StateChangeSource::Worktree` でも
 /// 読み直す。
 fn layer_watches(worktree: Option<&str>, workflows_dir: &str) -> Vec<WatchRequirement> {
@@ -210,8 +210,8 @@ impl SubscriptionTarget {
         match self {
             Self::Workflows(path)
             | Self::Workflow(path, _)
-            | Self::Facets(path, _)
-            | Self::Facet(path, ..)
+            | Self::Prompts(path, _)
+            | Self::PromptFile(path, ..)
             | Self::Diagnostics(path) => Some(path.as_deref()),
             Self::WorkflowNames(path) | Self::RepositoryLayer(path) => Some(Some(path)),
             _ => None,
@@ -252,10 +252,10 @@ pub enum StateChangeSource {
     ProviderHistory,
     /// review comment の変化。`None` は worktree を特定できない外部の書き込み。
     ReviewComments(Option<String>),
-    /// 定義と Facet の変化。利用者の層のファイルの変化と、Repository の信用の変化で出す。
+    /// 定義と PromptFile の変化。利用者の層のファイルの変化と、Repository の信用の変化で出す。
     WorkflowDefinitions,
     /// worktree のリポジトリの層のファイルの変化。中身は worktree の path。
-    /// その worktree を対象に、定義と Facet の層から読む対象だけが読み直す。
+    /// その worktree を対象に、定義と PromptFile の層から読む対象だけが読み直す。
     RepositoryLayer(String),
     AppConfig,
     NotionConfig(String),

@@ -599,6 +599,7 @@ impl AgentSessionLaunchUsecase {
                 crate::domain::agent_session::ProviderLaunchOptions::new(
                     node_launch.model().map(str::to_owned),
                     node_launch.permission(),
+                    node_launch.system_prompt().map(str::to_owned),
                 ),
                 launch,
             )

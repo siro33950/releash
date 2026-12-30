@@ -1,19 +1,41 @@
-description: fanout child with exactly one input parameter auto-binds items without explicit inputs
+---
+description: fanout child with exactly one input parameter auto-binds items without
+  explicit inputs
 schemas:
   target: string
+  batch:
+    type: object
+    properties:
+      values:
+        type: array
+        items: target
+    required:
+    - values
 nodes:
   main:
     sequence:
       children:
-      - dispatch
+      - seed:
+          next: dispatch
+      - dispatch:
+          next: exit
+          inputs:
+            values: seed.values
   dispatch:
     fanout:
       children:
-      - worker
-      items:
-      - src/lib.rs
-      - src/main.rs
+      - worker:
+          each: values
+          inputs:
+            task: item
+    input:
+    - values
   worker:
     input:
-    - item: target
-    command: "printf '%s' '{{ item }}'"
+    - task: target
+    command:
+      run: printf '%s' '{{ item }}'
+  seed:
+    command:
+      run: printf '%s' '{"values":["src/lib.rs","src/main.rs"]}'
+    artifact: batch

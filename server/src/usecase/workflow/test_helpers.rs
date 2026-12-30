@@ -61,18 +61,18 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
-pub struct FakeFacetRepository {
+pub struct FakePromptFileRepository {
     pub located: Mutex<Vec<DefinitionOrigins>>,
     pub read: Mutex<Vec<OriginFile>>,
     pub unreadable_user: Mutex<std::collections::HashSet<String>>,
-    pub facets: Mutex<HashMap<String, String>>,
-    pub repository_facets: Mutex<HashMap<String, String>>,
+    pub prompts: Mutex<HashMap<String, String>>,
+    pub repository_prompts: Mutex<HashMap<String, String>>,
     pub builtin_paths: Mutex<std::collections::HashSet<String>>,
 }
 
 use crate::domain::workflow::{
-    CatalogEntry, DefinitionOrigin, DefinitionOrigins, Facet, FacetPath, OriginFile,
-    ParsedDefinition, WorkflowCatalog, WorkflowDirectory,
+    CatalogEntry, DefinitionOrigin, DefinitionOrigins, OriginFile, ParsedDefinition, PromptFile,
+    PromptPath, WorkflowCatalog, WorkflowDirectory,
 };
 pub fn test_origins() -> DefinitionOrigins {
     DefinitionOrigins::new(
@@ -81,11 +81,11 @@ pub fn test_origins() -> DefinitionOrigins {
     )
 }
 #[async_trait::async_trait]
-impl FacetRepository for FakeFacetRepository {
+impl PromptFileRepository for FakePromptFileRepository {
     async fn locate(
         &self,
         origins: &DefinitionOrigins,
-        path: &FacetPath,
+        path: &PromptPath,
     ) -> Result<std::collections::BTreeSet<DefinitionOrigin>, WorkflowError> {
         self.located.lock().unwrap().push(origins.clone());
         let mut found = std::collections::BTreeSet::new();
@@ -93,13 +93,13 @@ impl FacetRepository for FakeFacetRepository {
             found.insert(DefinitionOrigin::Builtin);
         }
         if self.unreadable_user.lock().unwrap().contains(path.as_str())
-            || (found.is_empty() && self.facets.lock().unwrap().contains_key(path.as_str()))
+            || (found.is_empty() && self.prompts.lock().unwrap().contains_key(path.as_str()))
         {
             found.insert(DefinitionOrigin::User);
         }
         if origins.directories()[0].origin() == DefinitionOrigin::Repository
             && self
-                .repository_facets
+                .repository_prompts
                 .lock()
                 .unwrap()
                 .contains_key(path.as_str())
@@ -108,7 +108,7 @@ impl FacetRepository for FakeFacetRepository {
         }
         Ok(found)
     }
-    async fn get(&self, file: &OriginFile) -> Result<Facet, WorkflowError> {
+    async fn get(&self, file: &OriginFile) -> Result<PromptFile, WorkflowError> {
         self.read.lock().unwrap().push(file.clone());
         if file.origin() == DefinitionOrigin::User
             && self
@@ -117,18 +117,18 @@ impl FacetRepository for FakeFacetRepository {
                 .unwrap()
                 .contains(file.relative_path())
         {
-            return Err(WorkflowError::technical("unreadable user facet"));
+            return Err(WorkflowError::technical("unreadable user prompt"));
         }
         let contents = if file.origin() == DefinitionOrigin::Repository {
-            &self.repository_facets
+            &self.repository_prompts
         } else {
-            &self.facets
+            &self.prompts
         };
         contents
             .lock()
             .unwrap()
             .get(file.relative_path())
-            .map(|content| Facet::restore(file.clone(), content.clone()))
+            .map(|content| PromptFile::restore(file.clone(), content.clone()))
             .ok_or_else(|| WorkflowError::NotFound(file.relative_path().into()))
     }
 }
@@ -158,10 +158,10 @@ pub(crate) mod startup {
         fn next_id(&self) -> ExecutionTreeId {
             unreachable!()
         }
-        async fn find_started_facets<'a>(
+        async fn find_started_prompts<'a>(
             &self,
             _: &'a crate::domain::workflow::entities::workflow_execution::ExecutionTree,
-        ) -> Result<crate::domain::workflow::StartedFacets<'a>, WorkflowError> {
+        ) -> Result<crate::domain::workflow::StartedPrompts<'a>, WorkflowError> {
             unreachable!()
         }
         async fn append_start(
@@ -385,6 +385,20 @@ pub(crate) fn test_progress(
     state_changes: crate::usecase::state_subscription::StateSubscriptionUsecase,
     isolated_worktrees: std::sync::Arc<dyn crate::domain::workflow::IsolatedWorktreeService>,
 ) -> crate::usecase::workflow::execution_progress::ExecutionProgressUsecase {
+    test_progress_with_sessions(
+        Arc::new(UnusedSessions),
+        trees,
+        state_changes,
+        isolated_worktrees,
+    )
+}
+
+pub(crate) fn test_progress_with_sessions(
+    sessions: Arc<dyn NodeSessionService>,
+    trees: std::sync::Arc<dyn crate::domain::workflow::ExecutionTreeRepository>,
+    state_changes: crate::usecase::state_subscription::StateSubscriptionUsecase,
+    isolated_worktrees: std::sync::Arc<dyn crate::domain::workflow::IsolatedWorktreeService>,
+) -> crate::usecase::workflow::execution_progress::ExecutionProgressUsecase {
     use crate::usecase::workflow::execution_progress::{
         ExecutionProgressDependencies, ExecutionProgressUsecase,
     };
@@ -395,7 +409,7 @@ pub(crate) fn test_progress(
     ExecutionProgressUsecase::new(ExecutionProgressDependencies {
         retrying,
         trees,
-        sessions: Arc::new(UnusedSessions),
+        sessions,
         commands: services.clone(),
         processes: services.clone(),
         isolated_worktrees,
@@ -411,6 +425,7 @@ pub(crate) fn test_progress(
 
 pub const EFFECT_AGENT_SESSION_ID: &str = "agent-session-effect-test";
 
+#[derive(Default)]
 pub struct RecordingWorkflowAgentSessions {
     pub stop_calls: Arc<std::sync::Mutex<Vec<(String, String)>>>,
     pub prepare_calls: Arc<std::sync::Mutex<Vec<NodeSessionLaunch>>>,
@@ -655,18 +670,14 @@ impl ProviderLifecycleEventRepository for TestWorkflowServices {
 
 #[cfg(test)]
 pub(crate) fn unreadable(name: &str, error: &str) -> ParsedDefinition {
-    use crate::domain::workflow::value_objects::diagnostic::{
-        DiagnosticItem, DiagnosticStage, Severity,
-    };
+    use crate::domain::workflow::value_objects::diagnostic::DiagnosticItem;
     ParsedDefinition::Invalid(vec![DiagnosticItem {
-        code: "WFS001".into(),
-        severity: Severity::Error,
-        stage: DiagnosticStage::ParseShape,
+        kind: crate::domain::workflow::DiagnosticKind::Syntax,
         span: None,
         message: format!("ワークフロー '{name}' の読み込みに失敗: {error}"),
         workflow_name: None,
         node_name: None,
-        facet: None,
+        prompt: None,
         field: None,
         file: None,
     }])

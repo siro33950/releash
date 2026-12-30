@@ -43,18 +43,18 @@ pub fn register_shared(
     {
         let state = deps.app_state.clone();
         router.register_domain(
-            &["open_facet_in_editor"],
+            &["open_prompt_in_editor"],
             Box::new(move |command| {
                 let state = state.clone();
                 Box::pin(async move {
-                    let wire::command_request::Command::OpenFacetInEditor(args) = command else {
+                    let wire::command_request::Command::OpenPromptInEditor(args) = command else {
                         return Err(invalid_request("Mismatched command"));
                     };
                     let result = async move {
                         let state = state
                             .ok_or_else(|| invalid_request("Command dependency unavailable"))?;
                         outcome(
-                            facet::open_facet_in_editor_shared(
+                            prompt::open_prompt_in_editor_shared(
                                 &state,
                                 args.worktree_path,
                                 convert(required(args.path, "path")?)?,
@@ -63,7 +63,7 @@ pub fn register_shared(
                         )
                     }
                     .await?;
-                    Ok(wire::command_result::Command::OpenFacetInEditor(result))
+                    Ok(wire::command_result::Command::OpenPromptInEditor(result))
                 })
             }),
         );

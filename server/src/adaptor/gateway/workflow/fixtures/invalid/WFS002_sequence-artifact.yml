@@ -1,0 +1,5 @@
+description: sequence artifact
+schemas: {data: {type: object, properties: {inner: {type: object, properties: {text: string, flag: {type: boolean}, choice: {type: string, enum: [go]}}}}}}
+nodes:
+  main: {sequence: {children: [{step: {next: exit}}]}, artifact: data}
+  step: {command: {run: echo}}
