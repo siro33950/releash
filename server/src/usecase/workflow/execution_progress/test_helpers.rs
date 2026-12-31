@@ -20,6 +20,9 @@ use wf::entities::workflow_execution::{
 pub(crate) const TREE: &str = "00000000-0000-4000-8000-000000000001";
 
 pub(crate) struct Gateway {
+    pub(crate) created: Mutex<Vec<String>>,
+    pub(crate) presence_targets: Mutex<Vec<(NodeExecutionId, Option<String>)>>,
+    pub(crate) stopped: Mutex<Vec<NodeExecutionId>>,
     pub(crate) missing: Mutex<Option<String>>,
     pub(crate) observed: Mutex<Vec<String>>,
     pub(crate) instructions: Mutex<Vec<String>>,
@@ -44,6 +47,8 @@ pub(crate) struct Gateway {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Case {
     Live,
+    Displaced,
+    StillLive,
     Recoverable,
     Lost,
     Missing,
@@ -86,7 +91,7 @@ impl NodeSessionService for Gateway {
         self.calls.lock().unwrap().push("activate");
         Ok(())
     }
-    async fn stop(&self, session: &str, _: &NodeExecutionId) -> Result<(), WorkflowError> {
+    async fn stop(&self, session: &str, source: &NodeExecutionId) -> Result<(), WorkflowError> {
         assert_eq!(session, "agent");
         if self.block_stop.load(Ordering::SeqCst) {
             self.blocked.notify_one();
@@ -94,6 +99,7 @@ impl NodeSessionService for Gateway {
         }
         tokio::task::yield_now().await;
         assert!(!self.panic_stop.load(Ordering::SeqCst), "stop panic");
+        self.stopped.lock().unwrap().push(source.clone());
         self.process_calls.lock().unwrap().push("stop");
         if self.case == Case::Live {
             return Err(WorkflowError::technical("stop failed"));
@@ -228,9 +234,22 @@ impl wf::IsolatedWorktreeService for Gateway {
     }
     async fn exists(&self, path: &str) -> Result<bool, crate::domain::failure::TechnicalFailure> {
         self.observed.lock().unwrap().push(path.into());
+        if self.case == Case::Displaced {
+            return Ok(self
+                .created
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|created| created == path));
+        }
         Ok(self.missing.lock().unwrap().as_deref() != Some(path))
     }
-    async fn ensure_created(&self, _: &str, _: &wf::IsolatedWorktree) -> Result<(), WorkflowError> {
+    async fn ensure_created(
+        &self,
+        _: &str,
+        worktree: &wf::IsolatedWorktree,
+    ) -> Result<(), WorkflowError> {
+        self.created.lock().unwrap().push(worktree.path.clone());
         Ok(())
     }
 }
@@ -239,29 +258,43 @@ impl wf::NodeProcessReader for Gateway {
     fn presence(
         &self,
         _: &str,
-        _: &wf::NodeExecutionId,
+        node: &wf::NodeExecutionId,
         _: wf::NodeKindName,
-        _: Option<&str>,
+        session: Option<&str>,
     ) -> Result<wf::NodeProcessPresence, WorkflowError> {
-        self.process_calls.lock().unwrap().push("presence");
-        Ok(if self.case == Case::Live {
-            wf::NodeProcessPresence::Live
-        } else {
-            wf::NodeProcessPresence::ConfirmedAbsent
-        })
+        self.presence_targets
+            .lock()
+            .unwrap()
+            .push((node.clone(), session.map(str::to_owned)));
+        let mut calls = self.process_calls.lock().unwrap();
+        calls.push("presence");
+        Ok(
+            if matches!(self.case, Case::Live | Case::StillLive)
+                || (self.case == Case::Displaced && !calls.contains(&"stop"))
+            {
+                wf::NodeProcessPresence::Live
+            } else {
+                wf::NodeProcessPresence::ConfirmedAbsent
+            },
+        )
     }
 }
 
 pub(crate) fn singleton_start() -> (ExecutionTree, Vec<NodeStart>) {
+    session_loop(false)
+}
+
+pub(crate) fn session_loop(isolated: bool) -> (ExecutionTree, Vec<NodeStart>) {
     let mut agent = fixture::codex_session("agent");
+    agent.isolated = isolated;
     let wf::NodeKind::Session { spec, .. } = &mut agent.kind else {
         unreachable!()
     };
     spec.prompts.user = vec!["implement".into()];
-    spec.lifetime = wf::value_objects::SessionLifetime::Singleton;
     let mut child = wf::SequenceChild {
         name: "agent".into(),
         inputs: vec![],
+        lifetime: Some(wf::SessionLifetime::Singleton),
         loop_guard: None,
         next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
     };
@@ -278,6 +311,7 @@ pub(crate) fn singleton_start() -> (ExecutionTree, Vec<NodeStart>) {
         .load(&mut new_definition_id)
         .unwrap();
     let mut restore = ExecutionTreeRestore::started(TREE.into(), workflow);
+    restore.repository_root = Some("/repo".into());
     restore.request = Some("current request".into());
     restore.worktree_path = "/repo".into();
     let mut tree = ExecutionTree::restore_runtime(restore);
@@ -329,6 +363,9 @@ pub(crate) fn progress_with_prompts(
     let gateway = Arc::new(Gateway {
         execution: Mutex::new(tree),
         started_prompts,
+        created: Mutex::default(),
+        presence_targets: Mutex::default(),
+        stopped: Mutex::default(),
         missing: Mutex::new((case == Case::Missing).then(|| "/repo".into())),
         observed: Mutex::default(),
         instructions: Mutex::default(),

@@ -52,16 +52,19 @@ nodes:
           inputs:
             goal: request
             observation: verify.observation
+          lifetime: scoped
           next: regression
       - regression:
           inputs:
             evidence: reproduce.summary
             goal: request
+          lifetime: scoped
           next: fix
       - fix:
           inputs:
             failures: verify.feedback
             task: regression.summary
+          lifetime: scoped
           next: verify
       - verify:
           inputs:
@@ -100,7 +103,6 @@ nodes:
     - goal
     - observation
     session:
-      lifetime: singleton
       permission: auto
       prompts:
         user:
@@ -113,7 +115,6 @@ nodes:
     - goal
     - evidence
     session:
-      lifetime: singleton
       permission: auto
       prompts:
         user:
@@ -125,7 +126,6 @@ nodes:
     - task
     - failures
     session:
-      lifetime: singleton
       permission: auto
       prompts:
         system:

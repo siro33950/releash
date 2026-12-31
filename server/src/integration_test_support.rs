@@ -1255,7 +1255,7 @@ pub mod workflow {
         instruction_for, prepared_for_node,
     };
     pub use crate::domain::workflow::value_objects::{
-        ConversationInheritance, InheritedWorktree, SessionInheritedFact,
+        ConversationInheritance, SessionInheritedFact,
     };
     pub use crate::domain::workspace_tree::ExecutionTreeFold;
     pub fn replay_start_for_test(

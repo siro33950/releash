@@ -140,14 +140,14 @@ impl AbnormalExitRestartCount {
     }
 }
 
-/// 新しい NodeExecution を始めるときに、同じ定義の前の NodeExecution の会話を引き継ぐか、捨てるか。
+/// 新しい NodeExecution を始めるときに、会話を引き継ぐ範囲の中の前の NodeExecution の会話を引き継ぐか、捨てるか。
 ///
-/// NodeExecution を始めるときにだけ使い、記録しない。会話を呼び出しの間で再利用する定義かどうかは、
-/// 定義が決める（`ResolvedNodeDefinition::conversation_lifetime`）。この指定は、定義が決めないことだけを
-/// 表す。会話を再利用しない定義の NodeExecution では、どちらの指定でも、会話を引き継がない。
+/// NodeExecution を始めるときにだけ使い、記録しない。会話を引き継ぐ範囲は、呼ぶ側の要素の `lifetime` が
+/// 決める（`ResolvedNodeDefinition::conversation_lifetime`）。この指定は、定義が決めないことだけを表す。
+/// `lifetime` が `Transient` の呼び出しの NodeExecution では、どちらの指定でも、会話を引き継がない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConversationInheritanceRequest {
-    /// 同じ定義の前の NodeExecution に Session があれば、その会話と作業場所を引き継ぐ。
+    /// 範囲の中の前の NodeExecution に Session があれば、その会話を引き継ぐ。
     /// 定義の呼び出しと、起動の再試行で置き換える attempt である。
     Inherit,
     /// 前の会話を捨てて、新しく始める。利用者の再実行か、会話を再開できない Session の作り直しか、
@@ -155,47 +155,70 @@ pub enum ConversationInheritanceRequest {
     StartFresh,
 }
 
-/// NodeExecution の始まり方。同じ定義の前の NodeExecution の後を継ぐかと、worktree を作るか引き継ぐか。
+/// NodeExecution の始まり方。同じ定義の前の NodeExecution の会話の後を継ぐかと、専用の worktree を作るか。
 ///
 /// NodeExecution を始めるときに決めて、開始の事実に記録する。記録した後は変わらず、定義を参照せずに読める。
-/// 後を継ぐかと、worktree を作るか引き継ぐかを、1 つの値で持つ。後を継いでいない NodeExecution が
-/// 引き継いだ worktree を持つ組み合わせは作れない。
+/// 会話の後を継ぐかと、worktree は、互いに独立に決まる。どの始まり方でも、専用の worktree を持つ定義の
+/// NodeExecution は、自分のために作る worktree を持つ。後を継ぐ NodeExecution も、相手の worktree を
+/// 引き継がない。会話を引き継ぐ呼び出しは、引き継がない呼び出しと同じ決め方の作業場所で動く。
 /// 会話を実際に引き継いだかは、この値では表さない。接続の事実が表す。相手の Session を引き継いだ
 /// NodeExecution は `SessionInherited` を、新しい Session を起動した NodeExecution は `SessionAttached` を持つ。
 /// この値を記録していない開始の事実は、その事実が持つ worktree を作る `Never` として読む。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConversationInheritance {
-    /// 会話を引き継がない定義の NodeExecution。
+    /// 会話を引き継がない呼び出し（`SessionLifetime::Transient`）の NodeExecution。
     Never {
         /// この NodeExecution のために作る、専用の worktree。専用の worktree を持たない定義では None。
         worktree: Option<super::IsolatedWorktree>,
     },
-    /// 会話を引き継ぐ定義の NodeExecution で、新しい会話で始めた。引き継ぐ相手が無かった呼び出しか、
-    /// 前の会話を捨てた attempt である。後の NodeExecution は、この NodeExecution より前の会話を引き継がない。
+    /// 会話を引き継ぐ呼び出し（`SessionLifetime::Scoped`、`SessionLifetime::Singleton`）の NodeExecution で、
+    /// 新しい会話で始めた。範囲の中に引き継ぐ相手が無かった呼び出しか、前の会話を捨てた attempt である。
+    /// 後の NodeExecution は、この NodeExecution より前の会話を引き継がない。
     Fresh {
         /// この NodeExecution のために作る、専用の worktree。専用の worktree を持たない定義では None。
         worktree: Option<super::IsolatedWorktree>,
     },
-    /// 同じ定義の前の NodeExecution `source` の後を継いで始めた。`source` の作業場所で動き、worktree は作らない。
-    /// 会話は、`source` の Session で続けられれば引き継ぐ。続けられなければ、同じ作業場所で新しい Session を
-    /// 起動する（`ExecutionTree::absent_inherited_session_launch`）。
+    /// 会話を引き継ぐ呼び出しの NodeExecution で、同じ定義の前の NodeExecution `source` の会話の後を継いで始めた。
+    /// 会話は、`source` の Session で続けられれば引き継ぐ。続けられなければ、新しい Session を起動する
+    /// （`ExecutionTree::absent_inherited_session_launch`）。どちらでも、この NodeExecution の作業場所で動く。
+    /// `source` の作業場所では動かない。
     Successor {
         /// 後を継ぐ相手。
         source: NodeExecutionId,
-        /// 引き継いだ作業場所。
-        worktree: InheritedWorktree,
+        /// この NodeExecution のために作る、専用の worktree。専用の worktree を持たない定義では None。
+        worktree: Option<super::IsolatedWorktree>,
     },
 }
 
 impl ConversationInheritance {
+    /// 会話を引き継ぐ範囲が `lifetime` の呼び出しの NodeExecution の始まり方を作る。
+    ///
+    /// `source` は、会話を引き継ぐ相手である。範囲の中に相手が無いときと、前の会話を捨てて始めるときは
+    /// None を渡す。`worktree` は、この NodeExecution のために作る専用の worktree である。
+    /// `lifetime` が会話を引き継がない（`SessionLifetime::reuses_conversation` が偽）なら、`source` に関わらず
+    /// `Never` にする。会話を引き継ぐ `lifetime` なら、`source` があれば `Successor`、無ければ `Fresh` にする。
+    /// どの始まり方でも、`worktree` をそのまま持たせる。
+    /// 作った値は、同じ `lifetime` に合う（[`Self::conforms_to`]）。
+    pub(crate) fn for_call(
+        lifetime: super::SessionLifetime,
+        source: Option<NodeExecutionId>,
+        worktree: Option<super::IsolatedWorktree>,
+    ) -> Self {
+        match (lifetime.reuses_conversation(), source) {
+            (false, _) => Self::Never { worktree },
+            (true, None) => Self::Fresh { worktree },
+            (true, Some(source)) => Self::Successor { source, worktree },
+        }
+    }
+
     /// 提出より前に届いた Stop を、この NodeExecution の完了の握手に数えるか。
     ///
-    /// 会話を引き継ぐ定義の NodeExecution（`Fresh`、`Successor`）では数えない。同じ AgentSession を、
+    /// 会話を引き継ぐ呼び出しの NodeExecution（`Fresh`、`Successor`）では数えない。同じ AgentSession を、
     /// 後の呼び出しが使う。完了するとプロセスを止めるが、利用者が Terminal を開いて起こしたプロセスが
-    /// 居れば、次の呼び出しの指示は、そのプロセスに届く。そのプロセスで始まっていた応答の Stop は、
-    /// 次の呼び出しの提出より前に届く。提出せずに終えた応答の Stop も、提出より前に届く。どちらも、
-    /// この呼び出しの提出をした応答の終わりではない。
-    /// 会話を引き継がない定義の NodeExecution（`Never`）では数える。AgentSession を後の呼び出しが
+    /// 居れば、次の呼び出しの指示は、作業場所が同じなら、そのプロセスに届く。そのプロセスで始まっていた
+    /// 応答の Stop は、次の呼び出しの提出より前に届く。提出せずに終えた応答の Stop も、提出より前に届く。
+    /// どちらも、この呼び出しの提出をした応答の終わりではない。
+    /// 会話を引き継がない呼び出しの NodeExecution（`Never`）では数える。AgentSession を後の呼び出しが
     /// 使わないので、別の呼び出しの応答の Stop が届くことは無い。
     pub(crate) fn stop_before_submit(&self) -> super::StopBeforeSubmit {
         if self.reuses_conversation() {
@@ -205,7 +228,7 @@ impl ConversationInheritance {
         }
     }
 
-    /// 会話を呼び出しの間で再利用する定義の NodeExecution か。
+    /// 会話を引き継ぐ呼び出しの NodeExecution か。
     ///
     /// `Fresh` と `Successor` が当たる。`Never` は当たらない。実際に前の会話を引き継いだかは表さない。
     /// 提出より前の Stop の扱い（[`Self::stop_before_submit`]）が、この値で分かれる。行の Terminal の対象は、
@@ -224,46 +247,19 @@ impl Default for ConversationInheritance {
     }
 }
 
-/// 引き継いだ作業場所。すでにある worktree で、引き継いだ NodeExecution は作らない。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InheritedWorktree {
-    /// 実行木の worktree。相手の作業場所が、どの NodeExecution の専用の worktree でもなかったときである。
-    Root,
-    /// 相手の専用の worktree。専用の worktree を持つ定義の NodeExecution が引き継ぐ。
-    /// 引き継いだ NodeExecution は、自分の worktree として見せる。
-    Own(super::IsolatedWorktree),
-    /// 相手の祖先が持つ worktree。専用の worktree を持たない定義の NodeExecution が引き継ぐ。
-    /// 引き継いだ NodeExecution は、自分の worktree としては見せない。
-    Ancestor(super::IsolatedWorktree),
-}
-
 impl ConversationInheritance {
-    /// この値が、会話の lifetime が `lifetime`（`ResolvedNodeDefinition::conversation_lifetime`）の定義の
+    /// この値が、会話を引き継ぐ範囲が `lifetime`（`ResolvedNodeDefinition::conversation_lifetime`）の呼び出しの
     /// NodeExecution が持てる値かを返す。
     ///
-    /// `Transient` の定義では `Never` だけ、`Singleton` の定義では `Fresh` と `Successor` だけが持てる。
-    /// `isolated` は、定義が専用の worktree を持つかである。専用の worktree を持つ定義の NodeExecution は、
-    /// 必ず専用の worktree を持つ。`Never` と `Fresh` は作る worktree を持ち、`Successor` は相手の専用の
-    /// worktree（`InheritedWorktree::Own`）を持つ。専用の worktree を持たない定義の NodeExecution は、
-    /// 作る worktree も `Own` も持てない。
-    /// 引き継いだ worktree が、相手が実際に持つ worktree と同じかは、ここでは確かめない。
-    /// 相手を読める `ExecutionTree::push_started_node` が決めた値の記録である。
+    /// 会話を引き継がない `lifetime`（`Transient`）の呼び出しでは `Never` だけ、会話を引き継ぐ `lifetime`
+    /// （`Scoped`、`Singleton`）の呼び出しでは `Fresh` と `Successor` だけが持てる。
+    /// `isolated` は、定義が専用の worktree を持つかである。どの始まり方でも、専用の worktree を持つ定義の
+    /// NodeExecution は作る worktree を持ち、持たない定義の NodeExecution は持たない。
+    /// 後を継ぐ相手が、範囲の中の NodeExecution かは、ここでは確かめない。相手を読める
+    /// `ExecutionTree::push_started_node` が決めた値の記録である。
     pub fn conforms_to(&self, lifetime: super::SessionLifetime, isolated: bool) -> bool {
-        let worktree_conforms = match self {
-            Self::Never { worktree } | Self::Fresh { worktree } => worktree.is_some() == isolated,
-            Self::Successor { worktree, .. } => {
-                matches!(worktree, InheritedWorktree::Own(_)) == isolated
-            }
-        };
-        worktree_conforms
-            && matches!(
-                (self, lifetime),
-                (Self::Never { .. }, super::SessionLifetime::Transient)
-                    | (
-                        Self::Fresh { .. } | Self::Successor { .. },
-                        super::SessionLifetime::Singleton
-                    )
-            )
+        self.own_worktree().is_some() == isolated
+            && self.reuses_conversation() == lifetime.reuses_conversation()
     }
 
     /// 後を継ぐ相手。`Successor` だけが返す。
@@ -274,36 +270,27 @@ impl ConversationInheritance {
         }
     }
 
-    /// 起動の準備で作る worktree。`Never` と `Fresh` が持つ worktree である。
-    pub fn worktree_to_create(&self) -> Option<&super::IsolatedWorktree> {
-        match self {
-            Self::Never { worktree } | Self::Fresh { worktree } => worktree.as_ref(),
-            Self::Successor { .. } => None,
-        }
-    }
-
-    /// NodeExecution が自分の worktree として見せる worktree。Artifact と Node の表の行に載せる。
-    /// 作る worktree と、引き継いだ相手の専用の worktree（`InheritedWorktree::Own`）である。
+    /// この NodeExecution のために作る、専用の worktree。専用の worktree を持たない定義では None。
+    ///
+    /// 起動の準備で作る worktree であり、NodeExecution が自分の worktree として見せる worktree でもある。
+    /// Artifact と Node の表の行には、この worktree を載せる。どの始まり方でも、自分が持つ値を返す。
     pub fn own_worktree(&self) -> Option<&super::IsolatedWorktree> {
         match self {
-            Self::Successor {
-                worktree: InheritedWorktree::Own(worktree),
-                ..
-            } => Some(worktree),
-            _ => self.worktree_to_create(),
+            Self::Never { worktree }
+            | Self::Fresh { worktree }
+            | Self::Successor { worktree, .. } => worktree.as_ref(),
         }
     }
 
     /// NodeExecution の作業場所の worktree を決める。実行木の worktree が作業場所のときは None を返す。
     ///
     /// `chain` には、NodeExecution 自身から root へ向かう順に、各 NodeExecution の値を渡す。
-    /// 作る worktree を持つ NodeExecution か、後を継いだ NodeExecution（`Successor`）の、最初に
-    /// 行き着いたほうで決まる。作る worktree を持つ NodeExecution では、その worktree を返す。
-    /// `Successor` では、引き継いだ worktree を返し、それより上の NodeExecution は見ない。
-    /// 引き継いだ作業場所が `InheritedWorktree::Root` のときと、どちらにも行き着かないときは None を返す。
+    /// 専用の worktree（[`Self::own_worktree`]）を持つ NodeExecution のうち、最初に行き着いたものの
+    /// worktree を返す。どれも持たなければ None を返す。
+    /// 会話の後を継ぐかは見ない。後を継いだ NodeExecution（`Successor`）の作業場所も、後を継がない
+    /// NodeExecution と同じく、自分か祖先の専用の worktree で決まる。
     /// 実行木が、読み込んだ NodeExecution から作業場所を決めるときは、どこでもここを通す。
-    /// 作業場所の path を決めるとき（[`Self::effective_worktree_path`]）も、後を継ぐ NodeExecution が
-    /// 引き継ぐ worktree を決めるとき（`ExecutionTree` が NodeExecution を始める操作）も同じである。
+    /// 作業場所の path を決めるとき（[`Self::effective_worktree_path`]）も同じである。
     pub(crate) fn effective_worktree<'a>(
         chain: impl IntoIterator<Item = &'a ConversationInheritance>,
     ) -> Option<&'a super::IsolatedWorktree> {
@@ -322,8 +309,8 @@ impl ConversationInheritance {
         chain: impl IntoIterator<Item = Result<&'a ConversationInheritance, E>>,
     ) -> Result<Option<&'a super::IsolatedWorktree>, E> {
         for inheritance in chain {
-            if let std::ops::ControlFlow::Break(tree) = inheritance?.resolve_worktree() {
-                return Ok(tree);
+            if let Some(tree) = inheritance?.own_worktree() {
+                return Ok(Some(tree));
             }
         }
         Ok(None)
@@ -338,29 +325,6 @@ impl ConversationInheritance {
         chain: impl IntoIterator<Item = &'a ConversationInheritance>,
     ) -> &'a str {
         Self::effective_worktree(chain).map_or(root_worktree_path, |tree| tree.path.as_str())
-    }
-
-    pub(crate) fn resolve_worktree(
-        &self,
-    ) -> std::ops::ControlFlow<Option<&super::IsolatedWorktree>> {
-        use std::ops::ControlFlow::{Break, Continue};
-        match self {
-            Self::Successor {
-                worktree: InheritedWorktree::Root,
-                ..
-            } => Break(None),
-            Self::Successor {
-                worktree: InheritedWorktree::Own(tree) | InheritedWorktree::Ancestor(tree),
-                ..
-            }
-            | Self::Fresh {
-                worktree: Some(tree),
-            }
-            | Self::Never {
-                worktree: Some(tree),
-            } => Break(Some(tree)),
-            Self::Fresh { worktree: None } | Self::Never { worktree: None } => Continue(()),
-        }
     }
 }
 

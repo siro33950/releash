@@ -30,7 +30,7 @@ fn prepared_process(
     let hooks = spec.clone().into_hook_variables(directory).unwrap();
     PreparedProviderLaunch::new(
         executable,
-        spec.launch_arguments(launch),
+        spec.launch_arguments(launch, session.worktree_path()),
         &hooks,
         &CliSearchPath::new(Path::new("/data/bin"), Some("/usr/bin")),
         &crate::domain::agent_session::ProviderLaunchTarget::new(
@@ -128,7 +128,7 @@ fn test_provider起動設定_codexのnewとresumeをstructured_root_processへ�
             "-c".to_string(),
             "hooks.SubagentStart=[{hooks=[{type=\"command\",command=\"releash hook receive --provider codex\"}]}]".to_string(),
             "resume".to_string(),
-            "codex-session-1".to_string(),
+            "codex-session-1".to_string(), "-C".into(), "/repo".into(),
         ]
     );
 }
@@ -736,7 +736,7 @@ fn test_provider起動設定_初回と再開で同じsystem本文を一つの引
             crate::domain::agent_session::test_helpers::resume_with_options("history", options()),
         ] {
             // When
-            let arguments = spec.launch_arguments(launch);
+            let arguments = spec.launch_arguments(launch, "/repo");
             let extra = &arguments[spec.arguments().len()..];
             // Then
             match provider {

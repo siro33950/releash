@@ -116,6 +116,7 @@ pub fn test_プロバイダー起動_claudeのpluginをlaunch単位で生成しc
 pub fn test_プロバイダー起動_codexのresumeを同じroot_process契約で生成する() {
     // Given
     let data_dir = tempdir().unwrap();
+    let worktree = tempdir().unwrap();
     let gateway = LocalProviderAgentLaunchGateway::new(
         data_dir.path().to_path_buf(),
         "releash-dev".to_string(),
@@ -129,7 +130,7 @@ pub fn test_プロバイダー起動_codexのresumeを同じroot_process契約�
         .prepare(
             &ProviderLaunchTarget::new(
                 &armed(ProviderKind::Codex),
-                &session(data_dir.path().to_str().unwrap(), ProviderKind::Codex),
+                &session(worktree.path().to_str().unwrap(), ProviderKind::Codex),
             )
             .unwrap(),
             ResolvedProviderExecutable::new("/opt/bin/codex".into()).unwrap(),
@@ -150,6 +151,11 @@ pub fn test_プロバイダー起動_codexのresumeを同じroot_process契約�
         .arguments()
         .windows(2)
         .any(|pair| pair == ["resume", "codex-session-1"]));
+    assert!(prepared
+        .process()
+        .arguments()
+        .windows(2)
+        .any(|pair| pair == ["-C", worktree.path().to_str().unwrap()]));
     assert!(prepared
         .process()
         .arguments()

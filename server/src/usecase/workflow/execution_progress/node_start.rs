@@ -9,9 +9,9 @@ use super::commit::RequiredEventCommit;
 use super::{execution_not_found, ExecutionProgressUsecase};
 use crate::domain::agent_session::ConversationContinuity;
 use crate::domain::workflow::entities::workflow_execution::{
-    ExecutionAdvanceDecision, ExecutionTree, InheritedSessionCandidate, InheritedSessionLaunch,
-    InheritedSessionStart, LeafLaunch, LeafStart, NodeStart, NodeWorktreePreparation,
-    SessionContinuation, TransitionOutcome,
+    AbsentInheritedSession, ExecutionAdvanceDecision, ExecutionTree, InheritedSessionCandidate,
+    InheritedSessionLaunch, InheritedSessionStart, LeafLaunch, LeafStart, NodeStart,
+    NodeWorktreePreparation, SessionContinuation, TransitionOutcome,
 };
 use crate::domain::workflow::{CommandLaunch, ExecutionTreeId, WorkflowError};
 use crate::usecase::workflow::control_plane::WorkflowControlPlaneCommit;
@@ -277,6 +277,14 @@ impl ExecutionProgressUsecase {
     /// 観測の前に、相手の終わりで AgentSession を止める処理が残っていれば、終わるのを待つ
     /// （[`Self::wait_session_stop`]）。止める処理と、同じ AgentSession を引き継ぐ起動を、同時に進めない。
     /// 止める処理が成功したかは問わない。プロセスが居るかは、待った後の観測で決まる。
+    /// 相手のプロセスが、今回の呼び出しと違う作業場所で居るかもしれないと実行木が決めたとき
+    /// （`InheritedSessionStart::Displaced`）は、相手の NodeExecution を名指しして、その AgentSession の
+    /// プロセスを止める（`NodeSessionService::stop`）。止めた後に、相手のプロセスが居るかを読み直し、
+    /// 読み直した値を実行木の型に渡す（`DisplacedInheritedSession::stopped`）。居ないと確かめられたかは、
+    /// その型が決める。確かめられた後は、相手のプロセスが居ないときと同じ手順
+    /// （[`Self::absent_inherited_session_launch`]）で決める。止めるのは、引き継ぎの接続を記録する前である。
+    /// 止められなかったとき、読み直せなかったとき、居ないと確かめられなかったときは、その失敗を返し、
+    /// 接続も記録しない。
     async fn inherited_session_launch(
         &self,
         execution: &ExecutionTree,
@@ -291,20 +299,46 @@ impl ExecutionProgressUsecase {
         match execution.inherited_session_start(candidate, presence)? {
             InheritedSessionStart::Decided(launch) => Ok(launch),
             InheritedSessionStart::Absent(absent) => {
-                let conversation_recoverable = self
-                    .sessions
-                    .has_recoverable_conversation(absent.session_id())
+                self.absent_inherited_session_launch(execution, absent)
+                    .await
+            }
+            InheritedSessionStart::Displaced(displaced) => {
+                self.sessions
+                    .stop(displaced.session_id(), displaced.source())
                     .await?;
-                let worktree_exists = self
-                    .isolated_worktrees
-                    .exists(absent.worktree_path())
-                    .await?;
-                Ok(execution.absent_inherited_session_launch(
-                    absent,
-                    ConversationContinuity::observed(conversation_recoverable, worktree_exists),
-                )?)
+                let presence = crate::usecase::workflow::read_process_presence(
+                    self.processes.as_ref(),
+                    execution,
+                    execution.node_execution(displaced.source()),
+                )?;
+                self.absent_inherited_session_launch(execution, displaced.stopped(presence)?)
+                    .await
             }
         }
+    }
+
+    /// 相手のプロセスが居ない葉 `absent` を起動する内容を、会話と作業場所を観測して決める。
+    ///
+    /// 観測するのは、引き継ぐ Session に再開できる会話が残っているかと、今回の呼び出しの作業場所
+    /// （`AbsentInheritedSession::worktree_path`）が在るかである。相手が使った worktree は観測しない。
+    /// 観測から起動する内容を決める規則は、実行木が持つ（`ExecutionTree::absent_inherited_session_launch`）。
+    async fn absent_inherited_session_launch(
+        &self,
+        execution: &ExecutionTree,
+        absent: AbsentInheritedSession,
+    ) -> Result<InheritedSessionLaunch, WorkflowError> {
+        let conversation_recoverable = self
+            .sessions
+            .has_recoverable_conversation(absent.session_id())
+            .await?;
+        let worktree_exists = self
+            .isolated_worktrees
+            .exists(absent.worktree_path())
+            .await?;
+        Ok(execution.absent_inherited_session_launch(
+            absent,
+            ConversationContinuity::observed(conversation_recoverable, worktree_exists),
+        )?)
     }
 
     /// 続きの指示 `continuation` を、宛先の Session に渡す（`NodeSessionService::dispatch_continuation`）。

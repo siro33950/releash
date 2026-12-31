@@ -123,12 +123,15 @@ impl DerivedAgentSessionFields {
 ///
 /// `tree_id` は、状態と接続を導いた実行木の ID、`session_facts` は、Session `session_id` の状態、
 /// `connections` は、同じ事実から導いた接続である。`started` は、同じ事実のうち開始の事実が記録した値を、
-/// Session の NodeExecution の ID から引く関数である。
+/// Session の NodeExecution の ID から引く関数である。`workplace` は、同じ事実から、NodeExecution の作業場所を
+/// ID から決める関数である。
 /// AgentSession をいま使っている NodeExecution は、`connections` から引く（`SessionConnections::current_node`）。
-/// AgentSession の作業場所は、その NodeExecution の作業場所（`StartedSession::workplace`）である。
+/// AgentSession の作業場所は、その NodeExecution の作業場所である。`workplace` は、その NodeExecution に
+/// ついて 1 度だけ呼ぶ。項目を決められないと分かった後は呼ばない。
 /// 実行木の worktree（`StartedWorkplace::Root`）なら `context` の実行木の worktree の path、専用の worktree
-/// なら、その path になる。Session を引き継いだ NodeExecution は、引き継いだ worktree を記録しているので、
-/// Session をいま使っている NodeExecution が変わっても、作業場所は変わらない。
+/// なら、その path になる。Session を引き継いだ NodeExecution は、相手の作業場所ではなく、自分の作業場所で
+/// 動く。そのため、Session をいま使っている NodeExecution が変わると、AgentSession の作業場所は、その
+/// NodeExecution の作業場所に変わる。同じ会話でプロセスを起こすときも、この作業場所で起こす。
 /// 次のときは `InvalidTreeLocation` で失敗する。
 /// - `context` が、別の実行木について読んだ値である（`SessionExecutionContext::tree_id` が `tree_id` と違う）。
 /// - Session の状態が無い（`session_facts` が None）。
@@ -149,6 +152,9 @@ pub(in crate::domain) fn session_fields_from_facts<'s>(
     started: impl Fn(
         &crate::domain::workflow::NodeExecutionId,
     ) -> Option<crate::domain::workflow::StartedSession<'s>>,
+    workplace: impl FnOnce(
+        &crate::domain::workflow::NodeExecutionId,
+    ) -> crate::domain::workflow::StartedWorkplace<'s>,
     session_id: &str,
 ) -> Result<DerivedAgentSessionFields, AgentSessionDerivationError> {
     use crate::domain::workflow::StartedWorkplace;
@@ -161,7 +167,7 @@ pub(in crate::domain) fn session_fields_from_facts<'s>(
     if context.tree_id != tree_id || started.definition_id != &context.definition_id {
         return Err(invalid);
     }
-    let worktree_path = match started.workplace {
+    let worktree_path = match workplace(node_execution_id) {
         StartedWorkplace::Root => context.workspace_worktree_path.clone(),
         StartedWorkplace::Isolated(worktree) => worktree.path.clone(),
         StartedWorkplace::Unknown => return Err(invalid),

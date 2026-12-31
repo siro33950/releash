@@ -51,12 +51,14 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
                         SequenceChild {
                             name: "a".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: Next::To(Target::Node("b".into())),
                         },
                         SequenceChild {
                             name: "b".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: Next::To(Target::Exit),
                         },

@@ -5020,7 +5020,6 @@ nodes:
                 name: EFFECT_NODE_NAME.to_string(),
                 kind: NodeKind::Session {
                     spec: SessionSpec {
-                        lifetime: Default::default(),
                         provider: ProviderKind::Codex,
                         model: None,
                         permission: None,
@@ -5112,7 +5111,6 @@ nodes:
                 name: name.to_string(),
                 kind: NodeKind::Session {
                     spec: SessionSpec {
-                        lifetime: Default::default(),
                         provider: ProviderKind::Codex,
                         model: None,
                         permission: None,
@@ -5139,6 +5137,7 @@ nodes:
                                 releashd::test_support::integration::workflow::SequenceChild {
                                     name: "agent-one".into(),
                                     inputs: vec![],
+                                    lifetime: None,
                                     loop_guard: None,
                                     next: releashd::test_support::integration::workflow::Next::To(
                                         releashd::test_support::integration::workflow::Target::Node(
@@ -5149,6 +5148,7 @@ nodes:
                                 releashd::test_support::integration::workflow::SequenceChild {
                                     name: "agent-two".into(),
                                     inputs: vec![],
+                                    lifetime: None,
                                     loop_guard: None,
                                     next: releashd::test_support::integration::workflow::Next::To(
                                         releashd::test_support::integration::workflow::Target::Exit,
@@ -5598,7 +5598,6 @@ nodes:
                     name: "main".to_string(),
                     kind: NodeKind::Session {
                         spec: SessionSpec {
-                            lifetime: Default::default(),
                             provider: ProviderKind::Codex,
                             model: None,
                             permission: None,
@@ -5836,7 +5835,6 @@ nodes:
                     name: "main".to_string(),
                     kind: NodeKind::Session {
                         spec: SessionSpec {
-                            lifetime: Default::default(),
                             provider: ProviderKind::Codex,
                             model: None,
                             permission: None,
@@ -6408,6 +6406,7 @@ nodes:
                                 releashd::test_support::integration::workflow::SequenceChild {
                                     name: "impl".into(),
                                     inputs: vec![],
+                                    lifetime: None,
                                     loop_guard: None,
                                     next: releashd::test_support::integration::workflow::Next::To(
                                         releashd::test_support::integration::workflow::Target::Exit,
@@ -6423,7 +6422,6 @@ nodes:
                         name: "impl".to_string(),
                         kind: NodeKind::Session {
                             spec: SessionSpec {
-                                lifetime: Default::default(),
                                 provider: ProviderKind::Codex,
                                 model: None,
                                 permission: None,

@@ -76,6 +76,7 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
                         releashd::test_support::integration::workflow::SequenceChild {
                             name: "review".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: releashd::test_support::integration::workflow::Next::To(
                                 releashd::test_support::integration::workflow::Target::Exit,
@@ -93,6 +94,7 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
                         releashd::test_support::integration::workflow::SequenceChild {
                             name: "review_scan".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: releashd::test_support::integration::workflow::Next::To(
                                 releashd::test_support::integration::workflow::Target::Node(
@@ -104,11 +106,13 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
                             name: "fix_round".to_string(),
                             inputs: Vec::new(),
                             next: wf::Next::To(wf::Target::Node("review_scan".into())),
+                            lifetime: None,
                             loop_guard: None,
                         },
                         releashd::test_support::integration::workflow::SequenceChild {
                             name: "implementation_confirmation".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: releashd::test_support::integration::workflow::Next::To(
                                 releashd::test_support::integration::workflow::Target::Exit,
@@ -126,6 +130,7 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
                         releashd::test_support::integration::workflow::SequenceChild {
                             name: "review_fanout".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: releashd::test_support::integration::workflow::Next::To(
                                 releashd::test_support::integration::workflow::Target::Exit,
@@ -163,6 +168,7 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
                         releashd::test_support::integration::workflow::SequenceChild {
                             name: "fix_step".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: releashd::test_support::integration::workflow::Next::To(
                                 releashd::test_support::integration::workflow::Target::Exit,
@@ -555,6 +561,7 @@ fn fanout_with_sequence_child_definition() -> WorkflowDefinitionContent {
                         releashd::test_support::integration::workflow::SequenceChild {
                             name: "step".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: releashd::test_support::integration::workflow::Next::To(
                                 releashd::test_support::integration::workflow::Target::Exit,
@@ -583,6 +590,7 @@ fn duplicate_session_binding_events(execution_id: &str, workspace: &str) -> Vec<
                         releashd::test_support::integration::workflow::SequenceChild {
                             name: "plan".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: releashd::test_support::integration::workflow::Next::To(
                                 releashd::test_support::integration::workflow::Target::Node(
@@ -593,6 +601,7 @@ fn duplicate_session_binding_events(execution_id: &str, workspace: &str) -> Vec<
                         releashd::test_support::integration::workflow::SequenceChild {
                             name: "implement".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: releashd::test_support::integration::workflow::Next::To(
                                 releashd::test_support::integration::workflow::Target::Exit,
@@ -724,6 +733,7 @@ fn dynamic_fanout_with_sequence_child_definition() -> WorkflowDefinitionContent 
                         releashd::test_support::integration::workflow::SequenceChild {
                             name: "source".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: releashd::test_support::integration::workflow::Next::To(
                                 releashd::test_support::integration::workflow::Target::Node(
@@ -734,6 +744,7 @@ fn dynamic_fanout_with_sequence_child_definition() -> WorkflowDefinitionContent 
                         releashd::test_support::integration::workflow::SequenceChild {
                             name: "reviews".into(),
                             inputs: vec![("list".into(), wf::ValueRef::new("source.items"))],
+                            lifetime: None,
                             loop_guard: None,
                             next: releashd::test_support::integration::workflow::Next::To(
                                 releashd::test_support::integration::workflow::Target::Exit,
@@ -777,6 +788,7 @@ fn dynamic_fanout_with_sequence_child_definition() -> WorkflowDefinitionContent 
                         releashd::test_support::integration::workflow::SequenceChild {
                             name: "step".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: releashd::test_support::integration::workflow::Next::To(
                                 releashd::test_support::integration::workflow::Target::Exit,
@@ -1500,6 +1512,7 @@ pub(super) async fn sequence_fixture(
                         releashd::test_support::integration::workflow::SequenceChild {
                             name: "verify".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: releashd::test_support::integration::workflow::Next::To(
                                 releashd::test_support::integration::workflow::Target::Exit,
@@ -2109,6 +2122,7 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                             releashd::test_support::integration::workflow::SequenceChild {
                                 name: "scope".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: releashd::test_support::integration::workflow::Next::To(
                                     releashd::test_support::integration::workflow::Target::Exit,
@@ -2134,6 +2148,7 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                                 releashd::test_support::integration::workflow::SequenceChild {
                                     name: "judge".into(),
                                     inputs: vec![],
+                                    lifetime: None,
                                     loop_guard: None,
                                     next: releashd::test_support::integration::workflow::Next::To(
                                         releashd::test_support::integration::workflow::Target::Exit,
@@ -2165,6 +2180,7 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                     name: "seed".into(),
                     inputs: vec![],
                     next: wf::Next::To(wf::Target::Node("scope".into())),
+                    lifetime: None,
                     loop_guard: None,
                 },
             );

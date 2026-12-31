@@ -413,6 +413,7 @@ fn test_sequenceの成果_通って成果を産出した子だけをmapに統合
                         crate::domain::workflow::SequenceChild {
                             name: "part".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Node("report".into()),
@@ -421,6 +422,7 @@ fn test_sequenceの成果_通って成果を産出した子だけをmapに統合
                         crate::domain::workflow::SequenceChild {
                             name: "report".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -436,10 +438,12 @@ fn test_sequenceの成果_通って成果を産出した子だけをmapに統合
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Node("z".into()),
                                 ),
+                                lifetime: None,
                                 loop_guard: None,
                                 ..crate::domain::workflow::SequenceChild {
                                     name: "a".into(),
                                     inputs: vec![],
+                                    lifetime: None,
                                     loop_guard: None,
                                     next: crate::domain::workflow::Next::To(
                                         crate::domain::workflow::Target::Exit,
@@ -455,6 +459,7 @@ fn test_sequenceの成果_通って成果を産出した子だけをmapに統合
                                 ..crate::domain::workflow::SequenceChild {
                                     name: "z".into(),
                                     inputs: vec![],
+                                    lifetime: None,
                                     loop_guard: None,
                                     next: crate::domain::workflow::Next::To(
                                         crate::domain::workflow::Target::Exit,
@@ -464,6 +469,7 @@ fn test_sequenceの成果_通って成果を産出した子だけをmapに統合
                             crate::domain::workflow::SequenceChild {
                                 name: "skipped".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Node("silent".into()),
@@ -472,6 +478,7 @@ fn test_sequenceの成果_通って成果を産出した子だけをmapに統合
                             crate::domain::workflow::SequenceChild {
                                 name: "silent".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Exit,
@@ -584,6 +591,7 @@ fn test_sequenceの成果_成果を持たない子だけなら空mapで完了す
                     vec![crate::domain::workflow::SequenceChild {
                         name: "silent".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -645,6 +653,7 @@ fn test_sequenceの成果_後方辺で再訪した子は最後の成果だけを
                             ..crate::domain::workflow::SequenceChild {
                                 name: "repeat".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Exit,
@@ -654,6 +663,7 @@ fn test_sequenceの成果_後方辺で再訪した子は最後の成果だけを
                         crate::domain::workflow::SequenceChild {
                             name: "silent".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -1129,6 +1139,7 @@ fn test_completion要求_全node種別で本来の完了条件後に承認を待
             children: vec![crate::domain::workflow::SequenceChild {
                 name: "leaf".into(),
                 inputs: vec![],
+                lifetime: None,
                 loop_guard: None,
                 next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
             }],
@@ -2062,6 +2073,7 @@ pub(crate) mod tests {
                                 ..crate::domain::workflow::SequenceChild {
                                     name: "implement".into(),
                                     inputs: vec![],
+                                    lifetime: None,
                                     loop_guard: None,
                                     next: crate::domain::workflow::Next::To(
                                         crate::domain::workflow::Target::Exit,
@@ -2071,6 +2083,7 @@ pub(crate) mod tests {
                             crate::domain::workflow::SequenceChild {
                                 name: "done".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Exit,
@@ -2368,6 +2381,7 @@ pub(crate) mod tests {
                             crate::domain::workflow::SequenceChild {
                                 name: "implement".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Node("verify".into()),
@@ -2376,6 +2390,7 @@ pub(crate) mod tests {
                             crate::domain::workflow::SequenceChild {
                                 name: "verify".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Exit,
@@ -3143,6 +3158,7 @@ pub(crate) mod tests {
         let mut entry = crate::domain::workflow::SequenceChild {
             name: "run".into(),
             inputs: vec![],
+            lifetime: None,
             loop_guard: None,
             next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
         };
@@ -3227,6 +3243,7 @@ pub(crate) mod tests {
                     crate::domain::workflow::SequenceChild {
                         name: "fan".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Node("after".into()),
@@ -3235,6 +3252,7 @@ pub(crate) mod tests {
                     crate::domain::workflow::SequenceChild {
                         name: "after".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -3258,6 +3276,7 @@ pub(crate) mod tests {
                     crate::domain::workflow::SequenceChild {
                         name: "s1".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Node("s2".into()),
@@ -3266,6 +3285,7 @@ pub(crate) mod tests {
                     crate::domain::workflow::SequenceChild {
                         name: "s2".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -3366,6 +3386,7 @@ pub(crate) mod tests {
                     crate::domain::workflow::SequenceChild {
                         name: "part".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Node("report".into()),
@@ -3374,6 +3395,7 @@ pub(crate) mod tests {
                     crate::domain::workflow::SequenceChild {
                         name: "report".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -3388,6 +3410,7 @@ pub(crate) mod tests {
                     vec![crate::domain::workflow::SequenceChild {
                         name: "inner".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -3460,6 +3483,7 @@ pub(crate) mod tests {
                     crate::domain::workflow::SequenceChild {
                         name: "part".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Node("report".into()),
@@ -3468,6 +3492,7 @@ pub(crate) mod tests {
                     crate::domain::workflow::SequenceChild {
                         name: "report".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -3481,6 +3506,7 @@ pub(crate) mod tests {
                     crate::domain::workflow::SequenceChild {
                         name: "inner-a".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Node("inner-b".into()),
@@ -3489,6 +3515,7 @@ pub(crate) mod tests {
                     crate::domain::workflow::SequenceChild {
                         name: "inner-b".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -3590,6 +3617,7 @@ pub(crate) mod tests {
                 "part",
                 vec![
                     SequenceChild {
+                        lifetime: None,
                         name: "fix".to_string(),
                         inputs: Vec::new(),
                         loop_guard: Some(crate::domain::workflow::LoopGuard {
@@ -3603,6 +3631,7 @@ pub(crate) mod tests {
                     crate::domain::workflow::SequenceChild {
                         name: "exit".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -3718,6 +3747,7 @@ pub(crate) mod tests {
                     crate::domain::workflow::SequenceChild {
                         name: "prepare".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Node("part".into()),
@@ -3732,6 +3762,7 @@ pub(crate) mod tests {
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
                         ),
+                        lifetime: None,
                         loop_guard: None,
                     },
                 ],
@@ -3752,6 +3783,7 @@ pub(crate) mod tests {
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
                         ),
+                        lifetime: None,
                         loop_guard: None,
                     }],
                 )
@@ -3890,6 +3922,7 @@ pub(crate) mod tests {
                 "main",
                 vec![
                     SequenceChild {
+                        lifetime: None,
                         name: "part".to_string(),
                         inputs: Vec::new(),
                         loop_guard: Some(crate::domain::workflow::LoopGuard {
@@ -3903,6 +3936,7 @@ pub(crate) mod tests {
                     crate::domain::workflow::SequenceChild {
                         name: "finish".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -3914,6 +3948,7 @@ pub(crate) mod tests {
                 "part",
                 vec![
                     SequenceChild {
+                        lifetime: None,
                         name: "fix".to_string(),
                         inputs: Vec::new(),
                         loop_guard: Some(crate::domain::workflow::LoopGuard {
@@ -3927,6 +3962,7 @@ pub(crate) mod tests {
                     crate::domain::workflow::SequenceChild {
                         name: "exit".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -4058,12 +4094,14 @@ fn test_順序合成の成果_子ではない行き先を実行して完了す�
                         SequenceChild {
                             name: "first".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: Next::To(Target::Node("target_only".into())),
                         },
                         SequenceChild {
                             name: "b".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: Next::To(Target::Exit),
                         },
@@ -4102,6 +4140,7 @@ fn test_順序合成_自身への辺で新しい実行を始め内側から順�
             vec![SequenceChild {
                 name: "a".into(),
                 inputs: vec![],
+                lifetime: None,
                 loop_guard: None,
                 next: Next::Check {
                     check: ValueRef::new("a.done"),
@@ -4309,19 +4348,96 @@ fn test_再実行_作業場所が無いときは専用の作業場所を作る�
     }
 }
 
+#[test]
+fn test_会話の引き継ぎ_同じ親の呼び直しと親の再実行と再帰を区別する() {
+    use crate::domain::workflow::{Next, SequenceChild, SessionLifetime::*, Target};
+    for (lifetime, expected) in [
+        (None, [false, false, false]),
+        (Some(Transient), [false, false, false]),
+        (Some(Scoped), [true, false, false]),
+        (Some(Singleton), [true, true, true]),
+    ] {
+        for (route, inherit) in ["agent", "exit", "main"].into_iter().zip(expected) {
+            // Given
+            let child = |name: &str, next, lifetime| SequenceChild {
+                name: name.into(),
+                next: Next::To(next),
+                inputs: vec![],
+                loop_guard: None,
+                lifetime,
+            };
+            let main = fixture::sequence(
+                "main",
+                vec![child("cycle", Target::Node("cycle".into()), None)],
+            );
+            let target = if route == "exit" {
+                Target::Exit
+            } else {
+                Target::Node(route.into())
+            };
+            let cycle = fixture::sequence("cycle", vec![child("agent", target, lifetime)]);
+            let mut tree = execution(fixture::workflow(
+                "example",
+                vec![main, cycle, fixture::codex_session("agent")],
+            ));
+            let mut ids = id_source();
+            let first = next_leaf(
+                tree.start_root(&mut ids, &mut new_definition_id, 1.)
+                    .unwrap()
+                    .decision,
+            );
+            tree.attach_node_session(first.node_execution_id(), "shared".into(), 2.)
+                .unwrap();
+            tree.record_node_completion_signal(
+                first.node_execution_id(),
+                NodeCompletionSignal::Submit,
+                3.,
+            );
+            // When
+            let next = next_leaf(
+                tree.record_provider_stop(
+                    first.node_execution_id(),
+                    conversation_after_stop("shared"),
+                    &mut ids,
+                    &mut new_definition_id,
+                    4.,
+                )
+                .unwrap()
+                .advance
+                .unwrap(),
+            );
+            // Then
+            assert_eq!(
+                tree.inheritance_source(next.node_execution_id())
+                    .map(|node| &node.id),
+                inherit.then_some(first.node_execution_id()),
+                "{route} {lifetime:?}"
+            );
+        }
+    }
+}
+
 fn isolated_successor() -> (ExecutionTree, ExecutionTree, LeafStart, LeafStart) {
     use crate::domain::workflow::value_objects::SessionLifetime;
-    let mut node = fixture::codex_session("main");
-    let NodeKind::Session { spec, .. } = &mut node.kind else {
-        unreachable!()
-    };
-    spec.lifetime = SessionLifetime::Singleton;
+    use crate::domain::workflow::{Next, SequenceChild, Target};
+    let mut node = fixture::codex_session("agent");
     node.isolated = true;
-    let mut tree = execution(fixture::workflow("singleton", vec![node]));
+    let main = fixture::sequence(
+        "main",
+        vec![SequenceChild {
+            name: "agent".into(),
+            inputs: vec![],
+            next: Next::To(Target::Node("agent".into())),
+            loop_guard: None,
+            lifetime: Some(SessionLifetime::Singleton),
+        }],
+    );
+    let mut tree = execution(fixture::workflow("singleton", vec![main, node]));
+    let mut ids = id_source();
     tree.runtime.worktree_path = "/repo".into();
     tree.runtime.repository_root = Some("/repo".into());
     let first = next_leaf(
-        tree.start_root(&mut id_source(), &mut definition_id_source(), 1.0)
+        tree.start_root(&mut ids, &mut definition_id_source(), 1.0)
             .unwrap()
             .decision,
     );
@@ -4339,30 +4455,19 @@ fn isolated_successor() -> (ExecutionTree, ExecutionTree, LeafStart, LeafStart) 
         NodeSessionUse::NotConnected
     );
     let before = tree.clone();
-    for signal in [NodeCompletionSignal::Submit, NodeCompletionSignal::Stop] {
-        tree.record_node_completion_signal(&first.node_execution_id, signal, 3.0);
-    }
-    assert_eq!(
-        tree.complete_node_execution(&first.node_execution_id, None, None, 3.0),
-        TransitionOutcome::Applied
+    tree.record_node_completion_signal(&first.node_execution_id, NodeCompletionSignal::Submit, 3.0);
+    let next = next_leaf(
+        tree.record_provider_stop(
+            &first.node_execution_id,
+            conversation_after_stop("shared"),
+            &mut ids,
+            &mut new_definition_id,
+            4.,
+        )
+        .unwrap()
+        .advance
+        .unwrap(),
     );
-    let workflow = tree.workflow_definition().unwrap();
-    let definition = workflow.node(workflow.entry()).unwrap().clone();
-    let request = ConversationInheritanceRequest::Inherit;
-    let next = LeafStart {
-        node_execution_id: test_execution_id("next"),
-        ..first.clone()
-    };
-    tree.push_started_node(
-        &definition,
-        1,
-        None,
-        next.node_execution_id.clone(),
-        request,
-        4.0,
-        &mut Vec::new(),
-    )
-    .unwrap();
     (before, tree, first, next)
 }
 
@@ -4387,7 +4492,7 @@ fn test_停止対象_singletonの完了後に別の実行が引き継いだら�
 }
 
 #[test]
-fn test_隔離作業場所の引き継ぎ_消失後の再試行と再開で専用の作業場所を作り直す() {
+fn test_隔離作業場所_消失後の再試行と再開で専用の作業場所を作り直す() {
     use crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent;
     for retry in [true, false] {
         // Given
@@ -4418,18 +4523,18 @@ fn test_隔離作業場所の引き継ぎ_消失後の再試行と再開で専�
             .unwrap();
         // Then
         let new = tree.node_execution(&new_id).unwrap();
-        assert_eq!(new.attempt, 2);
+        assert_eq!(new.attempt, 3);
         assert_eq!(
-            new.inheritance.worktree_to_create(),
+            new.inheritance.own_worktree(),
             Some(&crate::domain::workflow::IsolatedWorktree::for_attempt(
-                "/repo", &new_id, 2
+                "/repo", &new_id, 3
             ))
         );
     }
 }
 
 #[test]
-fn test_会話の引き継ぎ_前のsessionと作業場所を継ぎ実行木の完了では停止しない() {
+fn test_会話の引き継ぎ_新しい作業場所で前のsessionを継ぎ実行木の完了では停止しない() {
     use crate::domain::workflow::NodeProcessPresence;
     // Given
     let (_, mut tree, first, next) = isolated_successor();
@@ -4452,7 +4557,12 @@ fn test_会話の引き継ぎ_前のsessionと作業場所を継ぎ実行木の�
         .inheritance
         .own_worktree()
         .unwrap();
-    assert_eq!(absent.worktree_path(), original.path);
+    assert_ne!(absent.worktree_path(), original.path);
+    assert_eq!(
+        absent.worktree_path(),
+        crate::domain::workflow::IsolatedWorktree::for_attempt("/repo", &next.node_execution_id, 2)
+            .path
+    );
     assert_eq!(absent.session_id(), "shared");
     for (recoverable, exists) in [(true, true), (true, false), (false, false), (false, true)] {
         let launch = tree
@@ -4502,8 +4612,25 @@ fn test_会話の引き継ぎ_前のsessionと作業場所を継ぎ実行木の�
             .current(),
         Some("replacement")
     );
-    let InheritedSessionStart::Decided(InheritedSessionLaunch::Continue(continuation)) = tree
+    let InheritedSessionStart::Displaced(displaced) = tree
         .inherited_session_start(candidate, NodeProcessPresence::Live)
+        .unwrap()
+    else {
+        panic!("expected displaced process")
+    };
+    assert_eq!(displaced.source(), &first.node_execution_id);
+    for presence in [NodeProcessPresence::Live, NodeProcessPresence::Unknown] {
+        assert_eq!(
+            displaced.clone().stopped(presence),
+            Err(super::progress::LeafLaunchRejection::InheritedProcessRemains)
+        );
+    }
+    let stopped = displaced
+        .stopped(NodeProcessPresence::ConfirmedAbsent)
+        .unwrap();
+    assert_eq!(stopped, absent);
+    let InheritedSessionLaunch::Continue(continuation) = tree
+        .absent_inherited_session_launch(stopped, ConversationContinuity::observed(true, true))
         .unwrap()
     else {
         panic!("expected continuation")
@@ -4758,6 +4885,7 @@ fn test_空の並列実行_コマンドかセッションが始まると連続�
             name: "reset".into(),
             inputs: vec![],
             next: Next::To(Target::Node("after".into())),
+            lifetime: None,
             loop_guard: None,
         });
         seq.children.push(after);
@@ -4891,6 +5019,7 @@ fn test_並列実行_共有する行き先を各子の実行の中で一度ず�
             vec![SequenceChild {
                 name: child.into(),
                 inputs: vec![],
+                lifetime: None,
                 loop_guard: None,
                 next: Next::To(Target::Node("cleanup".into())),
             }],

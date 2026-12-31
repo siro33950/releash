@@ -47,8 +47,8 @@ pub use node_execution::{
 pub use node_fact::{
     AbnormalExitRestartCount, AgentActivityObservedFact, ApprovalGrantedFact, ArchiveRequestedFact,
     ArtifactProducedFact, CommandSpawnedFact, ConversationInheritance,
-    ConversationInheritanceRequest, ExecutionTreeLaunch, InheritedWorktree, NodeFact, NodeFactMeta,
-    NodeFactRecord, PendingNodeFact, ProcessExitedFact, ProviderSessionTitleObservedFact,
+    ConversationInheritanceRequest, ExecutionTreeLaunch, NodeFact, NodeFactMeta, NodeFactRecord,
+    PendingNodeFact, ProcessExitedFact, ProviderSessionTitleObservedFact,
     RuntimeFailureObservedFact, SessionAttachedFact, SessionContinuationAdmittedFact,
     SessionExecutionTreeRootFacts, SessionInheritedFact, SessionNodeRenamedFact, StartedFact,
     StopReceivedFact, SubmitReceivedFact, TreeRootFact,

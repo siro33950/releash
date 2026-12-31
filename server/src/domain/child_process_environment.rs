@@ -21,8 +21,9 @@
 //!
 //! 環境変数は、プロセスを起動した後に変えられない。このため、次の 2 つは渡す種類を絞っている。
 //!
-//! - `RELEASH_NODE_EXECUTION_ID` は、Session の provider TUI に渡さない。`lifetime: singleton` の Session は、
-//!   起きているプロセスを次の呼び出しでも使うので、前の呼び出しの ID が残るためである。Session は、
+//! - `RELEASH_NODE_EXECUTION_ID` は、Session の provider TUI に渡さない。会話を引き継ぐ Session
+//!   （要素の `lifetime` が `scoped` か `singleton`）は、起きているプロセスを次の呼び出しでも使うことが
+//!   あるので、前の呼び出しの ID が残るためである。Session は、
 //!   今回の NodeExecution の ID を、呼び出しごとに届く指示文で受け取る。
 //! - `RELEASH_BASE_BRANCH` は、Terminal パネルの shell に渡さない。shell を開いたままブランチを切り替えると、
 //!   値が古くなるためである。

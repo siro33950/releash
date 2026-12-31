@@ -271,11 +271,10 @@ nodes:
     isolated: true
     sequence:
       children:
-      - impl: {{next: exit}}
+      - impl: {{next: exit, lifetime: singleton}}
   impl:
     session:
       provider: codex
-      lifetime: singleton
       model: model-a
       permission: bypass
       {prompts}
@@ -342,6 +341,51 @@ pub async fn test_session読取_専用worktreeを持つ親の下で接続したs
         &workflow_location(ISOLATED_TREE, "next")
     );
     assert_eq!(inherited.session().worktree_path(), isolated.path);
+}
+
+#[tokio::test]
+async fn test_session読取_会話を引き継いだ呼び出しの専用worktreeを復元する() {
+    use releashd::test_support::integration::sessions::{
+        AgentSessionRepository, LocalAgentSessionRepository,
+    };
+    use releashd::test_support::integration::workflow::{append_single_fact, IsolatedWorktree};
+    // Given
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = crate::session_inheritance_fixture::connected_session(
+        &directory,
+        "/repo",
+        "/repo",
+        "name: workflow
+description: test
+nodes:
+  main:
+    sequence:
+      children:
+      - impl: {next: exit, lifetime: singleton}
+  impl:
+    isolated: true
+    session: {provider: codex}
+",
+        None,
+    )
+    .await;
+    let repository = LocalAgentSessionRepository::new(fixture.store.clone());
+    let first = repository.find("agent").await.unwrap().unwrap();
+    let expected = IsolatedWorktree::for_attempt(
+        "/repo",
+        &fixture.next.node_execution_id,
+        fixture.next.attempt,
+    );
+    for fact in [&fixture.started, &fixture.inherited] {
+        append_single_fact(&fixture.store, &fixture.next, fact, 4)
+            .await
+            .unwrap();
+    }
+    // When
+    let current = repository.find("agent").await.unwrap().unwrap();
+    // Then
+    assert_ne!(first.session().worktree_path(), expected.path);
+    assert_eq!(current.session().worktree_path(), expected.path);
 }
 
 #[tokio::test]

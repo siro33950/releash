@@ -78,7 +78,7 @@ pub fn generate_editor_support(workflows_dir: &Path) -> std::io::Result<()> {
             "dictionary directory is a symbolic link",
         ));
     }
-    let content = RELEASH_STUB.replace("{options}", &super::options::declarations());
+    let content = releash_stub();
     if read_existing(&dictionary)?.as_deref() != Some(&content) {
         write_file(&dictionary, &content)?;
     }
@@ -98,6 +98,10 @@ pub fn generate_editor_support(workflows_dir: &Path) -> std::io::Result<()> {
         write_file(&luarc, CURRENT)?;
     }
     Ok(())
+}
+
+fn releash_stub() -> String {
+    RELEASH_STUB.replace("{options}", &super::options::declarations())
 }
 
 fn read_existing(path: &Path) -> std::io::Result<Option<String>> {
@@ -120,3 +124,7 @@ fn write_file(path: &Path, content: &str) -> std::io::Result<()> {
     tmp.persist(path)?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "stubs_test.rs"]
+mod stubs_tests;

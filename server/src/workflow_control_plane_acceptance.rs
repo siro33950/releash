@@ -172,7 +172,6 @@ fn acceptance_session_node(name: &str, provider: ProviderKind, completion: bool)
         name: name.to_string(),
         kind: NodeKind::Session {
             spec: SessionSpec {
-                lifetime: Default::default(),
                 provider,
                 model: None,
                 permission: None,
@@ -261,6 +260,7 @@ impl AcceptanceWorkflowDefinitionResolver {
             let mut child = SequenceChild {
                 name: "agent".into(),
                 inputs: vec![],
+                lifetime: None,
                 loop_guard: None,
                 next: Next::To(Target::Exit),
             };
@@ -268,10 +268,7 @@ impl AcceptanceWorkflowDefinitionResolver {
                 .inputs
                 .push(("context".into(), ValueRef::new("request")));
             if workflow_name == "singleton-loop" {
-                let NodeKind::Session { spec: session, .. } = &mut agent.kind else {
-                    unreachable!()
-                };
-                session.lifetime = SessionLifetime::Singleton;
+                child.lifetime = Some(SessionLifetime::Singleton);
                 child.next = Next::To(Target::Node("agent".into()));
             }
             let main = NodeDefinition {
@@ -402,12 +399,14 @@ impl AcceptanceWorkflowDefinitionResolver {
                             SequenceChild {
                                 name: "agent-first".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: Next::To(Target::Node("agent-second".into())),
                             },
                             SequenceChild {
                                 name: "agent-second".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: Next::To(Target::Exit),
                             },

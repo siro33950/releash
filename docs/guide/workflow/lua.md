@@ -109,11 +109,11 @@ Lua では、builder が返す値を変数に入れ、その値で Node や Cont
 | API | 戻り値 |
 | --- | --- |
 | `r.workflow{ description, main }` | workflow |
-| `r.session{ name?, provider, lifetime?, model?, permission?, prompts?, artifact?, input?, approval?, isolated? }` | Node |
+| `r.session{ name?, provider, model?, permission?, prompts?, artifact?, input?, approval?, isolated? }` | Node |
 | `r.command{ name?, run, env?, artifact?, input?, approval?, isolated? }` | Node |
 | `r.sequence{ name?, children, input?, approval?, isolated? }` | Node |
 | `r.fanout{ name?, children, input?, approval?, isolated? }` | Node |
-| `r.child{ node, inputs?, each?, next?, loop_guard? }` | エントリ |
+| `r.child{ node, inputs?, lifetime?, each?, next?, loop_guard? }` | エントリ |
 | `r.input(name, contract?)` | input |
 | `r.request` / `r.item` | 供給元 |
 | `r.exit` | 行き先。Sequence を終える |
@@ -152,22 +152,32 @@ return r.workflow{
 
 ## r.session
 
-`lifetime` は `r.session` の引数に書きます。同じ実行木で担当ごとに会話を続けるには、`lifetime` に `singleton` を指定します。`transient` を指定するか省略すると、呼び出すたびに新しい会話が始まります。それ以外の値は Error の Diagnostic になります。
+Sequence の子として Session を呼ぶときは、`r.child` の引数 `lifetime` に会話を引き継ぐ範囲を文字列で指定します。
+
+- `"transient"`（省略時）は、呼び出すたびに新しい会話を始めます。
+- `"scoped"` は、親の Sequence の同じ実行の中で会話を続けます。Sequence を実行し直すと、新しい会話を始めます。
+- `"singleton"` は、同じ実行木の中で、親の Sequence を実行し直しても会話を続けます。
+
+ほかの値を指定すると `WFS004` になります。
+Fanout の `each` を指定した子から届く場合や、同じ Fanout の複数の子から届く場合に `"singleton"` を指定すると、`WFR001` になります。
+
+会話を引き継ぐときも、Session は今回の呼び出しの作業場所で動きます。
+`isolated = true` なら新しい専用 worktree を作り、それ以外は今回の親の worktree を使います。
 
 次の例では、計画担当、実装担当、レビュー担当の順に進み、レビューから計画に戻ります。Sequence の辺で戻っても、各担当は自分の前回の会話を引き継ぎます。例を使うには、利用者の層の `facets/instructions/` に、各担当の指示を `plan.md`、`implement.md`、`review.md` として用意してください。
 
 ```lua
 local r = require("releash")
 local plan = r.session{
-  name = "plan", provider = "claude", lifetime = "singleton",
+  name = "plan", provider = "claude",
   prompts = { user = { "facets/instructions/plan.md" } },
 }
 local implement = r.session{
-  name = "implement", provider = "claude", lifetime = "singleton",
+  name = "implement", provider = "claude",
   prompts = { user = { "facets/instructions/implement.md" } },
 }
 local review = r.session{
-  name = "review", provider = "claude", lifetime = "singleton",
+  name = "review", provider = "claude",
   prompts = { user = { "facets/instructions/review.md" } },
 }
 local done = r.command{ name = "done", run = "true" }
@@ -176,10 +186,11 @@ return r.workflow{
   description = "計画、実装、レビューを繰り返す",
   main = r.sequence{
     children = {
-      r.child{ node = plan, next = implement },
-      r.child{ node = implement, next = review },
+      r.child{ node = plan, lifetime = "scoped", next = implement },
+      r.child{ node = implement, lifetime = "scoped", next = review },
       r.child{
         node = review,
+        lifetime = "scoped",
         loop_guard = { max_iterations = 3, on_exhausted = done },
         next = plan,
       },
@@ -360,6 +371,7 @@ children = {
 | --- | --- | --- | --- |
 | `node` | Node | 必須 | 子にする Node。builder をその場で呼んでもよい |
 | `inputs` | table | 任意 | `<パラメータ名> = <供給元>` |
+| `lifetime` | string | 任意 | Sequence の子が Session の場合だけ。会話を引き継ぐ範囲。[r.session](#rsession) を参照 |
 | `next` | Node / `r.exit` / table | Sequence の子では必須 | Sequence の子だけ。次に進む先。[next](#next) を参照 |
 | `loop_guard` | table | 任意 | Sequence の子だけ。`{ max_iterations, on_exhausted }`。[next](#next) を参照 |
 | `each` | input / `<input>.<field>...` | 任意 | Fanout の子だけ。要素ごとに子を動かす配列。[r.fanout](#rfanout) を参照 |

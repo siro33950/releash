@@ -40,6 +40,7 @@ nodes:
       - decide:
           inputs:
             goal: request
+          lifetime: scoped
           next:
             check: decide.apply
             fail: finish
@@ -48,6 +49,7 @@ nodes:
           inputs:
             findings: verify.feedback
             task: decide.changes
+          lifetime: scoped
           loop_guard:
             max_iterations: 3
             on_exhausted: unresolved
@@ -77,7 +79,6 @@ nodes:
     input:
     - goal
     session:
-      lifetime: singleton
       permission: read-only
       prompts:
         user:
@@ -89,7 +90,6 @@ nodes:
     - task
     - findings
     session:
-      lifetime: singleton
       permission: auto
       prompts:
         system:

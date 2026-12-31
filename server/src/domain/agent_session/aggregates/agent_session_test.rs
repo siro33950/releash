@@ -1511,10 +1511,7 @@ fn test_会話再開_定義のモデルと権限を起動に渡す() {
 fn test_続行指示_以前の宛先か別のセッションなら受理しない() {
     // Given
     use crate::domain::agent_session::services::{SessionExecutionContext, TreeSessionFacts};
-    use crate::domain::workflow::{
-        value_objects::{ConversationInheritance, InheritedWorktree},
-        *,
-    };
+    use crate::domain::workflow::{value_objects::ConversationInheritance, *};
     let definition = NodeDefinitionId::new("00000000-0000-4000-8000-000000000001").unwrap();
     let source = NodeExecutionId::new("previous".into()).unwrap();
     let mut tree = TreeSessionFacts::new("tree");
@@ -1544,7 +1541,7 @@ fn test_続行指示_以前の宛先か別のセッションなら受理しな�
             "next",
             start(ConversationInheritance::Successor {
                 source: source.clone(),
-                worktree: InheritedWorktree::Root,
+                worktree: None,
             }),
         ),
         (

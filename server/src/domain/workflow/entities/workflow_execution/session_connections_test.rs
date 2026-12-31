@@ -1,32 +1,3 @@
-use super::StartedWorkplace;
-
-#[test]
-fn test_開始の事実_祖先の専用worktreeと木のrootと不明を区別する() {
-    use crate::domain::workflow::value_objects::{ConversationInheritance, IsolatedWorktree};
-    // Given
-    let plain = ConversationInheritance::Never { worktree: None };
-    let isolated = IsolatedWorktree {
-        branch: "topic".into(),
-        path: "/repo-topic".into(),
-    };
-    let parent = ConversationInheritance::Never {
-        worktree: Some(isolated.clone()),
-    };
-    // When / Then
-    assert_eq!(
-        StartedWorkplace::of_chain([Ok::<_, ()>(&plain)]),
-        StartedWorkplace::Root
-    );
-    assert_eq!(
-        StartedWorkplace::of_chain([Ok::<_, ()>(&plain), Ok(&parent)]),
-        StartedWorkplace::Isolated(&isolated)
-    );
-    assert_eq!(
-        StartedWorkplace::of_chain([Ok(&plain), Err(())]),
-        StartedWorkplace::Unknown
-    );
-}
-
 #[test]
 fn test_セッション接続_使用中の二重接続と不正な引き継ぎを拒む() {
     use super::*;
@@ -38,7 +9,6 @@ fn test_セッション接続_使用中の二重接続と不正な引き継ぎ�
     let first = StartedSession {
         definition_id: &id,
         inheritance_source: None,
-        workplace: StartedWorkplace::Root,
     };
     let next = StartedSession {
         inheritance_source: Some(&source),
@@ -70,17 +40,6 @@ fn test_セッション接続_使用中の二重接続と不正な引き継ぎ�
                 source: source.clone(),
             }),
         ),
-        (
-            Some(first),
-            StartedSession {
-                workplace: StartedWorkplace::Unknown,
-                ..next
-            },
-            Err(SessionConnectionError::AnotherWorkplace {
-                node_execution_id: target.clone(),
-                source: source.clone(),
-            }),
-        ),
         (None, next, Ok(false)),
     ] {
         // When
@@ -103,6 +62,13 @@ fn test_セッション接続_使用中の二重接続と不正な引き継ぎ�
         Ok(false)
     );
     assert_eq!(connections.session_of(&target), None);
+    // When
+    let result = connections.inherit(&target, "agent", &source, |node| {
+        Some(if node == &source { first } else { next })
+    });
+    // Then
+    assert_eq!(result, Ok(true));
+    assert_eq!(connections.current_node("agent"), Some(&target));
 }
 
 #[test]

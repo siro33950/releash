@@ -463,7 +463,7 @@ impl WorkflowControlPlaneUsecase {
     }
 
     /// Session `session_id` を接続している NodeExecution `node_execution_id` の、プロセスの有無と、
-    /// 会話を同じ作業場所で使い続けられるかを観測する。
+    /// 会話を、その NodeExecution の作業場所で使い続けられるかを観測する。
     ///
     /// NodeExecution の作業場所を引けないときは `WorkflowError::InvalidState`
     /// （`execution worktree is unavailable`）で失敗する。観測の失敗は、そのまま返す。

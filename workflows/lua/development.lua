@@ -14,7 +14,7 @@ local selection = r.schema.object{
   required = { 'summary', 'question', 'investigate', 'design', 'implement', 'verify', 'correctness' }
 }
 local analyze = r.session{
-  name = 'analyze', lifetime = 'singleton', provider = 'claude', permission = 'read-only',
+  name = 'analyze', provider = 'claude', permission = 'read-only',
   prompts = { user = { 'facets/instructions/builtin-analyze.md' } },
   input = { r.input('goal') }, artifact = selection
 }
@@ -37,7 +37,7 @@ local investigate = r.session{
 }
 local choose_design = choose('design')
 local design = r.session{
-  name = 'design', lifetime = 'singleton', provider = 'claude', permission = 'read-only',
+  name = 'design', provider = 'claude', permission = 'read-only',
   prompts = { user = { 'facets/instructions/builtin-design.md' } },
   input = { r.input('goal'), r.input('evidence') }, artifact = report
 }
@@ -60,14 +60,12 @@ local work = r.schema.object{
 }
 local plan = r.session{
   name = 'plan', provider = 'claude', permission = 'read-only',
-  lifetime = 'singleton',
   prompts = { user = { 'facets/instructions/builtin-plan.md' } },
   approval = c.approval,
   input = { r.input('goal'), r.input('evidence'), r.input('design') }, artifact = work
 }
 local implement = r.session{
   name = 'implement', provider = 'claude', permission = 'auto',
-  lifetime = 'singleton',
   prompts = { system = { 'facets/policies/coding.md' }, user = { 'facets/instructions/builtin-implement.md' } },
   input = { r.input('task'), r.input('failures'), r.input('findings') }, artifact = report
 }
@@ -82,17 +80,17 @@ local correctness = r.session{
   input = { r.input('goal'), r.input('plan') }, artifact = c.check
 }
 local main = r.sequence{ children = {
-  r.child{ node = analyze, inputs = { goal = r.request }, next = choose_investigate },
+  r.child{ node = analyze, lifetime = 'scoped', inputs = { goal = r.request }, next = choose_investigate },
   r.child{ node = choose_investigate, inputs = { selected = analyze.investigate },
     next = { check = choose_investigate.run, pass = investigate, fail = choose_design } },
   r.child{ node = investigate, inputs = { question = analyze.question }, next = choose_design },
   r.child{ node = choose_design, inputs = { selected = analyze.design },
     next = { check = choose_design.run, pass = design, fail = choose_implement } },
-  r.child{ node = design, inputs = { goal = analyze.summary, evidence = investigate.summary }, next = choose_implement },
+  r.child{ node = design, lifetime = 'scoped', inputs = { goal = analyze.summary, evidence = investigate.summary }, next = choose_implement },
   r.child{ node = choose_implement, inputs = { selected = analyze.implement },
     next = { check = choose_implement.run, pass = plan, fail = choose_verify } },
-  r.child{ node = plan, inputs = { goal = analyze.summary, evidence = investigate.summary, design = design.summary }, next = implement },
-  r.child{ node = implement, inputs = { task = plan.summary, failures = verify.feedback, findings = correctness.feedback },
+  r.child{ node = plan, lifetime = 'scoped', inputs = { goal = analyze.summary, evidence = investigate.summary, design = design.summary }, next = implement },
+  r.child{ node = implement, lifetime = 'scoped', inputs = { task = plan.summary, failures = verify.feedback, findings = correctness.feedback },
     loop_guard = c.guard(), next = verify },
   r.child{ node = verify, inputs = { goal = analyze.summary, criteria = plan.criteria },
     next = c.outcome(verify, implement, nil, correctness) },

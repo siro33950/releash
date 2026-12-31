@@ -46,6 +46,7 @@ pub async fn seed_workflow_session_facts(
                     children: vec![SequenceChild {
                         name: "impl".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: Next::To(Target::Exit),
                     }],
@@ -58,7 +59,6 @@ pub async fn seed_workflow_session_facts(
                 name: "impl".to_string(),
                 kind: NodeKind::Session {
                     spec: SessionSpec {
-                        lifetime: Default::default(),
                         provider: seed.provider,
                         model: None,
                         permission: None,

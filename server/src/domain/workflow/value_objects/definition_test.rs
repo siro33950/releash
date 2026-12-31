@@ -188,16 +188,17 @@ fn test_fanoutキー_通常の子と反復する子と空配列の子をまと�
     }
 }
 #[test]
-fn test_session_lifetimeは指定できる値だけを受け付ける() {
+fn test_会話の範囲_指定できる値だけを受け付ける() {
     // Given
     for (name, lifetime) in [
         ("transient", SessionLifetime::Transient),
+        ("scoped", SessionLifetime::Scoped),
         ("singleton", SessionLifetime::Singleton),
     ] {
         // When
         let parsed = name.parse();
-        assert_eq!(lifetime.as_str(), name);
         // Then
+        assert_eq!(lifetime.as_str(), name);
         assert_eq!(parsed, Ok(lifetime));
     }
     assert_eq!(
@@ -205,8 +206,23 @@ fn test_session_lifetimeは指定できる値だけを受け付ける() {
             .parse::<SessionLifetime>()
             .unwrap_err()
             .to_string(),
-        "invalid session lifetime 'Singleton'; expected one of: transient, singleton"
+        "invalid session lifetime 'Singleton'; expected one of: transient, scoped, singleton"
     );
+}
+
+#[test]
+fn test_会話の範囲_scopedとsingletonだけが会話を引き継ぐ() {
+    // Given
+    for (lifetime, expected) in [
+        (SessionLifetime::Transient, false),
+        (SessionLifetime::Scoped, true),
+        (SessionLifetime::Singleton, true),
+    ] {
+        // When
+        let actual = lifetime.reuses_conversation();
+        // Then
+        assert_eq!(actual, expected, "{lifetime}");
+    }
 }
 
 #[test]

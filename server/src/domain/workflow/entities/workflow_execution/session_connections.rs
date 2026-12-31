@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 
-use crate::domain::workflow::value_objects::{ConversationInheritance, IsolatedWorktree};
 use crate::domain::workflow::{NodeDefinitionId, NodeExecutionId, NodeFact, NodeFactRecord};
 
 /// 開始の事実が記録した、Session の NodeExecution の値のうち、接続の事実と照らすもの。
@@ -15,35 +14,6 @@ pub struct StartedSession<'a> {
     pub definition_id: &'a NodeDefinitionId,
     /// 開始の事実が記録した、引き継ぐ相手（`ConversationInheritance::source`）。
     pub inheritance_source: Option<&'a NodeExecutionId>,
-    /// NodeExecution の作業場所。
-    pub workplace: StartedWorkplace<'a>,
-}
-
-/// 開始の事実から決めた、NodeExecution の作業場所。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StartedWorkplace<'a> {
-    /// 実行木の worktree。
-    Root,
-    /// 専用の worktree。NodeExecution が作ったものか、祖先のものか、引き継いだものである。
-    Isolated(&'a IsolatedWorktree),
-    /// 祖先の開始の事実が再生の範囲に無くて、決められない。
-    Unknown,
-}
-
-impl<'a> StartedWorkplace<'a> {
-    /// NodeExecution 自身から root へ向かう順の、会話と worktree の始まり方 `chain` から、作業場所を決める。
-    ///
-    /// どこで止めてどの worktree を採るかは `ConversationInheritance::try_effective_worktree` が決める。
-    /// 作業場所が決まる前に、祖先の値を引けなかったら（`Err`）、`Unknown` を返す。
-    pub fn of_chain<E>(
-        chain: impl IntoIterator<Item = Result<&'a ConversationInheritance, E>>,
-    ) -> Self {
-        match ConversationInheritance::try_effective_worktree(chain) {
-            Ok(Some(worktree)) => Self::Isolated(worktree),
-            Ok(None) => Self::Root,
-            Err(_) => Self::Unknown,
-        }
-    }
 }
 
 /// 接続の事実が、開始の事実が記録した値に照らして、接続として成り立たない理由。
@@ -60,11 +30,6 @@ pub enum SessionConnectionError {
     },
     /// 引き継ぐ相手が、別の定義を実行している。
     AnotherDefinition {
-        node_execution_id: NodeExecutionId,
-        source: NodeExecutionId,
-    },
-    /// 引き継ぐ相手と同じ作業場所で動くと確かめられない。
-    AnotherWorkplace {
         node_execution_id: NodeExecutionId,
         source: NodeExecutionId,
     },
@@ -90,13 +55,6 @@ impl std::fmt::Display for SessionConnectionError {
             } => write!(
                 f,
                 "NodeExecution '{node_execution_id}' inherits a Session from '{source}', which runs another definition"
-            ),
-            Self::AnotherWorkplace {
-                node_execution_id,
-                source,
-            } => write!(
-                f,
-                "NodeExecution '{node_execution_id}' inherits a Session from '{source}', which does not run in the same workplace"
             ),
         }
     }
@@ -211,16 +169,17 @@ impl SessionConnections {
     /// - `source` が、NodeExecution の開始の事実が記録した相手でない。会話を引き継がずに始まった
     ///   NodeExecution は、引き継がない。
     /// - `source` の定義の ID が、NodeExecution と違う。
-    /// - `source` の作業場所が、NodeExecution の作業場所と違う。どちらかの作業場所を決められないとき
-    ///   （`StartedWorkplace::Unknown`）も、同じ作業場所だと確かめられないので、成り立たない。
-    ///   1 つの Session を接続する NodeExecution は、どれも同じ作業場所で動く。
+    ///
+    /// 作業場所は確かめず、`started` からも受け取らない。会話を引き継ぐ NodeExecution は、自分の作業場所で
+    /// 動くので、1 つの Session を接続する NodeExecution の作業場所は、同じとは限らない。Session の作業場所は、
+    /// その Session をいま使っている NodeExecution の作業場所である。
     ///
     /// 成り立つ引き継ぎを受け付けるのは、NodeExecution がまだ Session を接続しておらず、その Session をいま
     /// 使っている NodeExecution が `source` のときだけである。いま使っていない NodeExecution からは引き継げない。
     /// `source` を開始済みの Session の NodeExecution として引けないときも、受け付けない。Session を接続できる
     /// のは開始済みの Session の NodeExecution だけなので、引けない `source` は、その Session をいま使って
     /// いない。葉の Artifact を導く再生（`fold_leaf_artifact`）は、その葉の事実だけを再生するので、これに当たる。
-    /// 定義の ID と作業場所を確かめずに引き継ぐ経路は無い。
+    /// 定義の ID を確かめずに引き継ぐ経路は無い。
     /// 受け付けないときは、何も変えずに `Ok(false)` を返す。
     /// 引き継いだら、その NodeExecution を、Session をいま使っている NodeExecution にする。
     /// 前の NodeExecution は、引き継がれた後も、その Session を接続したままである。
@@ -246,13 +205,6 @@ impl SessionConnections {
         if source_node.definition_id != node.definition_id {
             let (node_execution_id, source) = ids();
             return Err(SessionConnectionError::AnotherDefinition {
-                node_execution_id,
-                source,
-            });
-        }
-        if node.workplace == StartedWorkplace::Unknown || node.workplace != source_node.workplace {
-            let (node_execution_id, source) = ids();
-            return Err(SessionConnectionError::AnotherWorkplace {
                 node_execution_id,
                 source,
             });

@@ -635,7 +635,8 @@ impl AgentSessionUsecase {
             .session_mut()
             .stop_for_terminal_execution_tree_node(node_execution_id)
             .map_err(|_| AgentSessionUsecaseError::InvalidOperation)?;
-        self.save_if_changed(session, caller_request_id).await?;
+        let stop_id = format!("{caller_request_id}.{}", session.revision());
+        self.save_if_changed(session, &stop_id).await?;
         Ok(outcome)
     }
 

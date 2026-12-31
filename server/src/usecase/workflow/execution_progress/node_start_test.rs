@@ -25,7 +25,7 @@ async fn test_会話の再利用_singletonの再呼び出しは観測に応じ�
         let targets = gateway.targets.lock().unwrap();
         let calls = gateway.calls.lock().unwrap();
         match case {
-            Case::Live | Case::Recoverable => {
+            Case::Live | Case::Recoverable | Case::Displaced | Case::StillLive => {
                 assert_eq!(*targets, [next]);
                 assert!(calls.is_empty());
             }
@@ -237,4 +237,52 @@ async fn test_起動_本文の一時的な読取失敗は該当会話だけを�
         .iter()
         .any(|f| f.meta.node_execution_id == command
             && matches!(f.fact, NodeFact::CommandSpawned(_))));
+}
+
+#[tokio::test]
+async fn test_会話の引き継ぎ_別の作業場所のプロセスを止めて不在を確認してから今回の指示を渡す() {
+    for case in [Case::Displaced, Case::Live, Case::StillLive] {
+        // Given
+        let (tree, starts) = super::super::test_helpers::session_loop(true);
+        let next = tree.node_executions.last().unwrap().id.clone();
+        let current = tree.execution_worktree_path(&next).unwrap().to_owned();
+        let source = tree.node_executions[1].id.clone();
+        let previous = tree.execution_worktree_path(&source).unwrap().to_owned();
+        assert_ne!(current, previous);
+        let (progress, gateway) = progress(tree, case);
+        // When
+        progress
+            .start_nodes_once(TREE, "/repo", starts)
+            .await
+            .unwrap();
+        // Then
+        let inherited = gateway
+            .facts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|f| matches!(f.fact, NodeFact::SessionInherited(_)));
+        let expected_calls: &[&str] = if case == Case::Live {
+            &["presence", "stop"]
+        } else {
+            &["presence", "stop", "presence"]
+        };
+        assert_eq!(*gateway.process_calls.lock().unwrap(), expected_calls);
+        let expected_targets = expected_calls
+            .iter()
+            .filter(|&&call| call == "presence")
+            .map(|_| (source.clone(), Some("agent".into())))
+            .collect::<Vec<_>>();
+        assert_eq!(*gateway.presence_targets.lock().unwrap(), expected_targets);
+        assert_eq!(*gateway.stopped.lock().unwrap(), [source]);
+        if case == Case::Displaced {
+            assert_eq!(*gateway.created.lock().unwrap(), [current.clone()]);
+            assert_eq!(*gateway.observed.lock().unwrap(), [current]);
+            assert_eq!(*gateway.targets.lock().unwrap(), [next]);
+            assert!(inherited);
+        } else {
+            assert!(!inherited);
+            assert!(gateway.targets.lock().unwrap().is_empty());
+        }
+    }
 }

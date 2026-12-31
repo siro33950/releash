@@ -4,7 +4,6 @@ local report = c.report
 
 local implement = r.session{
   name = 'implement', provider = 'claude', permission = 'auto',
-  lifetime = 'singleton',
   prompts = { system = { 'facets/policies/coding.md' }, user = { 'facets/instructions/builtin-implement.md' } },
   input = { r.input('task'), r.input('failures') }, artifact = report
 }
@@ -14,7 +13,7 @@ local verify = r.session{
   input = { r.input('goal') }, artifact = c.check
 }
 local main = r.sequence{ children = {
-  r.child{ node = implement, inputs = { task = r.request, failures = verify.feedback },
+  r.child{ node = implement, lifetime = 'scoped', inputs = { task = r.request, failures = verify.feedback },
     loop_guard = c.guard(), next = verify },
   r.child{ node = verify, inputs = { goal = r.request },
     next = c.outcome(verify, implement) },

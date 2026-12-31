@@ -484,7 +484,7 @@ fn test_ワークフローの値_jsonとの往復で整数の境界と小数を�
 
 #[test]
 fn test_引き継ぎ事実と開始事実の新旧形式を復元する() {
-    use crate::domain::workflow::value_objects::{ConversationInheritance, InheritedWorktree};
+    use crate::domain::workflow::value_objects::ConversationInheritance;
     // Given
     let inherited = NodeFact::SessionInherited(crate::domain::workflow::SessionInheritedFact {
         session_id: "shared".into(),
@@ -496,7 +496,7 @@ fn test_引き継ぎ事実と開始事実の新旧形式を復元する() {
         definition_id: definition_id.clone(),
         inheritance: ConversationInheritance::Successor {
             source,
-            worktree: InheritedWorktree::Root,
+            worktree: None,
         },
         parent: None,
         root: None,
@@ -520,7 +520,7 @@ fn test_引き継ぎ事実と開始事実の新旧形式を復元する() {
     assert_eq!(round_trip(inherited.clone()), inherited);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&wire).unwrap()["inheritance"],
-        serde_json::json!({"successor":{"source":"previous","worktree":"root"}})
+        serde_json::json!({"successor":{"source":"previous","worktree":null}})
     );
     for (detail, expected) in [(&wire, started), (&legacy, legacy_expected)] {
         assert_eq!(fact_codec::decode("started", detail).unwrap(), expected);
@@ -602,4 +602,53 @@ fn test_停止の再生_活動を持たない旧形式は指示待ちになる()
             ..
         })
     ));
+}
+
+#[test]
+fn test_保存した会話の範囲_省略は毎回新規とし旧宣言と未知の値を拒否する() {
+    use crate::domain::workflow::SessionLifetime;
+    // Given
+    let session = serde_json::json!({"session":{"provider":"codex"}});
+    // When
+    let omitted = serde_json::from_value::<ResolvedNodeKind>(session.clone()).unwrap();
+    // Then
+    assert!(matches!(
+        omitted,
+        ResolvedNodeKind::Session {
+            conversation_lifetime: SessionLifetime::Transient,
+            ..
+        }
+    ));
+    for lifetime in [
+        SessionLifetime::Transient,
+        SessionLifetime::Scoped,
+        SessionLifetime::Singleton,
+    ] {
+        // Given
+        let mut stored = session.clone();
+        stored["session"]["conversation_lifetime"] = serde_json::json!(lifetime.as_str());
+        // When
+        let kind = serde_json::from_value::<ResolvedNodeKind>(stored).unwrap();
+        let encoded = serde_json::to_value(&kind).unwrap();
+        // Then
+        assert!(
+            matches!(kind, ResolvedNodeKind::Session { conversation_lifetime, .. } if conversation_lifetime == lifetime)
+        );
+        assert_eq!(
+            encoded["session"]["conversation_lifetime"],
+            lifetime.as_str()
+        );
+    }
+    for (key, value) in [
+        ("lifetime", "singleton"),
+        ("conversation_lifetime", "forever"),
+    ] {
+        // Given
+        let mut invalid = session.clone();
+        invalid["session"][key] = serde_json::json!(value);
+        // When
+        let result = serde_json::from_value::<ResolvedNodeKind>(invalid);
+        // Then
+        assert!(result.is_err());
+    }
 }

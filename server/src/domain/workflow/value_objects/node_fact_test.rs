@@ -113,7 +113,7 @@ mod session_execution_tree_root_facts_tests {
 }
 
 #[test]
-fn test_会話引継ぎ_親に隔離worktreeがあっても引継元の作業場所を使う() {
+fn test_会話引継ぎ_今回の専用worktreeか親の作業場所を使う() {
     use crate::domain::workflow::IsolatedWorktree;
     // Given
     let parent = ConversationInheritance::Fresh {
@@ -123,15 +123,11 @@ fn test_会話引継ぎ_親に隔離worktreeがあっても引継元の作業場
         }),
     };
     let source = NodeExecutionId::new("source".into()).unwrap();
-    let inherited = IsolatedWorktree {
-        branch: "previous".into(),
-        path: "/previous".into(),
+    let current = IsolatedWorktree {
+        branch: "current".into(),
+        path: "/current".into(),
     };
-    for (worktree, path, owns) in [
-        (InheritedWorktree::Root, "/root", false),
-        (InheritedWorktree::Own(inherited.clone()), "/previous", true),
-        (InheritedWorktree::Ancestor(inherited), "/previous", false),
-    ] {
+    for (worktree, path, owns) in [(None, "/parent", false), (Some(current), "/current", true)] {
         // When
         let successor = ConversationInheritance::Successor {
             source: source.clone(),
@@ -143,7 +139,7 @@ fn test_会話引継ぎ_親に隔離worktreeがあっても引継元の作業場
             path
         );
         assert_eq!(successor.own_worktree().is_some(), owns);
-        assert!(successor.worktree_to_create().is_none());
+        assert!(successor.conforms_to(crate::domain::workflow::SessionLifetime::Scoped, owns));
     }
 }
 
@@ -180,7 +176,7 @@ fn test_会話の再利用_初回と後継では提出前のstopを数えない(
         (
             ConversationInheritance::Successor {
                 source: NodeExecutionId::new("previous".into()).unwrap(),
-                worktree: InheritedWorktree::Root,
+                worktree: None,
             },
             true,
             NotCounted,

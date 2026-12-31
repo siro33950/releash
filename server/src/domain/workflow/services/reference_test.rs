@@ -49,6 +49,7 @@ fn composite_workflow() -> WorkflowDefinitionContent {
                             crate::domain::workflow::SequenceChild {
                                 name: "nested".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Node("silent".into()),
@@ -57,6 +58,7 @@ fn composite_workflow() -> WorkflowDefinitionContent {
                             crate::domain::workflow::SequenceChild {
                                 name: "silent".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Node("fan".into()),
@@ -65,6 +67,7 @@ fn composite_workflow() -> WorkflowDefinitionContent {
                             crate::domain::workflow::SequenceChild {
                                 name: "fan".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Node("indexed".into()),
@@ -73,6 +76,7 @@ fn composite_workflow() -> WorkflowDefinitionContent {
                             crate::domain::workflow::SequenceChild {
                                 name: "indexed".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Node("command_leaf".into()),
@@ -81,6 +85,7 @@ fn composite_workflow() -> WorkflowDefinitionContent {
                             crate::domain::workflow::SequenceChild {
                                 name: "command_leaf".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Exit,
@@ -93,6 +98,7 @@ fn composite_workflow() -> WorkflowDefinitionContent {
                         vec![crate::domain::workflow::SequenceChild {
                             name: "fan".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -268,6 +274,7 @@ fn test_node参照解決_包含cycleへの再訪をその段で打ち切る() {
                     vec![SequenceChild {
                         name: "part".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: Next::To(Target::Exit),
                     }],
@@ -358,6 +365,7 @@ fn test_node参照解決_合成子経由の非object契約をleafの直前段に
                         vec![crate::domain::workflow::SequenceChild {
                             name: "part".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -369,6 +377,7 @@ fn test_node参照解決_合成子経由の非object契約をleafの直前段に
                         vec![crate::domain::workflow::SequenceChild {
                             name: "bad".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -426,6 +435,7 @@ fn test_node参照解決_訪問済み集合は要求されたpathごとに閉じ
                         crate::domain::workflow::SequenceChild {
                             name: "left".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Node("right".into()),
@@ -434,6 +444,7 @@ fn test_node参照解決_訪問済み集合は要求されたpathごとに閉じ
                         crate::domain::workflow::SequenceChild {
                             name: "right".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -446,6 +457,7 @@ fn test_node参照解決_訪問済み集合は要求されたpathごとに閉じ
                     vec![crate::domain::workflow::SequenceChild {
                         name: "shared".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -457,6 +469,7 @@ fn test_node参照解決_訪問済み集合は要求されたpathごとに閉じ
                     vec![crate::domain::workflow::SequenceChild {
                         name: "shared".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -506,6 +519,7 @@ fn test_node参照解決_fanout内のsequenceとfanoutを経由してleafへ届�
                     vec![SequenceChild {
                         name: "fan".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: Next::To(Target::Exit),
                     }],

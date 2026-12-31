@@ -384,13 +384,22 @@ fn test_組み込み定義_担当の会話だけを再利用し検証とレビ�
         let mut actual = workflow
             .nodes
             .iter()
-            .filter(|node| {
-                node.session()
-                    .is_some_and(|s| s.lifetime == SessionLifetime::Singleton)
+            .flat_map(|node| {
+                node.sequence().into_iter().flat_map(move |seq| {
+                    seq.children
+                        .iter()
+                        .filter(|child| {
+                            child.lifetime.unwrap_or_default() != SessionLifetime::Transient
+                        })
+                        .map(move |child| (node.name.as_str(), child.name.as_str(), child.lifetime))
+                })
             })
-            .map(|node| node.name.as_str())
             .collect::<Vec<_>>();
-        actual.sort_unstable();
+        actual.sort_unstable_by_key(|entry| entry.1);
+        let expected = expected
+            .into_iter()
+            .map(|name| ("main", name, Some(SessionLifetime::Scoped)))
+            .collect::<Vec<_>>();
         // Then
         assert_eq!(actual, expected, "{name}");
     }

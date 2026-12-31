@@ -212,6 +212,7 @@ fn projection_definition(
             .map(|c| crate::domain::workflow::SequenceChild {
                 name: c.node_name.clone(),
                 inputs: vec![],
+                lifetime: None,
                 loop_guard: None,
                 next: Next::To(Target::Exit),
             })
@@ -224,6 +225,7 @@ fn projection_definition(
             children.push(crate::domain::workflow::SequenceChild {
                 name: "child".into(),
                 inputs: vec![],
+                lifetime: None,
                 loop_guard: None,
                 next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
             });
@@ -251,7 +253,7 @@ fn projection_definition(
         definitions.push(NodeDefinition {
             name: n.node_name.clone(),
             kind,
-            isolated: n.inheritance.worktree_to_create().is_some(),
+            isolated: n.inheritance.own_worktree().is_some(),
             approval: if n.status == RuntimeNodeExecutionStatus::WaitingApproval {
                 true
             } else {
@@ -421,7 +423,7 @@ pub(super) struct SingletonSessionRecords {
 pub(super) fn singleton_session_records() -> SingletonSessionRecords {
     use crate::domain::agent_session::AgentSessionActivity;
     use crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id;
-    use crate::domain::workflow::value_objects::{ConversationInheritance, InheritedWorktree};
+    use crate::domain::workflow::value_objects::ConversationInheritance;
     use crate::domain::workflow::{
         ExecutionParentRef, LoopGuard, Next, NodeDefinition, SequenceChild, SequenceSpec, Target,
     };
@@ -431,10 +433,7 @@ pub(super) fn singleton_session_records() -> SingletonSessionRecords {
     };
 
     let mut workflow = single_node_workflow(NodeKind::Session {
-        spec: SessionSpec {
-            lifetime: SessionLifetime::Singleton,
-            ..Default::default()
-        },
+        spec: SessionSpec::default(),
         artifact: None,
     });
     workflow.entry = "main".into();
@@ -451,6 +450,7 @@ pub(super) fn singleton_session_records() -> SingletonSessionRecords {
                     ..crate::domain::workflow::SequenceChild {
                         name: "test".into(),
                         inputs: vec![],
+                        lifetime: Some(SessionLifetime::Singleton),
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -460,6 +460,7 @@ pub(super) fn singleton_session_records() -> SingletonSessionRecords {
                 crate::domain::workflow::SequenceChild {
                     name: "end".into(),
                     inputs: vec![],
+                    lifetime: None,
                     loop_guard: None,
                     next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
                 },
@@ -489,7 +490,7 @@ pub(super) fn singleton_session_records() -> SingletonSessionRecords {
     next.started_at = 4.0;
     next.inheritance = ConversationInheritance::Successor {
         source: source.clone(),
-        worktree: InheritedWorktree::Root,
+        worktree: None,
     };
     let mut facts = observed_activity(AgentSessionActivity::AwaitingAnswer);
     facts.push(NodeFact::SessionNodeRenamed(SessionNodeRenamedFact {

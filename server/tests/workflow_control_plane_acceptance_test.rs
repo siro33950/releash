@@ -2740,6 +2740,8 @@ printf '%s\n' "$@" > "$0.args"
     // Then
     receive_until(&mut resumed, "received-0:resumed-session-input").await;
     let args = std::fs::read_to_string(executable.with_extension("args")).unwrap();
-    assert!(args.ends_with("resume\nconversation\n"), "{args}");
+    let mut arguments = args.lines();
+    assert!(arguments.any(|arg| arg == "resume"), "{args}");
+    assert_eq!(arguments.next(), Some("conversation"), "{args}");
     host.shutdown().await.unwrap();
 }
