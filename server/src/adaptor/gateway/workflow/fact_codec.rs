@@ -263,15 +263,7 @@ pub fn decode(event_type: &str, detail: &str) -> Result<NodeFact, NodeFactDecode
     }
 }
 
-use crate::domain::workflow::value_objects::{ConversationInheritance, InheritedWorktree};
-
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "InheritedWorktree", rename_all = "snake_case")]
-enum StoredInheritedWorktree {
-    Root,
-    Own(IsolatedWorktree),
-    Ancestor(IsolatedWorktree),
-}
+use crate::domain::workflow::value_objects::ConversationInheritance;
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "ConversationInheritance", rename_all = "snake_case")]
@@ -285,8 +277,7 @@ enum StoredInheritance {
     Successor {
         #[serde(with = "stored_node_id")]
         source: NodeExecutionId,
-        #[serde(with = "StoredInheritedWorktree")]
-        worktree: InheritedWorktree,
+        worktree: Option<IsolatedWorktree>,
     },
 }
 
@@ -687,14 +678,24 @@ enum StoredResolvedNodeKind {
         artifact: Option<String>,
     },
     Session {
-        #[serde(flatten)]
+        #[serde(flatten, deserialize_with = "deserialize_stored_session")]
         spec: SessionSpec,
         artifact: Option<String>,
+        #[serde(default, with = "stored_session_lifetime")]
+        conversation_lifetime: crate::domain::workflow::SessionLifetime,
     },
     Fanout(ResolvedFanoutSpec),
     Sequence(ResolvedSequenceSpec),
 }
 payload_serde!(ResolvedNodeKind, StoredResolvedNodeKind);
+
+fn deserialize_stored_session<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SessionSpec, D::Error> {
+    let fields = serde_json::Value::deserialize(deserializer)?;
+    SessionSpec::deserialize(fields).map_err(serde::de::Error::custom)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "ResolvedFanoutSpec", rename_all = "camelCase")]
 struct StoredResolvedFanoutSpec {
@@ -726,6 +727,31 @@ struct StoredResolvedSequenceChild {
     loop_guard: Option<ResolvedLoopGuard>,
 }
 payload_serde!(ResolvedSequenceChild, StoredResolvedSequenceChild);
+
+/// 保存する Session の定義の、会話を引き継ぐ範囲。定義に書く文字列（`SessionLifetime::as_str`）で保存する。
+///
+/// この値を持たない Session の定義は、`Transient` として読む。変更前に始めた実行木が保存した定義のうち、
+/// Session の宣言に `lifetime` を書かなかったものが当たる。
+/// 保存する名前は、変更前の Session の宣言の `lifetime` と別の名前にする。変更前に保存した `lifetime` を、
+/// この値として読まないためである。変更前の形を変更後の形として読み替えない。
+mod stored_session_lifetime {
+    use crate::domain::workflow::SessionLifetime;
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        lifetime: &SessionLifetime,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(lifetime.as_str())
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<SessionLifetime, D::Error> {
+        <String as serde::Deserialize>::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "ResolvedInputSource", rename_all = "camelCase")]
 enum StoredResolvedInputSource {

@@ -125,6 +125,10 @@ pub fn validate_workflow_shape(workflow: &WorkflowDefinitionContent) -> Result<(
 ///   Fanout の子にした。`main` を子にした。Sequence か Fanout が、children を通じて自分自身を含む。
 ///   辺の行き先を通じて自分自身を含む Sequence（`main` の子が `main` を行き先にした定義など）は、誤りに
 ///   しない。
+/// - `lifetime: singleton` の要素が、実行木全体で 1 つの会話にならない場所にある
+///   （[`validate_singleton_reach`]）。`each` を書いた Fanout の子の下にある要素と、同じ Fanout の異なる
+///   2 つの子の下から届く要素が、これに当たる。`lifetime` が `scoped` か `transient` の要素と、`lifetime` を
+///   書いていない要素は、誤りにしない。
 ///
 /// 配線の無い input（`UnwiredInput`）:
 /// - Sequence の子と Fanout の子が宣言した input のうち、children の要素の `inputs` に無いものがある。
@@ -133,6 +137,10 @@ pub fn validate_workflow_shape(workflow: &WorkflowDefinitionContent) -> Result<(
 ///   持たないので、配線を書けない。
 ///
 /// 型のうち、ここで確かめるもの:
+/// - `UnknownField`: Session でない Node（Command、Sequence、Fanout）を指す Sequence の子の要素に
+///   `lifetime` を書いた（[`validate_child_lifetime`]）。書いた値が `transient` でも、誤りである。
+///   Session の宣言と Fanout の子の要素に書いた `lifetime`、候補に無い `lifetime` の値は、定義を読む側が
+///   検出し、ここには届かない。
 /// - `MissingField`: `main` の Node が無い。
 /// - `InvalidValue`: `nodes` が空である。Sequence か Fanout の `children` が空である。Command の `run` が
 ///   空である。Node の数が `MAX_NODES_PER_WORKFLOW` を超える。Fanout の children の数が
@@ -260,6 +268,7 @@ pub fn validate_all(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError
                         &mut owners,
                         &mut report,
                     );
+                    validate_child_lifetime(workflow, c, &mut report);
                 }
             }
             NodeKind::Session { .. } => (),
@@ -277,15 +286,8 @@ pub fn validate_all(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError
         }
     }
     let (links, destinations) = workflow_links(workflow, &owners);
-    let mut reachable = HashSet::new();
-    let mut pending = vec![workflow.entry.as_str()];
-    while let Some(name) = pending.pop() {
-        if reachable.insert(name) {
-            if let Some(children) = links.get(name) {
-                pending.extend(children);
-            }
-        }
-    }
+    errors.extend(validate_singleton_reach(workflow, &links));
+    let reachable = reachable_nodes(&workflow.entry, &links);
     for node in &workflow.nodes {
         if destinations.contains(node.name.as_str()) {
             for name in node.input_parameter_names() {
@@ -525,6 +527,125 @@ fn validate_child<'a>(
         }
     }
 }
+/// Sequence の子の要素 `child` に書いた `lifetime` が、その要素に書けるかを確かめる。
+///
+/// `lifetime` を書けるのは、Session を指す要素だけである。`lifetime` を書いた要素（`SequenceChild::lifetime`
+/// が Some）が、Session でない Node（Command、Sequence、Fanout）を指すときに、誤りを 1 件 `report` に渡す。
+/// 書いた値は見ない。`transient` でも誤りである。
+/// 誤りの種類は `UnknownField`、field は `children.<子の名前>.lifetime`、文言は `unknown field 'lifetime'` である。
+/// Session の宣言と Fanout の子の要素に書いた `lifetime` と同じ種類と文言にする。その場所に書けない field を
+/// 書いた誤りだからである。
+/// `lifetime` を書いていない要素、Session を指す要素、`nodes` に無い Node を指す要素では、何も渡さない。
+/// `nodes` に無い Node を指す誤りは、[`validate_child`] が報告する。
+fn validate_child_lifetime(
+    wf: &WorkflowDefinitionContent,
+    child: &crate::domain::workflow::SequenceChild,
+    report: &mut Report<'_>,
+) {
+    if child.lifetime.is_some()
+        && wf
+            .node_by_name(&child.name)
+            .is_some_and(|node| node.session().is_none())
+    {
+        report(
+            UnknownField,
+            format!("children.{}.lifetime", child.name),
+            "unknown field 'lifetime'".into(),
+        );
+    }
+}
+
+/// `lifetime: singleton` の要素のうち、実行木全体で 1 つの会話にならない場所にあるものの誤りを返す。
+///
+/// `singleton` は、実行木全体で 1 つの会話を引き継ぐ。並列に動く枝から同じ会話を使う定義と、`each` の
+/// 要素ごとに会話が分かれる定義は、そうならないので誤りにする。
+/// 判定は、定義の構造だけで決める。辺の分岐でその要素に進まない場合があることも、`each` の指す配列の
+/// 要素の数も見ない。
+///
+/// Node から「辿る」とは、その Node 自身から始めて、children の要素が指す Node と、辺の行き先のうち
+/// どの Sequence と Fanout の子でもない Node へ進むことを、繰り返すことである。`links` は、Node の名前から、
+/// その Node から 1 度で進める Node の名前を引く表である（[`workflow_links`]）。`main` から届かない Node の
+/// 検査と同じ表を受け取り、ここでは作らない。
+/// 同じ Node は 1 度だけ辿る。辺の行き先を通じて自分自身を含む Sequence があっても、辿り終わる。
+///
+/// `lifetime` が `singleton` の要素を持つ Sequence ごとに、次の 2 つを確かめる。誤りは、要素ごとに、
+/// 当たった規則 1 つにつき 1 件である。
+/// - `each` を書いた Fanout の子から辿って、その Sequence に届く。その Sequence 自身が `each` を書いた子で
+///   ある場合を含む。文言は `singleton '<子の名前>' is under each` である。
+/// - 同じ Fanout の異なる 2 つの子のどちらから辿っても、その Sequence に届く。子がその Sequence 自身で
+///   ある場合を含む。どの Sequence と Fanout の子でもない Sequence を、Fanout の異なる子の下から行き先に
+///   した定義が当たる。文言は `singleton '<子の名前>' is under parallel fanout children` である。
+///
+/// どちらも、種類は `UnresolvedReference`、Node はその要素を持つ Sequence、field は
+/// `children.<子の名前>.lifetime` である。`<子の名前>` は、要素が指す Node の名前である。
+/// `lifetime` が `scoped` か `transient` の要素と、`lifetime` を書いていない要素には、誤りを返さない。
+fn validate_singleton_reach<'a>(
+    wf: &'a WorkflowDefinitionContent,
+    links: &HashMap<&'a str, Vec<&'a str>>,
+) -> Vec<ValidationError> {
+    let singletons: Vec<_> = wf
+        .nodes
+        .iter()
+        .filter_map(|node| node.sequence().map(|seq| (&node.name, seq)))
+        .flat_map(|(name, seq)| {
+            seq.children
+                .iter()
+                .filter(|c| c.lifetime == Some(crate::domain::workflow::SessionLifetime::Singleton))
+                .map(move |child| (name, &child.name))
+        })
+        .collect();
+    if singletons.is_empty() {
+        return Vec::new();
+    }
+    let mut under_each = HashSet::new();
+    let mut parallel = HashSet::new();
+    for fanout in wf.nodes.iter().filter_map(NodeDefinition::fanout) {
+        let mut visited = HashSet::new();
+        for child in &fanout.children {
+            for name in reachable_nodes(&child.name, links) {
+                if child.each.is_some() {
+                    under_each.insert(name);
+                }
+                if !visited.insert(name) {
+                    parallel.insert(name);
+                }
+            }
+        }
+    }
+    let mut errors = Vec::new();
+    for (sequence, child) in singletons {
+        for (nodes, reason) in [
+            (&under_each, "each"),
+            (&parallel, "parallel fanout children"),
+        ] {
+            if nodes.contains(sequence.as_str()) {
+                errors.push(
+                    ValidationError::new(
+                        UnresolvedReference,
+                        format!("singleton '{child}' is under {reason}"),
+                    )
+                    .node(sequence)
+                    .field(format!("children.{child}.lifetime")),
+                );
+            }
+        }
+    }
+    errors
+}
+
+fn reachable_nodes<'a>(start: &'a str, links: &HashMap<&'a str, Vec<&'a str>>) -> HashSet<&'a str> {
+    let mut reachable = HashSet::new();
+    let mut pending = vec![start];
+    while let Some(name) = pending.pop() {
+        if reachable.insert(name) {
+            if let Some(children) = links.get(name) {
+                pending.extend(children);
+            }
+        }
+    }
+    reachable
+}
+
 fn edge_targets(child: &crate::domain::workflow::SequenceChild) -> impl Iterator<Item = &str> {
     child
         .next

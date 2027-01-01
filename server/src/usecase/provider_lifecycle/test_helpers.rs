@@ -51,6 +51,20 @@ pub(crate) struct MemoryAgentSessions {
 }
 
 impl MemoryAgentSessions {
+    pub(super) fn attach_workflow_session(&self, node: &str, path: &str) {
+        let mut stored = self.stored.lock().unwrap();
+        let session = AgentSession::create(
+            stored.session().id(),
+            stored.session().workspace().clone(),
+            path,
+            stored.session().provider(),
+            Default::default(),
+            crate::usecase::agent_session::test_helpers::workflow_location("tree", node),
+        )
+        .unwrap();
+        *stored = VersionedAgentSession::restored(session, stored.revision() + 1);
+    }
+
     pub(crate) fn add_waiting_session(&self, id: &str, fail_first_read: bool) {
         let mut reads = self.reads.lock().unwrap();
         let session = AgentSession::create(

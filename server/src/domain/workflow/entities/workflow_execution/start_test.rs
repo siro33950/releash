@@ -116,6 +116,7 @@ fn test_本文の割当_親とfanoutの各子に三種類を割り当てknowledg
                         crate::domain::workflow::SequenceChild {
                             name: "lead".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Node("par".into()),
@@ -124,6 +125,7 @@ fn test_本文の割当_親とfanoutの各子に三種類を割り当てknowledg
                         crate::domain::workflow::SequenceChild {
                             name: "par".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,

@@ -71,6 +71,40 @@ fn ensure_prompts_fixed(
     Ok(())
 }
 
+/// 定義 `nodes` の中に、Sequence の子の要素から呼ばれないのに、会話を引き継ぐ範囲を持つ Session の定義が
+/// あれば拒否する。
+///
+/// 見るのは、`conversation_lifetime` が `Transient` でない Session の定義である。その定義を指す子の要素を
+/// 持つ Sequence の定義が `nodes` に無いとき、`WorkflowError::Validation`
+/// （`conversation lifetime on a session outside a sequence: <定義の ID>`）で失敗する。ほかは成功する。
+/// Fanout の子の Session、どの Sequence と Fanout の子でもない行き先の Session、実行を始める Session が、
+/// 範囲を持つときに失敗する。これらの Session は、呼ばれるたびに新しい会話で始まる。
+/// `conversation_lifetime` が `Transient` の Session と、Session でない定義は見ない。
+/// 定義に書く側では、`lifetime` を書けるのが Sequence の子の要素だけであることを、定義の型が決めている。
+/// 解決済みの定義では、範囲を Session の定義が持つので、同じことを、ここで確かめる。確かめるのは、ここだけである。
+/// workflow 定義に Node の定義を入れる操作は、入れる定義をここに通す。読み込みと作り直し
+/// （`ResolvedWorkflowDefinition::restore`）は全部の定義を、item ごとの定義を加える操作
+/// （`ResolvedWorkflowDefinition::with_restored_item_definitions`）は加える定義を渡す。
+/// item ごとの定義は、Sequence とその子を一緒に作るので、加える定義の中だけで確かめられる。
+fn ensure_inheriting_sessions_in_sequences(
+    nodes: &[ResolvedNodeDefinition],
+) -> Result<(), WorkflowError> {
+    let children: BTreeSet<_> = nodes
+        .iter()
+        .filter_map(ResolvedNodeDefinition::sequence)
+        .flat_map(|seq| seq.children.iter().map(|child| &child.node))
+        .collect();
+    for node in nodes {
+        if node.conversation_lifetime().reuses_conversation() && !children.contains(&node.id) {
+            return Err(WorkflowError::validation(format!(
+                "conversation lifetime on a session outside a sequence: {}",
+                node.id
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Fanout の実行 1 回が加えた item ごとの定義の段。前の段を共有して指す。
 #[derive(Debug, PartialEq)]
 struct ItemDefinitionLayer {
@@ -92,6 +126,11 @@ impl WorkflowDefinitionContent {
     ///   親の Node が宣言した input の名前は親のパラメータ、それ以外は同じ Sequence の Node の Artifact である。
     /// - `each` の参照は、Fanout 自身の input のパラメータ参照にする。
     /// - Session と Command の `artifact` は、解決済みの種類（`ResolvedNodeKind`）の同じ variant に写す。
+    /// - Session の呼び出しが会話を引き継ぐ範囲は、その Session を呼ぶ要素の `lifetime` から引いて、
+    ///   解決済みの Session の定義に持たせる。範囲を引く表（[`Self::call_lifetimes`]）は 1 度だけ作り、
+    ///   Session の定義ごとに名前で引く。表に無い名前の Session の範囲は `Transient` である。
+    ///   解決済みの Sequence の子の要素は、`lifetime` を持たない。Session でない Node を指す要素に書いた
+    ///   `lifetime` は、どこにも写さない。その誤りは、定義の検査（`validate_all`）が報告する。
     ///
     /// 検査を通っていない定義を渡して、解決できない参照が残っていたら失敗する。
     /// 作る定義は、開始時に `prompts` のファイルの本文を固定した実行の定義である（`prompts_fixed` が true）。
@@ -121,6 +160,7 @@ impl WorkflowDefinitionContent {
                 WorkflowError::validation(format!("invalid reference '{}'", r.raw()))
             })
         };
+        let lifetimes = self.call_lifetimes();
         let mut nodes = Vec::new();
         for node in &self.nodes {
             let inputs = |entries: &[(String, ValueRef)]| {
@@ -159,6 +199,10 @@ impl WorkflowDefinitionContent {
                 NodeKind::Session { spec, artifact } => ResolvedNodeKind::Session {
                     spec: spec.clone(),
                     artifact: artifact.clone(),
+                    conversation_lifetime: lifetimes
+                        .get(node.name.as_str())
+                        .copied()
+                        .unwrap_or_default(),
                 },
                 NodeKind::Fanout(spec) => ResolvedNodeKind::Fanout(ResolvedFanoutSpec {
                     children: spec
@@ -247,11 +291,41 @@ impl WorkflowDefinitionContent {
     }
 }
 
+impl WorkflowDefinitionContent {
+    /// Sequence の子の要素が指す Node の名前から、その Node の呼び出しが前の呼び出しの会話を引き継ぐ範囲を
+    /// 引く表を返す。
+    ///
+    /// 表は、どれかの Sequence の子の要素が指す Node の名前を全部持つ。値は、その要素に書いた `lifetime` で
+    /// ある。書いていない要素の値は `Transient` である。
+    /// 表に無い名前は、Sequence の子の要素が指さない Node の名前である。Fanout の子、どの Sequence と Fanout の
+    /// 子でもない行き先の Node、`main` が当たる。
+    /// 検査を通った定義では、1 つの Node を子に持つ Sequence は 1 つだけなので、範囲は 1 つに決まる。
+    /// 検査を通っていない定義で、複数の要素が同じ名前を指すときは、`nodes` の順、children の順で最初の
+    /// 要素の値を持つ。
+    /// 表は、定義の Sequence の子の要素を 1 度ずつ読んで作る。
+    /// 定義に書いた要素の `lifetime` を読むのは、定義の検査とここだけである。
+    fn call_lifetimes(&self) -> BTreeMap<&str, crate::domain::workflow::SessionLifetime> {
+        let mut lifetimes = BTreeMap::new();
+        for sequence in self.nodes.iter().filter_map(|node| node.sequence()) {
+            for child in &sequence.children {
+                lifetimes
+                    .entry(child.name.as_str())
+                    .or_insert(child.lifetime.unwrap_or_default());
+            }
+        }
+        lifetimes
+    }
+}
+
 impl ResolvedWorkflowDefinition {
     /// 記録した内容から workflow 定義を作り直す。
     ///
     /// ID が重複するとき、`entry`、定義どうしの参照、`source` が指す定義が無いときは失敗する。
     /// `source` をたどった先が、`source` を持たない定義で終わらないときも失敗する。
+    /// Sequence の子の要素から呼ばれない Session の定義が、会話を引き継ぐ範囲を持つときも失敗する
+    /// （[`ensure_inheriting_sessions_in_sequences`]）。Sequence を持つ workflow 定義は、ここを通って作られる。
+    /// item ごとの定義を加える操作（[`Self::with_restored_item_definitions`]）も、加える定義を同じ検査に通す。
+    /// そのため、呼ばれるたびに新しい会話で始まる Session が範囲を持つ workflow 定義は存在しない。
     ///
     /// `prompts_fixed` は、記録が、開始時に `prompts` のファイルの本文を固定した実行のものかである。
     /// 本文を固定せずに始めた実行の記録は、この値を持たない。その記録からは false を渡す。
@@ -298,6 +372,7 @@ impl ResolvedWorkflowDefinition {
                 current = index[source];
             }
         }
+        ensure_inheriting_sessions_in_sequences(&nodes)?;
         ensure_prompts_fixed(&nodes, prompts_fixed)?;
         Ok(Self {
             loaded: Arc::new(LoadedDefinitions {
@@ -346,10 +421,10 @@ impl ResolvedWorkflowDefinition {
                     provider,
                     model: None,
                     permission: None,
-                    lifetime: crate::domain::workflow::SessionLifetime::Transient,
                     prompts: Default::default(),
                 },
                 artifact: None,
+                conversation_lifetime: crate::domain::workflow::SessionLifetime::Transient,
             },
             input: Vec::new(),
             approval: false,
@@ -565,7 +640,12 @@ impl ResolvedWorkflowDefinition {
     ///
     /// 作り直した定義は、`with_item_definitions` が作ったものと同じである。
     /// 記録が指す元の定義が無いときは失敗する。作った定義の ID が重なるとき、子の位置と item の位置と
-    /// 元の定義の組が重なるときは、`duplicate item definition` で失敗する。この値は変わらない。
+    /// 元の定義の組が重なるときは、`duplicate item definition` で失敗する。
+    /// 作った定義の中に、同じ記録から作った Sequence の子の要素から呼ばれないのに、会話を引き継ぐ範囲を持つ
+    /// Session の定義があるときも失敗する（[`ensure_inheriting_sessions_in_sequences`]）。Sequence の子の
+    /// Session の記録だけがあり、その Sequence の記録が無い、壊れた記録が当たる。
+    /// [`Self::with_item_definitions`] が作る記録は、Sequence とその子を一緒に含むので、当たらない。
+    /// この値は変わらない。
     pub fn with_restored_item_definitions(
         &self,
         records: &[ItemDefinitionRecord],
@@ -611,6 +691,7 @@ impl ResolvedWorkflowDefinition {
             })?;
             definitions.push(node);
         }
+        ensure_inheriting_sessions_in_sequences(&definitions)?;
         Ok(Self {
             items: Some(Arc::new(ItemDefinitionLayer {
                 definitions,
@@ -757,13 +838,17 @@ impl ResolvedNodeDefinition {
             .is_some_and(|fanout| fanout.children.iter().any(|child| child.each.is_some()))
     }
 
-    /// この定義が、会話を呼び出しの間で再利用するかどうかを返す。
+    /// この定義の Node の呼び出しが、前の呼び出しの会話を引き継ぐ範囲を返す。
     ///
-    /// Session の定義は、定義の `lifetime` を返す。Session でない定義は、会話を持たないので
-    /// `Transient` を返す。
+    /// Session の定義は、定義が持つ範囲（`ResolvedNodeKind::Session` の `conversation_lifetime`）を返す。
+    /// Session でない定義は、会話を持たないので `Transient` を返す。
+    /// NodeExecution を始めるときも、開始の事実を再生するときも、範囲はここから読む。
     pub fn conversation_lifetime(&self) -> crate::domain::workflow::SessionLifetime {
         match &self.kind {
-            ResolvedNodeKind::Session { spec, .. } => spec.lifetime,
+            ResolvedNodeKind::Session {
+                conversation_lifetime,
+                ..
+            } => *conversation_lifetime,
             _ => crate::domain::workflow::SessionLifetime::Transient,
         }
     }
@@ -816,6 +901,15 @@ pub enum ResolvedNodeKind {
         spec: SessionSpec,
         /// Submit に添付する Artifact の Contract 名。
         artifact: Option<String>,
+        /// この Session の呼び出しが、前の呼び出しの会話を引き継ぐ範囲。
+        ///
+        /// 定義では、Session を呼ぶ Sequence の子の要素に `lifetime` として書く。解決済みの定義では、
+        /// 呼ばれる Session の定義が持つ。1 つの Session を呼ぶ要素は 1 つだけだからである。
+        /// 会話を持つのは Session だけなので、ほかの種類の定義は、この値を持たない。
+        /// Sequence の子の要素から呼ばれない Session（Fanout の子、どの Sequence と Fanout の子でもない行き先の
+        /// Node、単独の Session）は、`Transient` である。workflow 定義を作るとき
+        /// （`ResolvedWorkflowDefinition::restore`）に確かめる。item ごとの定義は、元の定義の値をそのまま持つ。
+        conversation_lifetime: crate::domain::workflow::SessionLifetime,
     },
     Fanout(ResolvedFanoutSpec),
     Sequence(ResolvedSequenceSpec),

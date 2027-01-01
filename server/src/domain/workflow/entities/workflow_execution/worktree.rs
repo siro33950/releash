@@ -21,8 +21,9 @@ impl ExecutionTree {
 
     /// NodeExecution `node_execution_id` の作業場所の path を返す。NodeExecution が無ければ None を返す。
     ///
-    /// 作業場所は、自分か、最も近い祖先が持つ worktree である。作る worktree でも、引き継いだ worktree でも
-    /// 同じである。どれも持たなければ、実行木の worktree である。
+    /// 作業場所は、自分か、最も近い祖先が持つ専用の worktree である。どれも持たなければ、実行木の
+    /// worktree である。会話の後を継いだ NodeExecution でも、同じ決め方である。後を継ぐ相手の作業場所は
+    /// 見ない。
     /// Session の起動と、会話の再開は、どちらもこの path を使う。AgentSession が持つ作業場所
     /// （`SessionExecutionContext::worktree_path`）も、開始の事実に記録した値から、
     /// 同じ `ConversationInheritance::effective_worktree_path` で導く。
@@ -61,7 +62,7 @@ impl ExecutionTree {
         scope_id: &NodeExecutionId,
     ) -> Option<CompositePreparation> {
         let node = self.node_execution(scope_id)?;
-        if node.inheritance.worktree_to_create().is_none()
+        if node.inheritance.own_worktree().is_none()
             || !node.kind.is_composite_kind()
             || node.status != RuntimeNodeExecutionStatus::Running
         {

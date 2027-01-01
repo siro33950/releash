@@ -19,20 +19,8 @@ fn test_lua補完_読み込み側の全項目が対応するクラスに過不�
     let stub = declarations();
     // Then
     for builder in builders {
-        let header = format!("---@class {}\n", builder.name);
-        let declared = stub
-            .split_once(&header)
-            .unwrap()
-            .1
-            .lines()
-            .take_while(|line| !line.is_empty())
-            .map(|line| {
-                line.strip_prefix("---@field ")
-                    .unwrap()
-                    .split_once(' ')
-                    .unwrap()
-                    .0
-            })
+        let declared = class_fields(&stub, builder.name)
+            .map(|line| line.split_once(' ').unwrap().0)
             .collect::<Vec<_>>();
         let accepted = builder
             .fields
@@ -47,4 +35,13 @@ fn test_lua補完_読み込み側の全項目が対応するクラスに過不�
             .collect::<Vec<_>>();
         assert_eq!(declared, accepted, "{}", builder.name);
     }
+}
+
+fn class_fields<'a>(stub: &'a str, name: &str) -> impl Iterator<Item = &'a str> {
+    stub.split_once(&format!("---@class {name}\n"))
+        .unwrap()
+        .1
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .map(|line| line.strip_prefix("---@field ").unwrap())
 }

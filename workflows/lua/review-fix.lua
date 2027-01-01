@@ -9,14 +9,12 @@ local decision = r.schema.object{
 local finish = r.command{ name = 'finish', run = 'true' }
 local decide = r.session{
   name = 'decide', provider = 'claude', permission = 'read-only',
-  lifetime = 'singleton',
   prompts = { user = { 'facets/instructions/builtin-decide.md' } },
   approval = c.approval,
   input = { r.input('goal') }, artifact = decision
 }
 local fix = r.session{
   name = 'fix', provider = 'claude', permission = 'auto',
-  lifetime = 'singleton',
   prompts = { system = { 'facets/policies/coding.md' }, user = { 'facets/instructions/builtin-fix.md' } },
   input = { r.input('task'), r.input('findings') }, artifact = report
 }
@@ -26,9 +24,9 @@ local verify = r.session{
   input = { r.input('criteria') }, artifact = c.check
 }
 local main = r.sequence{ children = {
-  r.child{ node = decide, inputs = { goal = r.request },
+  r.child{ node = decide, lifetime = 'scoped', inputs = { goal = r.request },
     next = { check = decide.apply, pass = fix, fail = finish } },
-  r.child{ node = fix, inputs = { task = decide.changes, findings = verify.feedback },
+  r.child{ node = fix, lifetime = 'scoped', inputs = { task = decide.changes, findings = verify.feedback },
     loop_guard = c.guard(), next = verify },
   r.child{ node = verify, inputs = { criteria = decide.changes },
     next = c.outcome(verify, fix) },

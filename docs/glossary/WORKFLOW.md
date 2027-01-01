@@ -168,6 +168,7 @@ Node は `nodes` の直下に書く。エントリの map に書けるのは、�
 | field | Sequence の子 | Fanout の子 | 意味 |
 | --- | --- | --- | --- |
 | `inputs` | 書ける | 書ける | 配線 |
+| `lifetime` | Session のみ書ける | 書けない | 会話を引き継ぐ範囲。[Sequence](#sequence) を参照 |
 | `next` | 必須 | 書けない | 辺。[辺](#辺) を参照 |
 | `loop_guard` | 書ける | 書けない | エントリを始められる回数の上限。[辺](#辺) を参照 |
 | `each` | 書けない | 書ける | 要素ごとに child を動かす配列の参照。[Fanout](#fanout) を参照 |
@@ -211,7 +212,15 @@ Sequence の Artifact は、宣言なしに常に engine が産出する JSON ob
 { "run_tests": { "ok": true }, "publish": { "version": "1.0.0" } }
 ```
 
-Session の `lifetime` は YAML では `session:` ブロック内、Lua では `r.session` の引数に書く。`transient`（省略時）は呼び出しごとに新しい会話を始める。`singleton` は同じ実行木で同じ定義の会話を引き継ぐ。それ以外の値は Error の Diagnostic になる。
+同じ定義の Session を呼び直したときに会話を引き継ぐ範囲は、Sequence の `children` でその Session を呼ぶ要素の `lifetime` に書く。
+Lua では `r.child` の引数に同じ値を文字列で書く。
+
+- `transient`（省略時）は、呼び出しごとに新しい会話を始める。
+- `scoped` は、その要素を持つ Sequence の同じ実行の中で会話を引き継ぐ。Sequence を実行し直すと、新しい会話を始める。
+- `singleton` は、同じ実行木の中で、Sequence を実行し直しても会話を引き継ぐ。
+
+これ以外の値は `WFS004` になる。
+Fanout の `each` を書いた子から届く要素や、同じ Fanout の複数の子から届く要素に `singleton` を指定すると、`WFR001` になる。
 
 Session / Command の起動が失敗した場合は、新しい attempt を作りながら最大 4 回自動で起動し直す。待機は 1、2、4、8 秒と長くなる。使い切っても Node は Running のままとし、プロセス在否を別に示す。未完了の Command は、プロセスの不在を確認できれば Retry できる。
 
@@ -440,8 +449,7 @@ kind block の中と、`next`、`loop_guard`、`prompts` の中にだけ書く f
 `isolated` は全4種の Node に書ける boolean である。`false`（省略時を含む）の Node は、その Node を子として扱う実行の worktree を継承する。boolean 以外の値は `WFS004` になる。
 
 `isolated: true` を書くと、サーバは NodeExecution の attempt ごとに、親 worktree の HEAD から新しい branch と worktree を作る。
-ただし、`lifetime: singleton` の Session が再び呼ばれて前の呼び出しの後を継ぐときは、新しい worktree を作らず、前の呼び出しが使っていた隔離 worktree を使う。
-前の会話の記録が無く、新しい会話で始めるときも、同じ worktree を使う。
+会話を引き継ぐ Session も、`isolated: true` なら今回の呼び出しのために作る新しい worktree で動き、それ以外は今回の親の worktree で動く。
 
 Sequence / Fanout に `isolated: true` を書くと children 全員がその1つの worktreeで動き、Fanout の child Node に書くと実行ごとに独立する。入れ子の `isolated: true` は直近の隔離 worktreeから分岐する。
 
@@ -484,10 +492,10 @@ return r.workflow{
 | API | 戻り値 |
 | --- | --- |
 | `r.command{ name?, run, env?, artifact?, input?, approval?, isolated? }` | Node |
-| `r.session{ name?, provider, model?, permission?, lifetime?, prompts?, artifact?, input?, approval?, isolated? }` | Node |
+| `r.session{ name?, provider, model?, permission?, prompts?, artifact?, input?, approval?, isolated? }` | Node |
 | `r.fanout{ name?, children, input?, approval?, isolated? }` | Node |
 | `r.sequence{ name?, children, input?, approval?, isolated? }` | Node |
-| `r.child{ node, inputs?, each?, next?, loop_guard? }` | Child |
+| `r.child{ node, inputs?, lifetime?, each?, next?, loop_guard? }` | Child |
 | `r.input(name, contract?)` | Input |
 | `r.request` / `r.item` | Source |
 | `r.exit` | Exit（行き先に指定する。Sequence を終える） |

@@ -44,6 +44,8 @@ pub trait NodeSessionService: Send + Sync {
     /// NodeExecution `node_execution_id` の Session `session_id` のプロセスを、同じ会話で起こす。
     ///
     /// プロセスが居るときは何もしない。provider は、Session の定義の model と権限で動く。
+    /// 起こすプロセスは、Session をいま使っている NodeExecution の作業場所で動く。会話を引き継いだ
+    /// NodeExecution では、前の呼び出しの作業場所ではなく、今回の呼び出しの作業場所である。
     /// Session をいま使っている NodeExecution が `node_execution_id` でないときは、プロセスを起こさずに
     /// `WorkflowError::AgentSessionRejected` で失敗する。確かめるのは AgentSession である
     /// （`AgentSession::workflow_process_action`）。
@@ -94,6 +96,11 @@ pub trait NodeSessionService: Send + Sync {
     /// Session `session_id` を、会話を残して止める。
     ///
     /// `node_execution_id` は、その Session をいま使っている NodeExecution である。
+    /// 完了した NodeExecution の Session を止めるときに使う。会話を引き継ぐ呼び出しの作業場所が相手と違い、
+    /// 相手の作業場所でプロセスが居るかもしれないとき（`InheritedSessionStart::Displaced`）も、相手の
+    /// NodeExecution を名指しして、同じ操作で止める。プロセスが居なければ、何も止めずに成功を返す。
+    /// 成功は、止める操作を受け付けたことを表す。プロセスが居ないことは、呼び出し元が、止めた後に
+    /// プロセスが居るかを読み直して確かめる。
     ///
     /// AgentSession が停止を受け付けなかったときは `WorkflowError::AgentSessionRejected` で、
     /// 記録先や接続の障害は技術的な失敗で失敗する。

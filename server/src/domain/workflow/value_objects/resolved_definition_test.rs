@@ -173,6 +173,7 @@ fn test_定義の読み込み_子ではない行き先の定義idに解決する
                     children: vec![SequenceChild {
                         name: "step".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: Next::To(Target::Node("outside".into())),
                     }],
@@ -219,6 +220,7 @@ fn test_並列実行_共有する行き先を子と要素ごとに複製して�
             children: vec![SequenceChild {
                 name: step.into(),
                 inputs: vec![],
+                lifetime: None,
                 loop_guard: None,
                 next: Next::To(Target::Node("cleanup".into())),
             }],
@@ -293,4 +295,142 @@ fn test_並列実行_共有する行き先を子と要素ごとに複製して�
             WorkflowError::Validation("duplicate item definition".into())
         );
     }
+}
+
+#[test]
+fn test_定義の復元_sequenceの子ではないsessionの会話引き継ぎを拒否する() {
+    use crate::domain::workflow::SessionLifetime;
+    // Given
+    let workflow = ResolvedWorkflowDefinition::single_session(id(1), ProviderKind::Codex);
+    let mut node = workflow.entry_node().unwrap().clone();
+    let ResolvedNodeKind::Session {
+        conversation_lifetime,
+        ..
+    } = &mut node.kind
+    else {
+        unreachable!()
+    };
+    *conversation_lifetime = SessionLifetime::Scoped;
+    // When
+    let result = ResolvedWorkflowDefinition::restore(
+        "session".into(),
+        String::new(),
+        BTreeMap::new(),
+        vec![node],
+        id(1),
+        true,
+    );
+    // Then
+    assert_eq!(
+        result.unwrap_err(),
+        WorkflowError::validation(format!(
+            "conversation lifetime on a session outside a sequence: {}",
+            id(1)
+        ))
+    );
+}
+
+#[test]
+fn test_会話の範囲_複数の要素が同じ名前を指すときは省略も含めて最初の値を使う() {
+    use crate::domain::workflow::{
+        entities::workflow_execution::test_helpers::definition_fixture as fixture, Next,
+        SequenceChild, SessionLifetime, Target,
+    };
+    // Given
+    let child = |name: &str, lifetime| SequenceChild {
+        name: name.into(),
+        inputs: vec![],
+        next: Next::To(Target::Exit),
+        loop_guard: None,
+        lifetime,
+    };
+    let workflow = fixture::workflow(
+        "example",
+        vec![
+            fixture::sequence(
+                "main",
+                vec![
+                    child("plan", None),
+                    child("plan", Some(SessionLifetime::Scoped)),
+                    child("implement", Some(SessionLifetime::Scoped)),
+                ],
+            ),
+            fixture::sequence(
+                "other",
+                vec![
+                    child("implement", Some(SessionLifetime::Singleton)),
+                    child("review", Some(SessionLifetime::Singleton)),
+                ],
+            ),
+            fixture::codex_session("plan"),
+            fixture::codex_session("implement"),
+            fixture::codex_session("review"),
+            fixture::codex_session("standalone"),
+        ],
+    );
+    // When
+    let lifetimes = workflow.call_lifetimes();
+    // Then
+    assert_eq!(
+        lifetimes,
+        BTreeMap::from([
+            ("plan", SessionLifetime::Transient),
+            ("implement", SessionLifetime::Scoped),
+            ("review", SessionLifetime::Singleton),
+        ])
+    );
+}
+
+#[test]
+fn test_展開した定義の復元_scopedのsessionだけが残り親のsequenceが欠けた記録を拒否する() {
+    use crate::domain::workflow::{
+        entities::workflow_execution::test_helpers::definition_fixture as fixture, Next,
+        SequenceChild, SessionLifetime, Target,
+    };
+    // Given
+    let mut branch = FanoutChild::reference("branch");
+    branch.each = Some(ValueRef::new("list"));
+    let mut main = fixture::fanout("main", vec![branch]);
+    main.input.push(crate::domain::workflow::InputParam {
+        name: "list".into(),
+        contract: None,
+    });
+    let workflow = fixture::workflow(
+        "example",
+        vec![
+            main,
+            fixture::sequence(
+                "branch",
+                vec![SequenceChild {
+                    name: "agent".into(),
+                    lifetime: Some(SessionLifetime::Scoped),
+                    inputs: vec![],
+                    loop_guard: None,
+                    next: Next::To(Target::Exit),
+                }],
+            ),
+            fixture::codex_session("agent"),
+        ],
+    );
+    let mut ids = (1..).map(id);
+    let mut next = || ids.next().unwrap();
+    let loaded = workflow.load(&mut next).unwrap();
+    let (_, records) = loaded
+        .with_item_definitions(loaded.entry(), &[Some(1)], &mut next)
+        .unwrap();
+    let agent_id = loaded.ids_by_display_name("agent")[0].clone();
+    let agent = records
+        .iter()
+        .find(|record| record.source == agent_id)
+        .unwrap();
+    // When
+    let result = loaded.with_restored_item_definitions(std::slice::from_ref(agent));
+    // Then
+    assert_eq!(
+        result.unwrap_err(),
+        WorkflowError::validation(format!(
+            "conversation lifetime on a session outside a sequence: {}",
+            agent.id
+        ))
+    );
 }

@@ -40,12 +40,14 @@ fn scoped_dynamic_fanout_definition() -> WorkflowDefinitionContent {
                         SequenceChild {
                             name: "seed".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: Next::To(Target::Node("groups".into())),
                         },
                         SequenceChild {
                             name: "groups".into(),
                             inputs: vec![("list".into(), ValueRef::new("seed.values"))],
+                            lifetime: None,
                             loop_guard: None,
                             next: Next::To(Target::Exit),
                         },
@@ -78,12 +80,14 @@ fn scoped_dynamic_fanout_definition() -> WorkflowDefinitionContent {
                         SequenceChild {
                             name: "producer".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: Next::To(Target::Node("inner".into())),
                         },
                         SequenceChild {
                             name: "inner".into(),
                             inputs: vec![("list".into(), ValueRef::new("producer.items"))],
+                            lifetime: None,
                             loop_guard: None,
                             next: Next::To(Target::Exit),
                         },
@@ -390,6 +394,7 @@ fn composite_dynamic_fanout_definition() -> WorkflowDefinitionContent {
         children: vec![SequenceChild {
             name: "maker".into(),
             inputs: vec![],
+            lifetime: None,
             loop_guard: None,
             next: Next::To(Target::Exit),
         }],
@@ -469,6 +474,7 @@ fn composite_routing_definition(fanout: bool, switch: bool) -> WorkflowDefinitio
     group.children.push(SequenceChild {
         name: "finished".into(),
         inputs: vec![],
+        lifetime: None,
         loop_guard: None,
         next: Next::To(Target::Exit),
     });
@@ -790,6 +796,7 @@ fn sibling_sequence_timestamp_definition() -> WorkflowDefinitionContent {
         children: vec![SequenceChild {
             name: "side-leaf".into(),
             inputs: vec![],
+            lifetime: None,
             loop_guard: None,
             next: Next::To(Target::Exit),
         }],
@@ -1034,12 +1041,14 @@ pub fn definition() -> WorkflowDefinitionContent {
                         SequenceChild {
                             name: "a".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: Next::To(Target::Node("run".into())),
                         },
                         SequenceChild {
                             name: "run".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: Next::To(Target::Exit),
                         },

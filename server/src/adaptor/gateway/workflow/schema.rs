@@ -10,9 +10,8 @@ use serde_json::Value;
 
 use crate::domain::provider_lifecycle::ProviderKind;
 use crate::domain::workflow::value_objects::{
-    CommandSpec, InputParam, InputParameterRef, NodeDefinition, SchemaDef, SessionLifetime,
-    SessionPermission, SessionPrompts, SessionSpec, ValueRef, WorkflowDefinitionContent,
-    MAIN_ENTRY_NODE_NAME,
+    CommandSpec, InputParam, InputParameterRef, NodeDefinition, SchemaDef, SessionPermission,
+    SessionPrompts, SessionSpec, ValueRef, WorkflowDefinitionContent, MAIN_ENTRY_NODE_NAME,
 };
 
 /// workflow 定義の YAML の形。
@@ -439,12 +438,6 @@ struct SessionSpecDef {
     model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     permission: Option<SessionPermission>,
-    #[serde(
-        default,
-        skip_serializing_if = "transient_session",
-        serialize_with = "serialize_session_lifetime"
-    )]
-    lifetime: SessionLifetime,
     #[serde(default, skip_serializing_if = "SessionPrompts::is_empty")]
     prompts: SessionPrompts,
 }
@@ -459,8 +452,6 @@ struct SessionFields {
     #[serde(default, deserialize_with = "present")]
     permission: Option<Value>,
     #[serde(default, deserialize_with = "present")]
-    lifetime: Option<Value>,
-    #[serde(default, deserialize_with = "present")]
     prompts: Option<Value>,
 }
 impl TryFrom<SessionFields> for SessionSpec {
@@ -474,38 +465,9 @@ impl TryFrom<SessionFields> for SessionSpec {
                 .map(decode)
                 .transpose()
                 .map_err(|e| Location::Field("permission".into()).attach(e))?,
-            lifetime: s
-                .lifetime
-                .map(deserialize_session_lifetime)
-                .transpose()
-                .map_err(|e| e.to_string())?
-                .unwrap_or_default(),
             prompts: s.prompts.map(decode).transpose()?.unwrap_or_default(),
         })
     }
-}
-
-fn transient_session(value: &SessionLifetime) -> bool {
-    *value == SessionLifetime::Transient
-}
-
-fn deserialize_session_lifetime<'de, D>(deserializer: D) -> Result<SessionLifetime, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    String::deserialize(deserializer)?
-        .parse()
-        .map_err(serde::de::Error::custom)
-}
-
-fn serialize_session_lifetime<S>(
-    lifetime: &SessionLifetime,
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    serializer.serialize_str(lifetime.as_str())
 }
 
 const CLAUDE: &str = "claude";
@@ -761,6 +723,8 @@ struct SequenceFields {
     next: Value,
     #[serde(default, deserialize_with = "present")]
     loop_guard: Option<Guard>,
+    #[serde(default, deserialize_with = "present")]
+    lifetime: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -887,6 +851,11 @@ impl RawNode {
                         inputs,
                         next: parse_next(f.next)?,
                         loop_guard,
+                        lifetime: f
+                            .lifetime
+                            .map(|value| value.parse::<crate::domain::workflow::SessionLifetime>())
+                            .transpose()
+                            .map_err(|e| e.to_string())?,
                     })
                 })?;
                 NodeKind::Sequence(SequenceSpec { children })
@@ -940,6 +909,8 @@ struct ChildFields<'a> {
     next: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     loop_guard: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lifetime: Option<&'static str>,
 }
 #[derive(Serialize)]
 struct Children<'a> {
@@ -951,6 +922,7 @@ fn child_fields(inputs: &[(String, ValueRef)]) -> ChildFields<'_> {
         each: None,
         next: None,
         loop_guard: None,
+        lifetime: None,
     }
 }
 fn target_value(t: &Target) -> &str {
@@ -1018,10 +990,24 @@ impl Serialize for NodeDefinition {
                 map.serialize_entry("fanout", &Children { children })?
             }
             NodeKind::Sequence(spec) => {
-                let children=spec.children.iter().map(|c|{
-let fields=ChildFields{next:Some(next_value(&c.next)),loop_guard:c.loop_guard.as_ref().map(|g|json!({"max_iterations":g.max_iterations,"on_exhausted":target_value(&g.on_exhausted)})),..child_fields(&c.inputs)};
-BTreeMap::from([(c.name.as_str(),fields)])
-}).collect();
+                let children = spec
+                    .children
+                    .iter()
+                    .map(|c| {
+                        let fields = ChildFields {
+                            lifetime: c.lifetime.map(|value| value.as_str()),
+                            next: Some(next_value(&c.next)),
+                            loop_guard: c.loop_guard.as_ref().map(|g| {
+                                json!({
+                                    "max_iterations": g.max_iterations,
+                                    "on_exhausted": target_value(&g.on_exhausted)
+                                })
+                            }),
+                            ..child_fields(&c.inputs)
+                        };
+                        BTreeMap::from([(c.name.as_str(), fields)])
+                    })
+                    .collect();
                 map.serialize_entry("sequence", &Children { children })?
             }
         }

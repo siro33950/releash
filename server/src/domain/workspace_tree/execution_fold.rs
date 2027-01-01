@@ -99,7 +99,8 @@ impl FoldedExecutionTree {
     /// Session `session_id` の AgentSession の項目を決める（`session_fields_from_facts`）。
     ///
     /// Session の状態は [`Self::sessions`] の値、Session をいま使っている NodeExecution は実行木の接続、
-    /// その定義と作業場所は実行木の NodeExecution の値（`ExecutionTree::started_session_of`）を渡す。
+    /// その定義は実行木の NodeExecution の値（`ExecutionTree::started_session_of`）、作業場所は実行木が
+    /// 決めた値（`ExecutionTree::started_workplace_of`）を渡す。
     /// 呼び出し元は、別の Session の状態や、別の接続や、別の NodeExecution の作業場所を組み合わせられない。
     /// 項目を決めてよいかと、失敗は `session_fields_from_facts` が決める。
     pub(crate) fn session_fields(
@@ -116,6 +117,7 @@ impl FoldedExecutionTree {
             context,
             self.tree.aggregate.session_connections(),
             |id| self.tree.aggregate.started_session_of(id),
+            |id| self.tree.aggregate.started_workplace_of(id),
             session_id,
         )
     }

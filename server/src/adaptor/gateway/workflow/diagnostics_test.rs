@@ -253,7 +253,9 @@ fn test_定義診断_同じ誤りをyamlとluaで同じ分類と文言で示す(
         ("fanout: {children: [{step: {next: {check: request, pass: exit, fail: exit}}}]}","r.fanout{children={r.child{node=r.command{name='step',run='echo'},next={check=r.request,pass=r.exit,fail=r.exit}}}}","WFS002"),
         ("session: {provider: claude, prompts: {extra: []}}", "r.session{provider='claude',prompts={extra={}}}", "WFS002"),
         ("session: {provider: true, zz: 1}", "r.session{provider=true,zz=1}", "WFS002"),
-        ("session: {lifetime: 5}", "r.session{lifetime=5}", "WFS003"),
+        ("session: {model: 5}", "r.session{model=5}", "WFS003"),
+        ("session: {provider: claude, lifetime: singleton}", "r.session{provider='claude',lifetime='singleton'}", "WFS002"),
+        ("fanout: {children: [{step: {lifetime: scoped}}]}","r.fanout{children={r.child{node=r.session{name='step',provider='claude'},lifetime='scoped'}}}","WFS002"),
         ("command: {env: 5}", "r.command{env=5}", "WFS003"),
         ("session: {lifetime: 5, provider: claude, zz: 1}", "r.session{lifetime=5,provider='claude',zz=1}", "WFS002"),
         ("command: {run: echo, 'extra`part': 1}", "r.command{run='echo',['extra`part']=1}", "WFS002"),
@@ -339,7 +341,14 @@ fn test_定義診断_sessionの権限と寿命の範囲外を両形式で拒否�
             let lua = lua(&format!("r.session{{provider='codex',{key}={l}}}"));
             // Then
             for result in [yaml, lua] {
-                expect_error(&result, "WFS004");
+                expect_error(
+                    &result,
+                    if key == "permission" {
+                        "WFS004"
+                    } else {
+                        "WFS002"
+                    },
+                );
             }
         }
     }
@@ -983,5 +992,61 @@ return r.workflow{description='example',main=main}"#
             "{:?}",
             result.diagnostics
         );
+    }
+}
+
+#[test]
+fn test_会話の範囲_sequenceの要素の値と対象を両形式で検査する() {
+    // Given
+    for (node, builder, value, code) in [
+        (
+            "command: {run: echo}",
+            "r.command{name='step',run='echo'}",
+            "transient",
+            "WFS002",
+        ),
+        (
+            "session: {provider: codex}",
+            "r.session{name='step',provider='codex'}",
+            "forever",
+            "WFS004",
+        ),
+        (
+            "session: {provider: codex}",
+            "r.session{name='step',provider='codex'}",
+            "scoped",
+            "",
+        ),
+    ] {
+        // When
+        let y = yaml(&format!(
+            "  main: {{sequence: {{children: [{{step: {{next: exit, lifetime: {value}}}}}]}}}}\n  step: {{{node}}}"
+        ));
+        let l = lua(&format!(
+            "r.sequence{{children={{r.child{{node={builder},next=r.exit,lifetime='{value}'}}}}}}"
+        ));
+        // Then
+        if code.is_empty() {
+            for result in [y, l] {
+                let resolved = result
+                    .workflow
+                    .unwrap()
+                    .load(&mut new_definition_id)
+                    .unwrap();
+                assert_eq!(
+                    resolved
+                        .node(&resolved.ids_by_display_name("step")[0])
+                        .unwrap()
+                        .conversation_lifetime(),
+                    crate::domain::workflow::SessionLifetime::Scoped
+                );
+            }
+        } else {
+            expect_error(&y, code);
+            expect_error(&l, code);
+            let a = &y.diagnostics[0];
+            let b = &l.diagnostics[0];
+            assert_eq!((a.stage(), &a.message), (b.stage(), &b.message));
+        }
     }
 }

@@ -181,6 +181,7 @@ fn test_終端の成果_定義なしで子孫を復元し終端後の事実を�
                             crate::domain::workflow::SequenceChild {
                                 name: "group".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Node("other".into()),
@@ -189,6 +190,7 @@ fn test_終端の成果_定義なしで子孫を復元し終端後の事実を�
                             crate::domain::workflow::SequenceChild {
                                 name: "other".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Exit,
@@ -361,6 +363,7 @@ fn test_隔離合成子の成果_sequenceとfanoutが未完了時は未提出で
                                 children: vec![crate::domain::workflow::SequenceChild {
                                     name: "work".into(),
                                     inputs: vec![],
+                                    lifetime: None,
                                     loop_guard: None,
                                     next: crate::domain::workflow::Next::To(
                                         crate::domain::workflow::Target::Exit,
@@ -450,6 +453,7 @@ fn test_隔離合成子の成果_入れ子と同名slotを混ぜず最後に完�
                         vec![SequenceChild {
                             name: "work".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: Next::To(Target::Exit),
                         }],
@@ -532,6 +536,7 @@ fn test_隔離合成子の成果_承認までは未提出でarchive後も確定�
                         vec![SequenceChild {
                             name: "work".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: Next::To(Target::Exit),
                         }],
@@ -649,6 +654,7 @@ fn test_隔離合成子の成果_途中のarchiveと欠損したrepository_root�
                         vec![crate::domain::workflow::SequenceChild {
                             name: "work".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -761,6 +767,7 @@ fn sequence_fanout_log() -> Log {
                         crate::domain::workflow::SequenceChild {
                             name: "produce".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Node("part".into()),
@@ -769,6 +776,7 @@ fn sequence_fanout_log() -> Log {
                         crate::domain::workflow::SequenceChild {
                             name: "part".into(),
                             inputs: vec![("list".into(), ValueRef::new("produce.items"))],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -907,12 +915,14 @@ fn test_隔離合成子の成果_sequenceは未実行のchildを含めず明示�
                             SequenceChild {
                                 name: "work".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: Next::To(Target::Exit),
                             },
                             SequenceChild {
                                 name: "skipped".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: Next::To(Target::Exit),
                             },
@@ -959,6 +969,7 @@ fn test_隔離合成子の成果_破損した実行木を成果に置き換え�
                         vec![SequenceChild {
                             name: "work".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: Next::To(Target::Exit),
                         }],
@@ -1096,6 +1107,7 @@ fn test_隔離合成子の成果_sequenceのループでは最後のattemptだ�
                             crate::domain::workflow::SequenceChild {
                                 name: "work".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Node("again".into()),
@@ -1114,6 +1126,7 @@ fn test_隔離合成子の成果_sequenceのループでは最後のattemptだ�
                                 ..crate::domain::workflow::SequenceChild {
                                     name: "again".into(),
                                     inputs: vec![],
+                                    lifetime: None,
                                     loop_guard: None,
                                     next: crate::domain::workflow::Next::To(
                                         crate::domain::workflow::Target::Exit,
@@ -1123,6 +1136,7 @@ fn test_隔離合成子の成果_sequenceのループでは最後のattemptだ�
                             crate::domain::workflow::SequenceChild {
                                 name: "done".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Exit,
@@ -1274,6 +1288,7 @@ fn test_隔離合成子の成果_合成子完了後の葉の成果更新は確�
                         vec![crate::domain::workflow::SequenceChild {
                             name: "work".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -1510,6 +1525,7 @@ fn test_空の隔離fanout_動的itemsと後続nodeの事実をliveと同じ順�
                         crate::domain::workflow::SequenceChild {
                             name: "produce".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Node("part".into()),
@@ -1518,6 +1534,7 @@ fn test_空の隔離fanout_動的itemsと後続nodeの事実をliveと同じ順�
                         crate::domain::workflow::SequenceChild {
                             name: "part".into(),
                             inputs: vec![("list".into(), ValueRef::new("produce.items"))],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Node("next".into()),
@@ -1526,6 +1543,7 @@ fn test_空の隔離fanout_動的itemsと後続nodeの事実をliveと同じ順�
                         crate::domain::workflow::SequenceChild {
                             name: "next".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,

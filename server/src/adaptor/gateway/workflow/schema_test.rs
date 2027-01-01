@@ -220,18 +220,25 @@ mod definition {
         use crate::domain::workflow::value_objects::SessionLifetime;
         // Given
         for (field, expected) in [
-            ("", SessionLifetime::Transient),
-            ("lifetime: singleton", SessionLifetime::Singleton),
-            ("lifetime: transient", SessionLifetime::Transient),
+            ("", None),
+            ("lifetime: transient", Some(SessionLifetime::Transient)),
+            ("lifetime: scoped", Some(SessionLifetime::Scoped)),
+            ("lifetime: singleton", Some(SessionLifetime::Singleton)),
         ] {
-            let yaml = format!("\ndescription: example\nnodes:\n  main:\n    session:\n      provider: codex\n      {field}\n");
+            let yaml=format!("description: example\nnodes:\n  main:\n    sequence:\n      children:\n        - step:\n            next: exit\n            {field}\n  step: {{session: {{provider: codex}}}}");
             // When
             let definition: WorkflowDefinitionYaml = serde_saphyr::from_str(&yaml).unwrap();
             let serialized = serde_saphyr::to_string(&definition).unwrap();
             // Then
-            assert_eq!(definition.nodes[0].session().unwrap().lifetime, expected);
+            assert_eq!(
+                definition.nodes[0].sequence().unwrap().children[0].lifetime,
+                expected
+            );
             let restored: WorkflowDefinitionYaml = serde_saphyr::from_str(&serialized).unwrap();
-            assert_eq!(restored.nodes[0].session().unwrap().lifetime, expected);
+            assert_eq!(
+                restored.nodes[0].sequence().unwrap().children[0].lifetime,
+                expected
+            );
         }
     }
 
@@ -1252,7 +1259,7 @@ fn test_定義診断_各ブロックの項目名と必須の区別が復号時�
 
     check::<super::SessionSpec>(
         "session",
-        json!({"provider":"codex","model":"a","permission":"manual","lifetime":"singleton","prompts":{}}),
+        json!({"provider":"codex","model":"a","permission":"manual","prompts":{}}),
     );
     check::<super::SessionPrompts>("prompts", json!({"system":[],"user":[]}));
     check::<super::CommandSpec>("command", json!({"run":"echo","env":{}}));

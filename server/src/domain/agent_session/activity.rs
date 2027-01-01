@@ -146,6 +146,10 @@ impl SessionActivityRecording {
         }
     }
 
+    pub(crate) fn location(&self) -> &AgentSessionTreeLocation {
+        &self.location
+    }
+
     pub fn workspace(&self) -> &WorkspaceIdentity {
         &self.workspace
     }

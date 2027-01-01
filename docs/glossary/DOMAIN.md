@@ -29,7 +29,7 @@ Releash のドメイン横断ユビキタス言語を定義する。この文書
 | Workspace | Releash の作業コンテキスト。Worktree を参照するが同一ではない | workspace_state |
 | WorkspaceState | editor tabs、layout、選択など Workspace の UI state | workspace_state |
 | Worktree | Repository の特定 checkout / working tree | repository |
-| 隔離 worktree | `isolated: true` を書いた Node の attempt ごとに作る実行環境。`singleton` の Session が再び呼ばれて前の呼び出しの後を継ぐときは、新しい環境を作らず、前の呼び出しが使っていた環境を使う | workflow / repository boundary |
+| 隔離 worktree | `isolated: true` を書いた Node の attempt ごとに作る実行環境 | workflow / repository boundary |
 | Repository | Worktree の背後にある履歴、remote、branch のまとまり | repository |
 | Code | Worktree 内のファイル内容 | code / external state |
 | Diff | Worktree / Repository の状態から計算される差分 | code / derived view |
@@ -120,7 +120,16 @@ WorkflowExecution は木全体の `Running` / `Completed` を所有する。Node
 
 ## Session の会話とプロセス
 
-同じ実行木で同じ定義の `singleton` の Session を呼び直すと、親の Sequence を実行し直した場合も、最初の会話と作業場所を引き継ぐ。隔離した worktree も作り直さない。`each` を書いた Fanout の子では要素ごとに会話を分け、Fanout を実行し直すと新しい会話を始める。サーバは Node の完了時に、この Session のプロセスを止める。実行木の完了時には、利用者が Terminal を開いて起こしたプロセスを止めず、アーカイブ時に止める。次に呼ばれたときにプロセスが居なければ、同じ会話でプロセスを起こす。`transient` では呼び出しごとに会話を始め、Node の完了時にプロセスを止める。
+Sequence の子の要素に書く `lifetime` で、同じ定義の Session を呼び直したときに会話を引き継ぐ範囲を決める。
+
+- `transient`（省略時）は呼び出しごとに新しい会話を始める。
+- `scoped` は親の Sequence の同じ実行の中で会話を引き継ぐ。親を実行し直すと新しい会話を始める。
+- `singleton` は同じ実行木の中で、親の Sequence を実行し直しても会話を引き継ぐ。Fanout の `each` を書いた子から届く要素や、同じ Fanout の複数の子から届く要素に指定すると、Error の Diagnostic になる。
+
+サーバは `lifetime` にかかわらず、Node の完了時に Session のプロセスを止める。
+利用者が Terminal を開いて起こしたプロセスは、実行木の完了時には止めず、アーカイブ時に止める。
+会話を引き継ぐとき、今回の作業場所でプロセスが動いていれば、そこに指示を送る。
+別の作業場所で動いていれば、停止を確認してから今回の作業場所で会話を再開する。
 
 呼び出しごとに行と Artifact が残る。会話の Terminal、Session が出す色、利用者が Session に付けた名前を持つのは、その会話を最後に使った呼び出しの行だけである。次の呼び出しが会話を引き継ぐと、持つ行はその呼び出しの行に替わる。引き継ぐまでは、前の呼び出しの行が持つ。それより前の行は Terminal を開かず、その呼び出しの Artifact を出す。会話を作り直すと、新しい会話は作り直した呼び出しの行が持ち、前の会話は前の行が持ち続ける。初回だけ、`prompts` の `user` のファイルの本文を指示の本文として送り、以後は今回の入力と提出手順を送る。`prompts` の `system` のファイルの本文は、provider の system prompt に足し、会話を引き継いで provider を起動し直すときも足す。実行木は、開始時に、定義の `prompts` が参照するファイルの本文を記録する。Session に渡す本文は、この記録から組み立てる。開始の後にファイルが変わっても、サーバを再起動しても、実行木をアーカイブして復元しても、同じ本文を使う。サーバは受け付けを記録してから書き込む。再起動後は未受付の入力だけを届ける。提出した応答が終わると今回の Node が完了する。提出せずに応答を終えると介入待ちになる。ただし、応答を終えた後も AgentSession の活動状態が `Working` の間は、介入待ちにならない。
 
@@ -130,7 +139,9 @@ Terminal を開くときとは、client が Session のタブを表示して、�
 client は、プロセスを起こすことをサーバに求めない。
 再開には定義の model と権限を使う。単独の Session も含め、プロセスが消えると青は黄になり、緑と黄は変わらない。起動後も次の活動までその色を保つ。
 
-provider の会話記録がなければ、singleton の再起動では新しい会話を始める。worktree を失うと再呼び出しは進まない。
+`scoped` と `singleton` の再呼び出しでは、前の worktree が失われていても、今回の作業場所で会話を引き継ぐ。
+provider に会話の記録がなければ新しい会話を始める。
+今回の作業場所を確保できなければ、再呼び出しは進まない。
 
 利用者が Terminal を開いたときに provider の会話の記録か作業場所がなければ、サーバは実行中の実行木の未完了 Node に限り、新しい attempt で最初の指示を送る。
 ただし、Session が親や実行木の worktree を使い、その worktree が失われている場合は、新しい attempt でも作業場所を確保できない。
@@ -170,12 +181,10 @@ Session のタブは、プロセスが居るかと、この記録から、Termin
 ### 隔離 worktree
 
 `isolated: true` を書いた Node の NodeExecution は attempt ごとに、親 worktree の HEAD から branch と worktree を生成し、そこを実行コンテキストにする。
-ただし、`singleton` の Session が再び呼ばれて前の呼び出しの後を継ぐときは、新しい worktree を作らず、前の呼び出しが使っていた隔離 worktree を使う。
-前の会話の記録が無く、新しい会話で始めるときも、同じ worktree を使う。
+会話を引き継ぐ Session も、`isolated: true` なら今回の呼び出しのために新しい worktree を作る。
 `isolated` が `false`（省略時を含む）の Node は、親の worktree を継承する。実行木の所属は root の Worktree のままであり、隔離 worktree は Workspace にならない。
 
 branch は `releash/isolated/<node_execution_id>-a<attempt>`、path は `<repository root の親>/<repository 名>-worktrees/.releash-isolated/<node_execution_id>-a<attempt>` である。
-後を継いだ呼び出しでも、branch と path には、その worktree を作った NodeExecution の ID と attempt が残る。
 命名に埋め込まれた NodeExecution と attempt、および実行木の状態だけで識別する。Worktree 管理の一覧には、実行中も終了後も再起動後も現れない。branch/path は Node 詳細と Artifact から観測できる。Thread は読み側で所有実行木の Workspaceへ結び付ける。
 
 隔離 worktree 内の Code / Diff と Git 履歴は外部状態である。engine は成果の統合も worktree・branch の削除も行わない。統合は人間または親 Sessionが判断して通常の Git 操作として行う。逐次 Nodeで `isolated: true` を使った成果は隔離 branchに残り、親 worktree で動く後続 Nodeには見えない。

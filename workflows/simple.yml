@@ -30,6 +30,7 @@ nodes:
           inputs:
             failures: verify.feedback
             task: request
+          lifetime: scoped
           loop_guard:
             max_iterations: 3
             on_exhausted: unresolved
@@ -57,7 +58,6 @@ nodes:
     - task
     - failures
     session:
-      lifetime: singleton
       permission: auto
       prompts:
         system:

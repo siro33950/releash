@@ -260,8 +260,10 @@ impl TreeSessionFacts {
     /// 渡す事実は、実行木の事実の一部でもよい。ある Session の状態は、その Session を接続した
     /// NodeExecution の事実と、root の `ArchiveRequested` と `RestoreRequested` だけで決まる。
     /// 接続の事実を渡すときは、その NodeExecution の開始の事実を、先に渡す。引き継ぎの事実
-    /// （`SessionInherited`）を渡すときは、相手の NodeExecution から root までの開始の事実も、先に渡す。
-    /// 相手の作業場所は、相手の祖先の開始の事実から決まる。決められなければ、引き継ぎは成り立たない。
+    /// （`SessionInherited`）を渡すときは、相手の NodeExecution の開始の事実も、先に渡す。
+    /// 相手の定義の ID は、相手の開始の事実から決まる。引けなければ、引き継ぎを受け付けない。
+    /// 相手の作業場所は見ない。Session の作業場所は、Session をいま使っている NodeExecution から root までの
+    /// 開始の事実から決まる。
     /// 接続として成り立たない事実（`SessionConnections::replay_connection` が拒むもの）は、接続にも
     /// Session の状態にも反映せず、`MalformedConnection` で失敗する。実行木の再生が、同じ事実で実行木を
     /// 読み込めないものにするのと同じ規則である。
@@ -307,7 +309,6 @@ impl TreeSessionFacts {
         Some(StartedSession {
             definition_id: &node.definition_id,
             inheritance_source: node.inheritance.source(),
-            workplace: Self::workplace(started, id),
         })
     }
 
@@ -366,6 +367,7 @@ impl TreeSessionFacts {
             context,
             &self.connections,
             |id| Self::started_session(&self.started, id),
+            |id| Self::workplace(&self.started, id),
             session_id,
         )
     }

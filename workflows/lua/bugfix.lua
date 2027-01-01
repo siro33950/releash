@@ -4,7 +4,6 @@ local report = c.report
 
 local reproduce = r.session{
   name = 'reproduce', provider = 'claude', permission = 'auto',
-  lifetime = 'singleton',
   prompts = { user = { 'facets/instructions/builtin-reproduce.md' } },
   input = { r.input('goal'), r.input('observation') }, artifact = report
 }
@@ -14,14 +13,12 @@ local diagnosis = r.schema.object{
 }
 local regression = r.session{
   name = 'regression', provider = 'claude', permission = 'auto',
-  lifetime = 'singleton',
   prompts = { user = { 'facets/instructions/builtin-regression.md' } },
   approval = c.approval,
   input = { r.input('goal'), r.input('evidence') }, artifact = diagnosis
 }
 local fix = r.session{
   name = 'fix', provider = 'claude', permission = 'auto',
-  lifetime = 'singleton',
   prompts = { system = { 'facets/policies/coding.md' }, user = { 'facets/instructions/builtin-bug-fix.md' } },
   input = { r.input('task'), r.input('failures') }, artifact = report
 }
@@ -40,9 +37,9 @@ local retry = r.command{
   }
 }
 local main = r.sequence{ children = {
-  r.child{ node = reproduce, inputs = { goal = r.request, observation = verify.observation }, next = regression },
-  r.child{ node = regression, inputs = { goal = r.request, evidence = reproduce.summary }, next = fix },
-  r.child{ node = fix, inputs = { task = regression.summary, failures = verify.feedback }, next = verify },
+  r.child{ node = reproduce, lifetime = 'scoped', inputs = { goal = r.request, observation = verify.observation }, next = regression },
+  r.child{ node = regression, lifetime = 'scoped', inputs = { goal = r.request, evidence = reproduce.summary }, next = fix },
+  r.child{ node = fix, lifetime = 'scoped', inputs = { task = regression.summary, failures = verify.feedback }, next = verify },
   r.child{ node = verify, inputs = { goal = r.request, regression = regression.test, hypothesis = regression.cause },
     next = c.outcome(verify, retry, retry) },
   r.child{ node = retry, inputs = { result = verify.result }, loop_guard = { max_iterations = 2, on_exhausted = c.unresolved },

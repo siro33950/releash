@@ -210,7 +210,11 @@ impl ProviderLaunchSpec {
             .map_err(|_| ProviderLaunchSpecError::InvalidGeneratedLaunch)
     }
 
-    pub(crate) fn launch_arguments(&self, launch: ProviderSessionLaunch) -> Vec<String> {
+    pub(crate) fn launch_arguments(
+        &self,
+        launch: ProviderSessionLaunch,
+        worktree_path: &str,
+    ) -> Vec<String> {
         let mut arguments = self.arguments.clone();
         if let Some(prompt) = launch.options().system_prompt.as_deref() {
             match self.provider {
@@ -262,9 +266,12 @@ impl ProviderLaunchSpec {
                 ProviderKind::Claude => {
                     arguments.extend(["--resume".to_string(), provider_session_id.to_string()])
                 }
-                ProviderKind::Codex => {
-                    arguments.extend(["resume".to_string(), provider_session_id.to_string()])
-                }
+                ProviderKind::Codex => arguments.extend([
+                    "resume".to_string(),
+                    provider_session_id.to_string(),
+                    "-C".into(),
+                    worktree_path.into(),
+                ]),
             }
         }
         if let Some(initial_instruction) = launch.initial_instruction() {

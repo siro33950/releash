@@ -31,7 +31,7 @@ pub enum StartupRetryRestart {
 pub enum NodeWorktreePreparation {
     /// 今は起動の準備をしない Node である。
     Skip,
-    /// すでにある作業場所をそのまま使う。親の作業場所か、引き継いだ作業場所である。
+    /// すでにある作業場所をそのまま使う。親の作業場所である。
     Inherited,
     /// 専用の worktree `worktree` を、親の worktree `parent_worktree_path` から分けて用意する。
     Isolated {
@@ -148,19 +148,70 @@ impl SessionContinuation {
     }
 }
 
-/// 引き継ぐ相手がある葉について、相手のプロセスが居るかから決めた結果。
+/// 引き継ぐ相手がある葉について、相手のプロセスが居るかと、相手と今回の呼び出しの作業場所から決めた結果。
 #[derive(Debug, Clone, PartialEq)]
 pub enum InheritedSessionStart {
     /// 起動する内容が決まった。相手の Session を続けて使う（[`InheritedSessionLaunch::Continue`]）。
+    /// 相手のプロセスが居れば、そのプロセスに今回の指示が届く。
     /// 起動する内容を表す型は [`InheritedSessionLaunch`] の 1 つだけで、呼び出し元は組み替えない。
     Decided(InheritedSessionLaunch),
     /// 相手のプロセスが居ないと確かめられた。起動する内容は、会話と作業場所を観測してから、
     /// [`ExecutionTree::absent_inherited_session_launch`] が決める。
     Absent(AbsentInheritedSession),
+    /// 相手のプロセスが居ないと確かめられておらず、相手の作業場所が今回の呼び出しの作業場所と違う。
+    /// 居るプロセスは、相手の作業場所で動いているので、今回の指示を渡さない。呼び出し元は、相手の
+    /// AgentSession のプロセスを止め、止めた後にプロセスが居るかを読み直す。読み直した値から
+    /// [`DisplacedInheritedSession::stopped`] が、相手のプロセスが居ないと確かめられた葉を作る。その後は、
+    /// 相手のプロセスが居ないときと同じ手順で、起動する内容を決める。
+    Displaced(DisplacedInheritedSession),
+}
+
+/// 引き継ぐ相手がある葉のうち、相手のプロセスが、今回の呼び出しと違う作業場所で居るかもしれないもの。
+/// [`ExecutionTree::inherited_session_start`] だけが作る。
+///
+/// 相手のプロセスは、相手の NodeExecution の完了の後に、利用者が Terminal を開いて起こしたものである。
+/// 止めるのは、相手の NodeExecution が完了したときに止めたのと同じ AgentSession のプロセスである。
+/// 止めた後に同じ会話で起こすプロセスは、今回の呼び出しの作業場所で動く。
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisplacedInheritedSession(InheritedSessionCandidate);
+
+impl DisplacedInheritedSession {
+    /// プロセスを止める AgentSession の ID。引き継ぐ Session である。
+    pub fn session_id(&self) -> &str {
+        &self.0.session_id
+    }
+
+    /// プロセスを止める AgentSession を、いま使っている NodeExecution。引き継ぐ相手である。
+    /// AgentSession は、いま使っている NodeExecution を名指しした停止だけを受け付ける。
+    pub fn source(&self) -> &NodeExecutionId {
+        &self.0.source
+    }
+
+    /// 相手のプロセスを止めた後に読み直した `presence` から、相手のプロセスが居ないと確かめられた葉を返す。
+    ///
+    /// `presence` は、相手（[`Self::source`]）のプロセスが居るかを、止めた後に読み直した値である。
+    /// 居ないと確かめられた（`ConfirmedAbsent`）ときだけ、[`AbsentInheritedSession`] を返す。
+    /// 止める操作が成功したことは、居ないことの根拠にしない。居ないことは、観測した値だけが決める。
+    /// 居る（`Live`）ときと、居るか分からない（`Unknown`）ときは、
+    /// [`LeafLaunchRejection::InheritedProcessRemains`] で失敗する。相手の作業場所で動くプロセスが
+    /// 残っているかもしれないのに、同じ会話のプロセスを今回の呼び出しの作業場所で起こさないためである。
+    /// 失敗は、この葉の起動の失敗になり、引き継ぎの接続は記録されない。
+    pub fn stopped(
+        self,
+        presence: NodeProcessPresence,
+    ) -> Result<AbsentInheritedSession, LeafLaunchRejection> {
+        match presence {
+            NodeProcessPresence::ConfirmedAbsent => Ok(AbsentInheritedSession(self.0)),
+            NodeProcessPresence::Live | NodeProcessPresence::Unknown => {
+                Err(LeafLaunchRejection::InheritedProcessRemains)
+            }
+        }
+    }
 }
 
 /// 引き継ぐ相手がある葉のうち、相手のプロセスが居ないと確かめられ、まだ Session を接続していないもの。
-/// [`ExecutionTree::inherited_session_start`] だけが作る。
+/// [`ExecutionTree::inherited_session_start`] と [`DisplacedInheritedSession::stopped`] だけが作る。
+/// どちらも、プロセスが居ないと観測した値（`NodeProcessPresence::ConfirmedAbsent`）からだけ作る。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AbsentInheritedSession(InheritedSessionCandidate);
 
@@ -170,8 +221,8 @@ impl AbsentInheritedSession {
         &self.0.session_id
     }
 
-    /// 引き継いだ作業場所の path（[`ExecutionTree::execution_worktree_path`]）。
-    /// 作業場所が在るかは、この path について観測する。
+    /// 今回の呼び出しの作業場所の path（[`ExecutionTree::execution_worktree_path`]）。相手の作業場所ではない。
+    /// 作業場所が在るかは、この path について観測する。相手が使った worktree が在るかは観測しない。
     pub fn worktree_path(&self) -> &str {
         &self.0.worktree_path
     }
@@ -184,24 +235,24 @@ pub enum InheritedSessionLaunch {
     Continue(SessionContinuation),
     /// 会話を続けられない。新しい Session を起動する候補である。
     StartSession(SessionLeafCandidate),
-    /// 引き継いだ作業場所が無いので、プロセスを起こさない。
+    /// 今回の呼び出しの作業場所が無いので、プロセスを起こさない。
     ///
     /// 相手の Session を NodeExecution に接続だけして（[`ExecutionTree::attach_inherited_session`]）、
-    /// 起動の失敗（[`InheritedWorktreeUnavailable::failure`]）を、その NodeExecution に記録する。
+    /// 起動の失敗（[`SessionWorkplaceUnavailable::failure`]）を、その NodeExecution に記録する。
     /// 指示は渡さない。
-    WorktreeUnavailable(InheritedWorktreeUnavailable),
+    WorktreeUnavailable(SessionWorkplaceUnavailable),
 }
 
-/// 引き継いだ作業場所が無くて、プロセスを起こせない NodeExecution。
+/// 会話を引き継ぐ呼び出しの作業場所が無くて、プロセスを起こせない NodeExecution。
 ///
 /// 作るのは実行木だけである（[`ExecutionTree::absent_inherited_session_launch`]）。記録する起動の失敗は、
 /// この値が決める。呼び出し元は、失敗を選べず、別の失敗と組み合わせられない。
 #[derive(Debug, Clone, PartialEq)]
-pub struct InheritedWorktreeUnavailable {
+pub struct SessionWorkplaceUnavailable {
     node_execution_id: NodeExecutionId,
 }
 
-impl InheritedWorktreeUnavailable {
+impl SessionWorkplaceUnavailable {
     /// プロセスを起こせない NodeExecution。
     pub fn node_execution_id(&self) -> &NodeExecutionId {
         &self.node_execution_id
@@ -244,6 +295,9 @@ pub enum LeafLaunchRejection {
     InitialInstruction(String),
     /// 実行木の ID が、実行木の ID の形でない。Session の宛先にできない。
     InvalidExecutionTreeId,
+    /// 会話を引き継ぐ相手のプロセスを止めた後も、そのプロセスが居ないと確かめられない。
+    /// 相手の作業場所で動くプロセスが残っているかもしれないので、同じ会話のプロセスを起こせない。
+    InheritedProcessRemains,
 }
 
 impl std::fmt::Display for LeafLaunchRejection {
@@ -257,18 +311,23 @@ impl std::fmt::Display for LeafLaunchRejection {
             }
             Self::InitialInstruction(reason) => f.write_str(reason),
             Self::InvalidExecutionTreeId => f.write_str("execution tree id is invalid"),
+            Self::InheritedProcessRemains => {
+                f.write_str("inherited session process is not confirmed absent")
+            }
         }
     }
 }
 
 impl From<LeafLaunchRejection> for WorkflowError {
-    /// worktree を決められない、Command の定義でないときは `InvalidState`、
-    /// 定義が正しくないときは `Validation` にする。文言は [`LeafLaunchRejection`] の表示である。
+    /// worktree を決められない、Command の定義でない、引き継ぐ相手のプロセスが居ないと確かめられない
+    /// ときは `InvalidState`、定義が正しくないときは `Validation` にする。文言は [`LeafLaunchRejection`] の
+    /// 表示である。
     fn from(rejection: LeafLaunchRejection) -> Self {
         match rejection {
             LeafLaunchRejection::WorktreeUnavailable
             | LeafLaunchRejection::NotCommand { .. }
-            | LeafLaunchRejection::InvalidExecutionTreeId => {
+            | LeafLaunchRejection::InvalidExecutionTreeId
+            | LeafLaunchRejection::InheritedProcessRemains => {
                 Self::invalid_state(rejection.to_string())
             }
             LeafLaunchRejection::Undefined { .. }
@@ -547,8 +606,9 @@ impl ExecutionTree {
     ///   Session、プロセスが居るか分からない Session、親や実行木から借りた worktree を失った Session が、
     ///   これに当たる。
     ///
-    /// 新しい attempt は、会話も作業場所も引き継がない。`Singleton` の Session でも、
-    /// 自分の worktree を持ち、新しい会話で始まる（`ConversationInheritanceRequest::StartFresh`）。
+    /// 新しい attempt は、前の会話を引き継がない。会話を引き継ぐ呼び出し（`SessionLifetime::Scoped`、
+    /// `SessionLifetime::Singleton`）の Session でも、新しい会話で始まる
+    /// （`ConversationInheritanceRequest::StartFresh`）。
     ///
     /// 返す事実は、再実行の指示（`RetryRequested`）、新しい attempt の開始の順に並ぶ。
     /// 会話が始まる前の異常終了による起動し直しでは、最後に、新しい attempt の NodeExecution に、続けて
@@ -796,22 +856,28 @@ impl ExecutionTree {
     }
 
     /// 引き継ぐ相手がある葉 `candidate` について、相手の Session を続けて使うと今決められるかを、
-    /// 相手のプロセスが居るかから決める。
+    /// 相手のプロセスが居るかと、相手と今回の呼び出しの作業場所から決める。
     ///
     /// `presence` は、相手（[`InheritedSessionCandidate::source`]）のプロセスが居るかである。
-    /// プロセスが居ないと確かめられていない（`ConfirmedAbsent` でない）ときは、相手の Session を
-    /// 続けて使う（[`InheritedSessionStart::Decided`] に [`InheritedSessionLaunch::Continue`] を入れて返す）。
-    /// プロセスが居れば、会話が記録される前でも
-    /// 続けて使う。
-    /// 相手の Session を接続済みの NodeExecution（[`Self::awaits_call_instruction`]）は、
-    /// `presence` に関わらず、続けて使う。その Session を同じ会話で起こせなければ、起動の失敗になり、
-    /// NodeExecution は進まずに残る。一時的な失敗は、起動の再試行（[`Self::restart_for_startup_retry`]）が、
-    /// NodeExecution を新しい attempt に置き換えてやり直す。新しい attempt は Session を接続していないので、
-    /// ここから決め直す。それ以外の失敗は、利用者が Terminal を開いたときに
-    /// [`Self::session_resume_action`] が、新しい attempt に置き換えるかを決める。
-    /// プロセスが居ないと確かめられ、NodeExecution がまだ Session を接続していないときは、
-    /// [`InheritedSessionStart::Absent`] を返す。起動する内容は、会話と作業場所を観測してから、
-    /// [`Self::absent_inherited_session_launch`] が決める。会話と作業場所は、このときにだけ観測する。
+    /// 次の順に決める。
+    /// 1. 相手の Session を接続済みの NodeExecution（[`Self::awaits_call_instruction`]）は、`presence` に
+    ///    関わらず、続けて使う（[`InheritedSessionStart::Decided`] に [`InheritedSessionLaunch::Continue`] を
+    ///    入れて返す）。その Session を同じ会話で起こせなければ、起動の失敗になり、NodeExecution は進まずに
+    ///    残る。一時的な失敗は、起動の再試行（[`Self::restart_for_startup_retry`]）が、NodeExecution を新しい
+    ///    attempt に置き換えてやり直す。新しい attempt は Session を接続していないので、ここから決め直す。
+    ///    それ以外の失敗は、利用者が Terminal を開いたときに [`Self::session_resume_action`] が、新しい
+    ///    attempt に置き換えるかを決める。
+    /// 2. プロセスが居ないと確かめられた（`ConfirmedAbsent`）ときは、[`InheritedSessionStart::Absent`] を返す。
+    ///    起動する内容は、会話と作業場所を観測してから、[`Self::absent_inherited_session_launch`] が決める。
+    ///    会話と作業場所は、このときにだけ観測する。
+    /// 3. プロセスが居ないと確かめられていないときは、相手の作業場所と、今回の呼び出しの作業場所
+    ///    （どちらも [`Self::execution_worktree_path`]）を比べる。同じなら、相手の Session を続けて使う
+    ///    （`Continue`）。居るプロセスに、今回の指示が届く。プロセスが居れば、会話が記録される前でも
+    ///    続けて使う。違うなら、[`InheritedSessionStart::Displaced`] を返す。居るプロセスは相手の
+    ///    作業場所で動いているので、止めてから、今回の呼び出しの作業場所で同じ会話のプロセスを起こす。
+    ///    相手の作業場所を決められないときも、同じ作業場所だと確かめられないので、`Displaced` を返す。
+    ///    止めた後の葉は、止めた後に読み直した値から [`DisplacedInheritedSession::stopped`] が作る。
+    ///
     /// 続けて使う Session に渡す指示は [`prompt_composition::session_continuation_instruction`] が作る。
     /// PromptFile の中身は使わない。定義に無い Node は [`LeafLaunchRejection::Undefined`] で失敗する。
     pub fn inherited_session_start(
@@ -819,12 +885,19 @@ impl ExecutionTree {
         candidate: InheritedSessionCandidate,
         presence: NodeProcessPresence,
     ) -> Result<InheritedSessionStart, LeafLaunchRejection> {
-        if presence == NodeProcessPresence::ConfirmedAbsent
-            && !self.awaits_call_instruction(&candidate.leaf.node_execution_id)
-        {
-            return Ok(InheritedSessionStart::Absent(AbsentInheritedSession(
-                candidate,
-            )));
+        if !self.awaits_call_instruction(&candidate.leaf.node_execution_id) {
+            if presence == NodeProcessPresence::ConfirmedAbsent {
+                return Ok(InheritedSessionStart::Absent(AbsentInheritedSession(
+                    candidate,
+                )));
+            }
+            if self.execution_worktree_path(&candidate.source)
+                != Some(candidate.worktree_path.as_str())
+            {
+                return Ok(InheritedSessionStart::Displaced(DisplacedInheritedSession(
+                    candidate,
+                )));
+            }
         }
         self.inherited_continuation(candidate)
             .map(InheritedSessionLaunch::Continue)
@@ -834,8 +907,10 @@ impl ExecutionTree {
     /// 相手のプロセスが居ない葉 `candidate` を起動する内容を、会話を使い続けられるか（`continuity`）から決める。
     ///
     /// `continuity` は、Session（[`AbsentInheritedSession::session_id`]）に再開できる会話が残っているかと、
-    /// 引き継いだ作業場所（[`AbsentInheritedSession::worktree_path`]）が在るかを観測した値から
+    /// 今回の呼び出しの作業場所（[`AbsentInheritedSession::worktree_path`]）が在るかを観測した値から
     /// [`ConversationContinuity::observed`] が決めた値である。使い続けられるかは、ここでは決め直さない。
+    /// 相手が使った worktree が在るかは、`continuity` に入らない。相手が使った worktree が失われていても、
+    /// 今回の呼び出しの作業場所が在れば、会話を引き継いで進む。
     /// 作業場所が無いときは、再開できる会話が残っているかに関わらず、プロセスを起こさない
     /// （[`InheritedSessionLaunch::WorktreeUnavailable`]）。無い作業場所では、会話を続けることも、新しい Session を
     /// 起動することもできない。起こせないと分かっている起動を要求せず、起動の失敗は
@@ -847,7 +922,7 @@ impl ExecutionTree {
     /// （[`InheritedSessionLaunch::Continue`]）。残っていなければ、新しい Session を起動する候補を返す
     /// （[`InheritedSessionLaunch::StartSession`]）。
     /// 後を継いだ NodeExecution は、会話を続けるときも、新しい Session を起動するときも、
-    /// 相手の作業場所で動く（`ConversationInheritance::Successor`）。
+    /// 今回の呼び出しの作業場所で動く（`ConversationInheritance::Successor`）。
     /// 続けて使う Session に渡す指示は [`prompt_composition::session_continuation_instruction`] が作る。
     /// PromptFile の中身は使わない。定義に無い Node は [`LeafLaunchRejection::Undefined`] で失敗する。
     pub fn absent_inherited_session_launch(
@@ -858,7 +933,7 @@ impl ExecutionTree {
         let candidate = candidate.0;
         match continuity {
             ConversationContinuity::WorktreeMissing => Ok(
-                InheritedSessionLaunch::WorktreeUnavailable(InheritedWorktreeUnavailable {
+                InheritedSessionLaunch::WorktreeUnavailable(SessionWorkplaceUnavailable {
                     node_execution_id: candidate.leaf.node_execution_id,
                 }),
             ),
@@ -1031,9 +1106,9 @@ impl ExecutionTree {
     /// NodeExecution `node_execution_id` を起動する前に、その worktree をどう用意するかを決める。
     ///
     /// worktree を用意できる状態でない NodeExecution は `Skip` にする。
-    /// 作る worktree（`ConversationInheritance::worktree_to_create`）を持つ NodeExecution だけを `Isolated` にする。
-    /// 引き継いだ worktree を持つ NodeExecution と、worktree を持たない NodeExecution は `Inherited` にする。
-    /// 引き継いだ worktree は、無くなっていても作り直さない。
+    /// 専用の worktree（`ConversationInheritance::own_worktree`）を持つ NodeExecution だけを `Isolated` にする。
+    /// 会話の後を継ぐ NodeExecution も、専用の worktree を持てば `Isolated` にする。
+    /// 専用の worktree を持たない NodeExecution は `Inherited` にする。
     /// 作る worktree を持つのに親の worktree の path を決められないときは `WorkflowError::InvalidState`
     /// （`parent execution worktree is unavailable`）で失敗する。
     pub fn worktree_preparation(
@@ -1046,7 +1121,7 @@ impl ExecutionTree {
         else {
             return Ok(NodeWorktreePreparation::Skip);
         };
-        let Some(worktree) = node.inheritance.worktree_to_create().cloned() else {
+        let Some(worktree) = node.inheritance.own_worktree().cloned() else {
             return Ok(NodeWorktreePreparation::Inherited);
         };
         let parent_worktree_path = self

@@ -3,9 +3,9 @@ use releashd::test_support::integration::{
     platform::RetryLimiter,
     workflow::{
         append_single_fact, new_definition_id, parse_workflow_yaml, ConversationInheritance,
-        ExecutionParentRef, ExecutionTreeLaunch, InheritedWorktree, IsolatedWorktree,
-        NodeExecutionId, NodeFact, NodeFactMeta, NodeKindName, SessionAttachedFact,
-        SessionInheritedFact, StartedFact, StopReceivedFact, SubmitReceivedFact, TreeRootFact,
+        ExecutionParentRef, ExecutionTreeLaunch, IsolatedWorktree, NodeExecutionId, NodeFact,
+        NodeFactMeta, NodeKindName, SessionAttachedFact, SessionInheritedFact, StartedFact,
+        StopReceivedFact, SubmitReceivedFact, TreeRootFact,
     },
 };
 use std::sync::Arc;
@@ -52,20 +52,29 @@ pub async fn connected_session(
         kind: NodeKindName::Session,
         attempt: 1,
     };
+    let isolated_session = definition
+        .node(&definition.ids_by_display_name("impl")[0])
+        .unwrap()
+        .is_isolated();
+    let dedicated = |meta: &NodeFactMeta| {
+        isolated_session.then(|| {
+            IsolatedWorktree::for_attempt(repository_root, &meta.node_execution_id, meta.attempt)
+        })
+    };
     let child = StartedFact {
         definition_id: definition.ids_by_display_name("impl")[0].clone(),
         parent: Some(ExecutionParentRef::sequence_child(
             root.node_execution_id.clone(),
         )),
-        inheritance: ConversationInheritance::Fresh { worktree: None },
+        inheritance: ConversationInheritance::Fresh {
+            worktree: dedicated(&first),
+        },
         root: None,
     };
     let start = NodeFact::Started(StartedFact {
         definition_id: definition.entry().clone(),
         parent: None,
-        inheritance: ConversationInheritance::Never {
-            worktree: isolated.clone(),
-        },
+        inheritance: ConversationInheritance::Never { worktree: isolated },
         root: Some(Box::new(TreeRootFact {
             repository_root: Some(repository_root.into()),
             workspace_identity: worktree_path.into(),
@@ -98,7 +107,7 @@ pub async fn connected_session(
     let started = NodeFact::Started(StartedFact {
         inheritance: ConversationInheritance::Successor {
             source: source.clone(),
-            worktree: isolated.map_or(InheritedWorktree::Root, InheritedWorktree::Ancestor),
+            worktree: dedicated(&next),
         },
         ..child
     });
@@ -131,6 +140,7 @@ nodes:
     sequence:
       children:
       - impl:
+          lifetime: singleton
           loop_guard: {max_iterations: 2, on_exhausted: end}
           next: impl
       - end: {next: exit}
@@ -139,7 +149,6 @@ nodes:
   impl:
     session:
       provider: codex
-      lifetime: singleton
 ",
         None,
     )

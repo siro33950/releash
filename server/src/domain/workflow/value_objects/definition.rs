@@ -459,15 +459,25 @@ impl std::str::FromStr for SessionPermission {
     }
 }
 
-/// Session の定義が、同じ実行木の中の呼び出しの間で、会話を再利用するかどうか。
+/// Sequence の子の要素が呼ぶ Session が、同じ実行木の中の前の呼び出しの会話を引き継ぐ範囲。
+///
+/// Sequence の子の要素に書く（[`SequenceChild::lifetime`]）。Session の宣言には書かない。
+/// 要素に `lifetime` を書けない呼び出しは、`Transient` として扱う。Fanout の子の Session、どの Sequence と
+/// Fanout の子でもない行き先の Session、単独の Session が当たる。
+/// どの値でも、Node が終わるとプロセスを止める。会話を引き継ぐ呼び出しが始まったときにプロセスが
+/// 居なければ、引き継ぐ会話でプロセスを起こす。
+/// 作業場所は、この値では変わらない。会話を引き継ぐ呼び出しも、引き継がない呼び出しと同じ決め方の
+/// 作業場所で動き、前の呼び出しの worktree は使わない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SessionLifetime {
-    /// 呼び出しのたびに、新しい会話で始まる。Node が終わると、プロセスを止める。
+    /// 呼び出しのたびに、新しい会話で始まる。
     #[default]
     Transient,
-    /// 同じ定義の呼び出しの間で、1 つの会話と作業場所を使い続ける。Node が終わると、プロセスを止める。
-    /// 再び呼ばれたときにプロセスが居なければ、同じ会話でプロセスを起こす。利用者が Terminal を開いて
-    /// 起こしたプロセスが居れば、そのプロセスに今回の指示を渡す。
+    /// 要素を持つ Sequence の同じ実行の中の、前の呼び出しの会話を引き継ぐ。その Sequence が実行し直されると、
+    /// その実行の中の最初の呼び出しは、新しい会話で始まる。辺の行き先によって、その Sequence が自分の中で
+    /// もう一度始まったときも、別の実行である。
+    Scoped,
+    /// 同じ実行木の中の、前の呼び出しの会話を引き継ぐ。親の Sequence が実行し直された後でも引き継ぐ。
     Singleton,
 }
 
@@ -476,8 +486,41 @@ impl SessionLifetime {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Transient => "transient",
+            Self::Scoped => "scoped",
             Self::Singleton => "singleton",
         }
+    }
+
+    /// この lifetime の要素の呼び出しが会話を引き継ぐ範囲に、同じ定義の前の呼び出しが入るかを返す。
+    ///
+    /// `same_sequence_execution` は、前の呼び出しが、今回の呼び出しと同じ Sequence の同じ実行の中で
+    /// 始まったかである。
+    /// `Transient` は、どの呼び出しも範囲に入れない。`Scoped` は、同じ Sequence の同じ実行の中の呼び出し
+    /// だけを入れる。`Singleton` は、同じ実行木のどの呼び出しも入れる。
+    /// 会話を引き継ぐ範囲の規則は、ここだけが持つ。前の呼び出しがあるときに、その呼び出しについて呼ぶ。
+    /// 会話を引き継ぐ lifetime かどうかは、[`Self::reuses_conversation`] が決める。
+    pub fn inherits_from(self, same_sequence_execution: bool) -> bool {
+        match self {
+            Self::Transient => false,
+            Self::Scoped => same_sequence_execution,
+            Self::Singleton => true,
+        }
+    }
+}
+
+impl SessionLifetime {
+    /// この lifetime の要素の呼び出しが、会話を引き継ぐ呼び出しかを返す。
+    ///
+    /// `Scoped` と `Singleton` は真、`Transient` は偽である。前の呼び出しが範囲に入るか
+    /// （[`Self::inherits_from`]）は表さない。真の lifetime でも、範囲に入る前の呼び出しが無ければ、
+    /// 新しい会話で始まる。
+    /// 呼び出しの NodeExecution の始まり方（`ConversationInheritance::for_call`、
+    /// `ConversationInheritance::conforms_to`）と、引き継ぐ相手を探すか
+    /// （`ExecutionTree::conversation_source`）と、解決済みの定義で範囲を持てる Session の検査が、この値で
+    /// 分かれる。`ConversationInheritance::reuses_conversation` は、同じことを、始まった NodeExecution に
+    /// ついて答える。
+    pub fn reuses_conversation(self) -> bool {
+        matches!(self, Self::Scoped | Self::Singleton)
     }
 }
 
@@ -487,9 +530,10 @@ impl std::fmt::Display for SessionLifetime {
     }
 }
 
-/// 定義の `lifetime` に、`transient` と `singleton` 以外の値が書かれている。持つのは、書かれていた値である。
+/// 定義の `lifetime` に、`transient`、`scoped`、`singleton` のどれでもない値が書かれている。
+/// 持つのは、書かれていた値である。
 ///
-/// 文言は `invalid session lifetime '<値>'; expected one of: transient, singleton` である。
+/// 文言は `invalid session lifetime '<値>'; expected one of: transient, scoped, singleton` である。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidSessionLifetime(pub String);
 
@@ -497,7 +541,7 @@ impl std::fmt::Display for InvalidSessionLifetime {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "invalid session lifetime '{}'; expected one of: transient, singleton",
+            "invalid session lifetime '{}'; expected one of: transient, scoped, singleton",
             self.0
         )
     }
@@ -510,10 +554,11 @@ impl std::str::FromStr for SessionLifetime {
 
     /// 定義に書かれた値 `value` を読む。
     ///
-    /// `transient` と `singleton` 以外は、[`InvalidSessionLifetime`] で失敗する。
+    /// `transient`、`scoped`、`singleton` のどれでもない値は、[`InvalidSessionLifetime`] で失敗する。
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "transient" => Ok(Self::Transient),
+            "scoped" => Ok(Self::Scoped),
             "singleton" => Ok(Self::Singleton),
             _ => Err(InvalidSessionLifetime(value.to_owned())),
         }
@@ -526,8 +571,6 @@ pub struct SessionSpec {
     /// provider CLI へそのまま渡す model 指定。値域は provider CLI が定める。
     pub model: Option<String>,
     pub permission: Option<SessionPermission>,
-    /// 会話を呼び出しの間で再利用するかどうか。定義に書かれていなければ `Transient` である。
-    pub lifetime: SessionLifetime,
     pub prompts: SessionPrompts,
 }
 
@@ -538,7 +581,6 @@ impl Default for SessionSpec {
             provider: ProviderKind::Claude,
             model: None,
             permission: None,
-            lifetime: SessionLifetime::default(),
             prompts: SessionPrompts::default(),
         }
     }
@@ -676,7 +718,7 @@ impl SequenceSpec {
     }
 }
 
-/// Sequence の子。`nodes` の Node への参照に、配線、辺、ループの上限を付けたものである。
+/// Sequence の子。`nodes` の Node への参照に、配線、辺、ループの上限、会話を引き継ぐ範囲を付けたものである。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SequenceChild {
     /// 子にする Node の名前。
@@ -687,6 +729,12 @@ pub struct SequenceChild {
     pub next: Next,
     /// この子を始められる回数の上限。
     pub loop_guard: Option<LoopGuard>,
+    /// この要素が呼ぶ Session が、前の呼び出しの会話を引き継ぐ範囲。要素に書いていなければ None で、
+    /// `Transient` と同じ範囲になる。
+    /// 書けるのは、Session を指す要素だけである。Session でない Node を指す要素に書いた定義は、値が
+    /// `transient` でも誤りになる（`validation::validate_all`）。書いたかどうかを検査で見分けるために、
+    /// 書いていないことを None で表す。
+    pub lifetime: Option<SessionLifetime>,
 }
 
 /// 辺の行き先。Node か、Sequence の終わりである。

@@ -281,6 +281,7 @@ fn test_完了済みsession_nodeはworkflowと単独の両方で後続stopをact
                         crate::domain::workflow::SequenceChild {
                             name: "main".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Node("pending".into()),
@@ -289,6 +290,7 @@ fn test_完了済みsession_nodeはworkflowと単独の両方で後続stopをact
                         crate::domain::workflow::SequenceChild {
                             name: "pending".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -1185,6 +1187,7 @@ mod sequence_tests {
                         crate::domain::workflow::SequenceChild {
                             name: "a".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Node("b".into()),
@@ -1193,6 +1196,7 @@ mod sequence_tests {
                         crate::domain::workflow::SequenceChild {
                             name: "b".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -1283,6 +1287,7 @@ mod sequence_tests {
             vec![crate::domain::workflow::SequenceChild {
                 name: "make_plan".into(),
                 inputs: vec![],
+                lifetime: None,
                 loop_guard: None,
                 next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
             }],
@@ -1366,6 +1371,7 @@ mod sequence_tests {
                 crate::domain::workflow::SequenceChild {
                     name: "make_plan".into(),
                     inputs: vec![],
+                    lifetime: None,
                     loop_guard: None,
                     next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Node(
                         "judge".into(),
@@ -1378,6 +1384,7 @@ mod sequence_tests {
                         crate::domain::workflow::value_objects::ValueRef::new("make_plan"),
                     )],
                     next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
+                    lifetime: None,
                     loop_guard: None,
                 },
             ],
@@ -1605,6 +1612,7 @@ mod fanout_tests {
                     crate::domain::workflow::SequenceChild {
                         name: "first".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Node("second".into()),
@@ -1613,6 +1621,7 @@ mod fanout_tests {
                     crate::domain::workflow::SequenceChild {
                         name: "second".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -1637,6 +1646,7 @@ mod fanout_tests {
                         vec![crate::domain::workflow::SequenceChild {
                             name: "fan".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -1791,6 +1801,7 @@ mod fanout_tests {
                         crate::domain::workflow::SequenceChild {
                             name: "x".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Node("y".into()),
@@ -1799,6 +1810,7 @@ mod fanout_tests {
                         crate::domain::workflow::SequenceChild {
                             name: "y".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -1811,6 +1823,7 @@ mod fanout_tests {
                     vec![crate::domain::workflow::SequenceChild {
                         name: "fan".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -1881,6 +1894,7 @@ mod fanout_tests {
                         crate::domain::workflow::SequenceChild {
                             name: "worker".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Node("worker".into()),
@@ -1889,6 +1903,7 @@ mod fanout_tests {
                         crate::domain::workflow::SequenceChild {
                             name: "worker".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -1901,6 +1916,7 @@ mod fanout_tests {
                     vec![crate::domain::workflow::SequenceChild {
                         name: "fan".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -1972,6 +1988,7 @@ mod fanout_tests {
                         crate::domain::workflow::SequenceChild {
                             name: "x".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Node("y".into()),
@@ -1980,6 +1997,7 @@ mod fanout_tests {
                         crate::domain::workflow::SequenceChild {
                             name: "y".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -1992,6 +2010,7 @@ mod fanout_tests {
                     vec![crate::domain::workflow::SequenceChild {
                         name: "fan".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -2121,6 +2140,7 @@ mod approval_tests {
                     vec![crate::domain::workflow::SequenceChild {
                         name: "reviewed".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -2256,6 +2276,7 @@ mod failure_tests {
                     vec![crate::domain::workflow::SequenceChild {
                         name: "c".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -2668,6 +2689,7 @@ fn test_隔離成果選択_同名slotは開始順と完了順によらず最後�
         vec![crate::domain::workflow::SequenceChild {
             name: "work".into(),
             inputs: vec![],
+            lifetime: None,
             loop_guard: None,
             next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
         }],
@@ -2959,6 +2981,7 @@ fn test_終端復元_読める定義では終端前に完了した葉の状態�
                             crate::domain::workflow::SequenceChild {
                                 name: "command".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Node("session".into()),
@@ -2967,6 +2990,7 @@ fn test_終端復元_読める定義では終端前に完了した葉の状態�
                             crate::domain::workflow::SequenceChild {
                                 name: "session".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Node("pending".into()),
@@ -2975,6 +2999,7 @@ fn test_終端復元_読める定義では終端前に完了した葉の状態�
                             crate::domain::workflow::SequenceChild {
                                 name: "pending".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Exit,
@@ -3402,6 +3427,7 @@ fn test_終端復元_読める定義の承認条件と全node公開情報を維�
                         vec![crate::domain::workflow::SequenceChild {
                             name: "work".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -3482,6 +3508,7 @@ fn test_実行木archive_rootの事実で子sessionもarchiveされrestoreでは
                     vec![crate::domain::workflow::SequenceChild {
                         name: "child".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -3578,6 +3605,7 @@ fn plan_sequence_log(explicit_terminal: bool) -> FactLog {
             crate::domain::workflow::SequenceChild {
                 name: "make_plan".into(),
                 inputs: vec![],
+                lifetime: None,
                 loop_guard: None,
                 next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Node(
                     "review".into(),
@@ -3586,6 +3614,7 @@ fn plan_sequence_log(explicit_terminal: bool) -> FactLog {
             crate::domain::workflow::SequenceChild {
                 name: "review".into(),
                 inputs: vec![],
+                lifetime: None,
                 loop_guard: None,
                 next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
             },
@@ -3886,6 +3915,7 @@ fn test_異常終了の復元_各attemptの再起動回数に応じて待機し�
                     vec![crate::domain::workflow::SequenceChild {
                         name: "work".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -3946,7 +3976,7 @@ fn test_異常終了の復元_各attemptの再起動回数に応じて待機し�
 
 #[test]
 fn test_異常終了_sessionを引き継いだnodeもアーカイブ後は復元しても再起動しない() {
-    use crate::domain::workflow::value_objects::{ConversationInheritance, InheritedWorktree};
+    use crate::domain::workflow::value_objects::ConversationInheritance;
     use crate::domain::workflow::{SessionInheritedFact, SessionLifetime, SessionSpec};
 
     // Given
@@ -3954,7 +3984,6 @@ fn test_異常終了_sessionを引き継いだnodeもアーカイブ後は復元
         kind: NodeKind::Session {
             spec: SessionSpec {
                 provider: ProviderKind::Codex,
-                lifetime: SessionLifetime::Singleton,
                 ..Default::default()
             },
             artifact: None,
@@ -3972,6 +4001,7 @@ fn test_異常終了_sessionを引き継いだnodeもアーカイブ後は復元
                     vec![crate::domain::workflow::SequenceChild {
                         name: "work".into(),
                         inputs: vec![],
+                        lifetime: Some(SessionLifetime::Singleton),
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -3991,7 +4021,7 @@ fn test_異常終了_sessionを引き継いだnodeもアーカイブ後は復元
             &heir,
             ConversationInheritance::Successor {
                 source: source.node_execution_id.clone(),
-                worktree: InheritedWorktree::Root,
+                worktree: None,
             },
         ),
     ] {

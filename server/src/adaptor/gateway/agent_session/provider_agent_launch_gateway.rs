@@ -97,7 +97,7 @@ impl ProviderAgentLaunchGateway for LocalProviderAgentLaunchGateway {
                 |path| self.git.resolve_current_base_branch(path),
             )
             .map_err(ProviderAgentLaunchGatewayError::Technical)?;
-        let arguments = spec.launch_arguments(launch);
+        let arguments = spec.launch_arguments(launch, worktree_path);
         let hooks = spec
             .into_hook_variables(&resource_directory)
             .map_err(|_| ProviderAgentLaunchGatewayError::InvalidInput)?;

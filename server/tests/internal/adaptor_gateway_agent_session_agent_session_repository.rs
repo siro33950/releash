@@ -2276,7 +2276,6 @@ pub async fn test_agent_session_repository_workflow子sessionの事実は元node
                 name: "session".to_string(),
                 kind: releashd::test_support::integration::workflow::NodeKind::Session {
                     spec: releashd::test_support::integration::workflow::SessionSpec {
-                        lifetime: Default::default(),
                         provider: ProviderKind::Codex,
                         model: None,
                         permission: None,
@@ -2756,9 +2755,9 @@ nodes:
     session: {provider: codex}
   cycle:
     sequence:
-      children: [{work: {next: exit}}]
+      children: [{work: {next: exit, lifetime: singleton}}]
   work:
-    session: {provider: codex, lifetime: singleton}
+    session: {provider: codex}
 ",
     )
     .unwrap();

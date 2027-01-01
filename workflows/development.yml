@@ -67,6 +67,7 @@ nodes:
       - analyze:
           inputs:
             goal: request
+          lifetime: scoped
           next: choose-investigate
       - choose-investigate:
           inputs:
@@ -90,6 +91,7 @@ nodes:
           inputs:
             evidence: investigate.summary
             goal: analyze.summary
+          lifetime: scoped
           next: choose-implement
       - choose-implement:
           inputs:
@@ -103,12 +105,14 @@ nodes:
             design: design.summary
             evidence: investigate.summary
             goal: analyze.summary
+          lifetime: scoped
           next: implement
       - implement:
           inputs:
             failures: verify.feedback
             findings: correctness.feedback
             task: plan.summary
+          lifetime: scoped
           loop_guard:
             max_iterations: 3
             on_exhausted: unresolved
@@ -172,7 +176,6 @@ nodes:
     input:
     - goal
     session:
-      lifetime: singleton
       permission: read-only
       prompts:
         user:
@@ -210,7 +213,6 @@ nodes:
     - goal
     - evidence
     session:
-      lifetime: singleton
       permission: read-only
       prompts:
         user:
@@ -232,7 +234,6 @@ nodes:
     - evidence
     - design
     session:
-      lifetime: singleton
       permission: read-only
       prompts:
         user:
@@ -245,7 +246,6 @@ nodes:
     - failures
     - findings
     session:
-      lifetime: singleton
       permission: auto
       prompts:
         system:

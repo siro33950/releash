@@ -92,6 +92,7 @@ fn test_隔離実行_sequence準備完了後だけchildを始めsharedと省略�
                             crate::domain::workflow::SequenceChild {
                                 name: "first".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Node("second".into()),
@@ -100,6 +101,7 @@ fn test_隔離実行_sequence準備完了後だけchildを始めsharedと省略�
                             crate::domain::workflow::SequenceChild {
                                 name: "second".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Exit,
@@ -322,6 +324,7 @@ fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行す
                         crate::domain::workflow::SequenceChild {
                             name: "part".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Node("report".into()),
@@ -345,6 +348,7 @@ fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行す
                             ..crate::domain::workflow::SequenceChild {
                                 name: "report".into(),
                                 inputs: vec![],
+                                lifetime: None,
                                 loop_guard: None,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Exit,
@@ -358,6 +362,7 @@ fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行す
                     vec![crate::domain::workflow::SequenceChild {
                         name: "work".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -494,6 +499,7 @@ fn test_隔離実行_自動retryは異なる識別子とattemptでworktreeを導
                     vec![crate::domain::workflow::SequenceChild {
                         name: "work".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,
@@ -579,6 +585,7 @@ fn test_隔離実行_items展開された同じsequenceのslotを独立させる
                         vec![crate::domain::workflow::SequenceChild {
                             name: "work".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -798,6 +805,7 @@ fn test_起動契約_隔離合成子は準備要求だけを返し葉runtimeと�
                                 children: vec![crate::domain::workflow::SequenceChild {
                                     name: "work".into(),
                                     inputs: vec![],
+                                    lifetime: None,
                                     loop_guard: None,
                                     next: crate::domain::workflow::Next::To(
                                         crate::domain::workflow::Target::Exit,
@@ -903,6 +911,7 @@ fn test_合成子再入_成功済みの祖先から未実行の後続へ一度�
                         crate::domain::workflow::SequenceChild {
                             name: "group".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Node("next".into()),
@@ -911,6 +920,7 @@ fn test_合成子再入_成功済みの祖先から未実行の後続へ一度�
                         crate::domain::workflow::SequenceChild {
                             name: "next".into(),
                             inputs: vec![],
+                            lifetime: None,
                             loop_guard: None,
                             next: crate::domain::workflow::Next::To(
                                 crate::domain::workflow::Target::Exit,
@@ -923,6 +933,7 @@ fn test_合成子再入_成功済みの祖先から未実行の後続へ一度�
                     vec![crate::domain::workflow::SequenceChild {
                         name: "inner".into(),
                         inputs: vec![],
+                        lifetime: None,
                         loop_guard: None,
                         next: crate::domain::workflow::Next::To(
                             crate::domain::workflow::Target::Exit,

@@ -722,6 +722,7 @@ nodes:
                                             "nonexistent".into(),
                                         ),
                                     ),
+                                    lifetime: None,
                                     loop_guard: None,
                                 },
                             ],
@@ -775,6 +776,7 @@ nodes:
                                 releashd::test_support::integration::workflow::SequenceChild {
                                     name: "start".into(),
                                     inputs: vec![],
+                                    lifetime: None,
                                     loop_guard: None,
                                     next: releashd::test_support::integration::workflow::Next::To(
                                         releashd::test_support::integration::workflow::Target::Exit,
@@ -783,6 +785,7 @@ nodes:
                                 releashd::test_support::integration::workflow::SequenceChild {
                                     name: "node3".into(),
                                     inputs: vec![],
+                                    lifetime: None,
                                     loop_guard: None,
                                     next: releashd::test_support::integration::workflow::Next::To(
                                         releashd::test_support::integration::workflow::Target::Exit,
@@ -1201,7 +1204,7 @@ nodes:
                     kind: NodeKind::Sequence(
                         releashd::test_support::integration::workflow::SequenceSpec {
                             children: vec![
-                                releashd::test_support::integration::workflow::SequenceChild{name:"produce".into(),inputs:vec![],loop_guard:None,next: releashd::test_support::integration::workflow::Next::To(releashd::test_support::integration::workflow::Target::Exit)},
+                                releashd::test_support::integration::workflow::SequenceChild{name:"produce".into(),inputs:vec![],lifetime:None,loop_guard:None,next: releashd::test_support::integration::workflow::Next::To(releashd::test_support::integration::workflow::Target::Exit)},
                                 releashd::test_support::integration::workflow::SequenceChild {
                                     name: "consume".to_string(),
                                     inputs: vec![(
@@ -1210,7 +1213,7 @@ nodes:
                                             "produce",
                                         ),
                                     )],
-                                    next:releashd::test_support::integration::workflow::Next::To(releashd::test_support::integration::workflow::Target::Exit),loop_guard:None,
+                                    next:releashd::test_support::integration::workflow::Next::To(releashd::test_support::integration::workflow::Target::Exit),lifetime:None,loop_guard:None,
                                 },
                             ],
                         },

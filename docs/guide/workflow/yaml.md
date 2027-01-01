@@ -109,7 +109,17 @@ nodes:
 
 ## session
 
-`lifetime` は `session:` の中に書きます。同じ実行木で担当ごとに会話を続けるには、`lifetime` に `singleton` を指定します。`transient` を指定するか省略すると、呼び出すたびに新しい会話が始まります。それ以外の値は Error の Diagnostic になります。
+Sequence の `children` で Session を呼ぶエントリに、会話を引き継ぐ範囲を `lifetime` で指定します。
+
+- `transient`（省略時）は、呼び出すたびに新しい会話を始めます。
+- `scoped` は、親の Sequence の同じ実行の中で会話を続けます。Sequence を実行し直すと、新しい会話を始めます。
+- `singleton` は、同じ実行木の中で、親の Sequence を実行し直しても会話を続けます。
+
+ほかの値を指定すると `WFS004` になります。
+Fanout の `each` を指定した子から届く場合や、同じ Fanout の複数の子から届く場合に `singleton` を指定すると、`WFR001` になります。
+
+会話を引き継ぐときも、Session は今回の呼び出しの作業場所で動きます。
+`isolated: true` なら新しい専用 worktree を作り、それ以外は今回の親の worktree を使います。
 
 次の例では、計画担当、実装担当、レビュー担当の順に進み、レビューから計画に戻ります。Sequence の辺で戻っても、各担当は自分の前回の会話を引き継ぎます。例を使うには、利用者の層の `facets/instructions/` に、各担当の指示を `plan.md`、`implement.md`、`review.md` として用意してください。
 
@@ -120,10 +130,13 @@ nodes:
     sequence:
       children:
         - plan:
+            lifetime: scoped
             next: implement
         - implement:
+            lifetime: scoped
             next: review
         - review:
+            lifetime: scoped
             loop_guard:
               max_iterations: 3
               on_exhausted: done
@@ -133,21 +146,18 @@ nodes:
   plan:
     session:
       provider: claude
-      lifetime: singleton
       prompts:
         user:
           - facets/instructions/plan.md
   implement:
     session:
       provider: claude
-      lifetime: singleton
       prompts:
         user:
           - facets/instructions/implement.md
   review:
     session:
       provider: claude
-      lifetime: singleton
       prompts:
         user:
           - facets/instructions/review.md
@@ -330,6 +340,7 @@ Node は `nodes` の直下に書きます。エントリには、次の field �
 | field | 型 | 書けるエントリ | 説明 |
 | --- | --- | --- | --- |
 | `inputs` | map | すべて | `<パラメータ名>: <供給元>`。[input](#input) を参照 |
+| `lifetime` | string | Session を呼ぶ Sequence の子 | 会話を引き継ぐ範囲。[session](#session) を参照 |
 | `next` | string / map | Sequence の子（必須） | 次に進む先。[next](#next) を参照 |
 | `loop_guard` | map | Sequence の子 | このエントリを始められる回数の上限。[next](#next) を参照 |
 | `each` | string | Fanout の子 | 要素ごとに子を動かす配列の参照。[fanout](#fanout) を参照 |

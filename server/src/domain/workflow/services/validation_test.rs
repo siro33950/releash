@@ -34,6 +34,7 @@ fn sequence(next: Next) -> WorkflowDefinitionContent {
             name: "step".into(),
             inputs: vec![],
             next,
+            lifetime: None,
             loop_guard: None,
         }],
     }))
@@ -132,6 +133,7 @@ fn test_配線_親の入力と兄弟とrequestを区別し範囲外の参照を�
             name: "consume".into(),
             inputs: vec![("task".into(), ValueRef::new(source))],
             next: Next::To(Target::Exit),
+            lifetime: None,
             loop_guard: None,
         });
         // When
@@ -306,4 +308,78 @@ fn test_展開元の型検査_契約のない入力にrequestを配線できる(
     let errors = validate_all(&wf);
     // Then
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn test_会話の範囲_並列の異なる枝から行き先を経て届く要素と展開の下の要素を区別する() {
+    use crate::domain::workflow::{
+        entities::workflow_execution::test_helpers::definition_fixture as fixture, SessionLifetime,
+    };
+    // Given
+    let child = |name: &str, next: Target, lifetime| SequenceChild {
+        name: name.into(),
+        inputs: vec![],
+        next: Next::To(next),
+        loop_guard: None,
+        lifetime,
+    };
+    for (lifetime, each) in [
+        (SessionLifetime::Transient, true),
+        (SessionLifetime::Scoped, true),
+        (SessionLifetime::Singleton, true),
+        (SessionLifetime::Singleton, false),
+    ] {
+        let mut left = FanoutChild::reference("left");
+        left.each = each.then(|| ValueRef::new("list"));
+        let mut main = fixture::fanout("main", vec![left, FanoutChild::reference("right")]);
+        main.input.push(parameter("list", None));
+        let mut right = child("b", Target::Exit, None);
+        right.next = Next::Check {
+            check: ValueRef::new("b.ok"),
+            pass: Target::Exit,
+            fail: Target::Node("shared".into()),
+        };
+        let wf = fixture::workflow(
+            "example",
+            vec![
+                main,
+                fixture::sequence(
+                    "left",
+                    vec![child("a", Target::Node("shared".into()), None)],
+                ),
+                fixture::sequence("right", vec![right]),
+                fixture::command("a", "true"),
+                fixture::command("b", "true"),
+                fixture::sequence(
+                    "shared",
+                    vec![child(
+                        "agent",
+                        Target::Node("shared".into()),
+                        Some(lifetime),
+                    )],
+                ),
+                fixture::codex_session("agent"),
+            ],
+        );
+        // When
+        let errors = validate_all(&wf);
+        // Then
+        if lifetime == SessionLifetime::Singleton {
+            assert_eq!(
+                errors,
+                each.then_some("each")
+                    .into_iter()
+                    .chain(["parallel fanout children"])
+                    .map(|reason| ValidationError::new(
+                        UnresolvedReference,
+                        format!("singleton 'agent' is under {reason}")
+                    )
+                    .node("shared")
+                    .field("children.agent.lifetime"))
+                    .collect::<Vec<_>>()
+            );
+        } else {
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+    }
 }

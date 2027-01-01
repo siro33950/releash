@@ -72,6 +72,7 @@ async fn test_セッションの再開と再試行_親の隔離作業場所を�
             vec![wf::SequenceChild {
                 name: "work".into(),
                 inputs: vec![],
+                lifetime: None,
                 loop_guard: None,
                 next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
             }],

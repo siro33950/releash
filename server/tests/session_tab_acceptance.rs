@@ -755,6 +755,7 @@ async fn test_会話タブ_sequenceの辺で再起動したsingletonのsession�
     sequence:
       children:
         - work:
+            lifetime: singleton
             loop_guard: {max_iterations: 2, on_exhausted: done}
             next: check
         - check:
@@ -762,7 +763,7 @@ async fn test_会話タブ_sequenceの辺で再起動したsingletonのsession�
         - done: {next: exit}
   done: {command: {run: "true"}}
   work:
-    session: {provider: claude, lifetime: singleton, prompts: {user: [facets/instructions/tabs.md]}}
+    session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}
     artifact: result
   check:
     session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}

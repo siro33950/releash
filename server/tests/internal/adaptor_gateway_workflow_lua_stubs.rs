@@ -52,13 +52,7 @@ fn test_lua補完_空のディレクトリに公開型と設定を生成する()
         assert!(!stub.contains(removed));
     }
     assert_permission_types(&stub);
-    let mut fields = stub
-        .split_once("---@class ReleashWorkflowOptions\n")
-        .unwrap()
-        .1
-        .lines()
-        .take_while(|line| line.starts_with("---@field "))
-        .collect::<Vec<_>>();
+    let mut fields = class_fields(&stub, "WorkflowOptions").collect::<Vec<_>>();
     fields.sort_unstable();
     assert_eq!(
         fields,
@@ -66,6 +60,14 @@ fn test_lua補完_空のディレクトリに公開型と設定を生成する()
     );
     assert!(!dir.path().join(".releash/prompts.lua").exists());
     assert!(!dir.path().join(".releash/prompts").exists());
+}
+
+fn class_fields<'a>(stub: &'a str, class: &str) -> impl Iterator<Item = &'a str> {
+    stub.split_once(&format!("---@class Releash{class}\n"))
+        .unwrap()
+        .1
+        .lines()
+        .take_while(|line| line.starts_with("---@field "))
 }
 
 fn assert_permission_types(stub: &str) {
@@ -145,13 +147,7 @@ fn test_lua補完_生成した各項目の値と省略可否を実際のbuilder�
         ("ObjectSchemaOptions", "schema.object"),
         ("ArraySchemaOptions", "schema.array"),
     ] {
-        let declaration = stub
-            .split_once(&format!("---@class Releash{class}\n"))
-            .unwrap()
-            .1;
-        let fields = declaration
-            .lines()
-            .take_while(|line| line.starts_with("---@field "))
+        let fields = class_fields(&stub, class)
             .map(|line| {
                 let (field, kind) = line
                     .trim_start_matches("---@field ")
@@ -192,7 +188,7 @@ fn test_lua補完_生成した各項目の値と省略可否を実際のbuilder�
             })
             .filter(|(name, ..)| match builder {
                 "child" => *name != "each",
-                "fanout_child" => !matches!(*name, "next" | "loop_guard"),
+                "fanout_child" => !matches!(*name, "next" | "loop_guard" | "lifetime"),
                 _ => true,
             })
             .collect::<Vec<_>>();
@@ -216,7 +212,7 @@ fn test_lua補完_生成した各項目の値と省略可否を実際のbuilder�
             } else {
                 format!("r.workflow{{description='sample',main={main}}}")
             };
-            let source=format!("local r=require('releash')\nlocal input=r.input('data')\nlocal step=r.command{{run='echo'}}\nlocal result=r.schema.object{{properties={{value=r.schema.string{{}}}}}}\nlocal candidate={call}\nreturn {returned}");
+            let source=format!("local r=require('releash')\nlocal input=r.input('data')\nlocal step=r.session{{provider='codex'}}\nlocal result=r.schema.object{{properties={{value=r.schema.string{{}}}}}}\nlocal candidate={call}\nreturn {returned}");
             load_lua_workflow("test.lua", &source, dir.path())
         };
         let args = |skip: &str| {

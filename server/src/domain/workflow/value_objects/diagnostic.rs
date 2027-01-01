@@ -121,14 +121,17 @@ pub enum DiagnosticStage {
 /// 持つ。定義を読む側、目録、`prompts` のファイルの解決も、同じ誤りにこの種類を使う。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DefinitionErrorKind {
-    /// 未知の field。その場所に書けない field を書いた。Sequence か Fanout に書いた `artifact` が入る。
+    /// 未知の field。その場所に書けない field を書いた。Sequence か Fanout に書いた `artifact`、
+    /// Session の宣言か Fanout の子の要素に書いた `lifetime`、Session でない Node を指す Sequence の子の
+    /// 要素に書いた `lifetime` が入る。
     UnknownField,
     /// 必須の field が無い。`next` の無い Sequence の子、`default` の無い enum の分岐、
     /// `main` の無い定義が入る。
     MissingField,
     /// 値の形が違う。field の値が、その field の受け付ける形や範囲に無い。
     /// 1 未満の `max_iterations`、`prompts` のパスの書き方の誤り、空の `nodes` や `children`、
-    /// 上限を超えた Node の数、object でない Artifact の Contract が入る。
+    /// 上限を超えた Node の数、object でない Artifact の Contract、`transient`・`scoped`・`singleton` の
+    /// どれでもない `lifetime` が入る。
     InvalidValue,
     /// 解決できない参照。書いた参照が、その場所で使える値、Node、Contract、ファイルを指さない。
     /// 指す先の型がその場所に合わない参照（boolean でない field を指す `check`、enum でない field を
@@ -136,6 +139,8 @@ pub enum DefinitionErrorKind {
     /// input の Contract と合わない `each`）も、この種類である。
     /// `main` から到達できない Node、複数の Sequence か Fanout の子にした Node、子にした `main`、
     /// children を通じて自分自身を含む Sequence か Fanout、どの層にも無い `prompts` のファイルが入る。
+    /// 実行木全体で 1 つの会話にならない `lifetime: singleton` の要素も、この種類である。`each` を書いた子の
+    /// 下にある要素と、Fanout の異なる子の下から届く要素が当たる。
     UnresolvedReference,
     /// 配線の無い input。子が宣言した input に、children の要素の `inputs` が値を配線していない。
     UnwiredInput,

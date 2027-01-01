@@ -1198,6 +1198,23 @@ pub async fn test_workflow所有agent_session停止_checkpointとprovider参照�
             .lifecycle(),
         AgentSessionLifecycle::Open
     );
+
+    // When
+    lifecycle
+        .stop_for_terminal_execution_tree_node_preserving_checkpoint(
+            "workflow-agent",
+            "node-1",
+            "stop-workflow-agent",
+        )
+        .await
+        .unwrap();
+    let stopped_again = sessions.find("workflow-agent").await.unwrap().unwrap();
+    // Then
+    assert_eq!(
+        stopped_again.session().lifecycle(),
+        AgentSessionLifecycle::Paused
+    );
+    assert!(stopped_again.revision() > stopped.revision());
 }
 
 #[tokio::test]

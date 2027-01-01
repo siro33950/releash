@@ -534,6 +534,7 @@ nodes:
             task: task
             spec: spec
             check: verify_task
+          lifetime: scoped
           next: verify_task
           loop_guard:
             max_iterations: 3
@@ -555,7 +556,6 @@ nodes:
   implement_task:
     artifact: implement-task-result
     session:
-      lifetime: singleton
       provider: codex
       model: gpt-5.6-sol
       permission: auto
