@@ -24,6 +24,7 @@ use crate::domain::comment::ThreadRepository;
 use crate::domain::provider_lifecycle::ProviderKind;
 use crate::domain::provider_lifecycle::ScopedProviderLifecycleEvent;
 use crate::domain::terminal_surface::entities::TerminalProgramStatuses;
+use crate::domain::terminal_surface::TerminalRuntimeGeneration;
 use crate::domain::workflow::ReceivedProviderStop;
 use crate::domain::workspace_tree::WorkspaceIdentity;
 use crate::usecase::workspace_state::session_tabs::SessionTabsUsecase;
@@ -68,6 +69,8 @@ pub struct AgentSessionActivityObservation {
 }
 
 pub(crate) struct ProgramStatusSession {
+    pub(crate) generation: Option<TerminalRuntimeGeneration>,
+    location: crate::domain::agent_session::aggregates::AgentSessionTreeLocation,
     pub(crate) workspace: WorkspaceIdentity,
     pub(crate) worktree_path: String,
     pub(crate) provider: ProviderKind,
@@ -84,8 +87,8 @@ pub struct AgentSessionUsecase {
     /// AgentSession ごとの会話の進み具合。進み具合の寿命と、知らせを受ける規則は、この集約が持つ。
     conversations: parking_lot::Mutex<ConversationProgresses>,
     /// Terminal の記録を反映するときに使う AgentSession の一部の、読み込みの控え。
-    /// SessionConnections::inherit は同じ定義と作業場所への引き継ぎだけを許す。
-    /// 記録先の NodeExecution は変わるので保持しない。
+    /// 作業場所が変わるとプロセスが交代するため、同じ世代の間だけ使う。
+    /// 端末の世代が分からないサブエージェントの再照合では、活動の記録先と照合する。
     program_status_sessions: parking_lot::Mutex<HashMap<String, Arc<ProgramStatusSession>>>,
 }
 
@@ -542,18 +545,45 @@ impl AgentSessionUsecase {
     pub(crate) async fn program_status_session(
         &self,
         id: &str,
+        generation: Option<TerminalRuntimeGeneration>,
     ) -> Result<Option<Arc<ProgramStatusSession>>, AgentSessionUsecaseError> {
-        if let Some(session) = self.program_status_sessions.lock().get(id).cloned() {
-            return Ok(Some(session));
+        let cached = self.program_status_sessions.lock().get(id).cloned();
+        if let Some(session) = cached {
+            let current = match generation {
+                Some(_) => session.generation == generation,
+                None => {
+                    let Some(recording) = self
+                        .repository
+                        .find_for_activity(id)
+                        .await
+                        .map_err(map_repository_error)?
+                    else {
+                        return Ok(None);
+                    };
+                    recording.location() == &session.location
+                }
+            };
+            if current {
+                return Ok(Some(session));
+            }
         }
-        Ok(self.find(id).await?.map(|stored| {
-            let session = stored.session();
-            Arc::new(ProgramStatusSession {
-                workspace: session.workspace().clone(),
-                worktree_path: session.worktree_path().to_owned(),
-                provider: session.provider(),
-            })
-        }))
+        let Some(stored) = self.find(id).await? else {
+            return Ok(None);
+        };
+        let session = stored.session();
+        let snapshot = Arc::new(ProgramStatusSession {
+            generation,
+            location: session.tree_location().clone(),
+            workspace: session.workspace().clone(),
+            worktree_path: session.worktree_path().to_owned(),
+            provider: session.provider(),
+        });
+        if generation.is_none() {
+            self.program_status_sessions
+                .lock()
+                .insert(id.to_owned(), snapshot.clone());
+        }
+        Ok(Some(snapshot))
     }
 
     /// AgentSession `agent_session_id` の Terminal の記録の版 `version` が、まだ反映し終えていない版か

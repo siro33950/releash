@@ -267,7 +267,7 @@ async fn test_終了後の再照合_終了直前に保存できなかった端�
     let fixture = resume_fixture(SessionResumeOutcome::ConversationResumed);
     let sessions = &fixture.sessions;
     let session = sessions
-        .program_status_session("agent")
+        .program_status_session("agent", Some(7.into()))
         .await
         .unwrap()
         .unwrap();

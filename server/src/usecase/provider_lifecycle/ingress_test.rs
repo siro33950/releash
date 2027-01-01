@@ -2288,6 +2288,104 @@ async fn test_端末通知_次の版では会話全体を復元せず活動の�
 }
 
 #[tokio::test]
+async fn test_端末通知_会話の引き継ぎ後は旧worktreeの削除中でも新しい作業場所で反映する() {
+    // Given
+    let terminal = Arc::new(Terminal::default());
+    let (usecase, repository, _, stops) =
+        program_status_fixture_with_tree(terminal.clone(), ProviderKind::Codex, false, false);
+    repository.attach_workflow_session("first", "/repo/old");
+    let owner = usecase.owner_for_change("key", 2).unwrap();
+    usecase.reflect(&owner, "first").await.unwrap();
+    stops.accepted_paths.lock().unwrap().clear();
+    repository.attach_workflow_session("second", "/repo/new");
+    terminal
+        .changed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let _deletion = stops.operations.delete("/repo/old").await.unwrap();
+    // When
+    usecase.reflect(&owner, "second").await.unwrap();
+    // Then
+    assert_eq!(
+        *stops.accepted_paths.lock().unwrap(),
+        ["/repo", "/repo/new"]
+    );
+    assert_eq!(
+        *repository.activity.lock().unwrap(),
+        Some(AgentSessionActivity::AwaitingAnswer)
+    );
+}
+
+#[tokio::test]
+async fn test_端末通知_排他待ちの間に作業場所が変われば新しいworktreeの削除中は反映しない() {
+    // Given
+    let terminal = Arc::new(Terminal::default());
+    let (usecase, repository, ingress, stops) =
+        program_status_fixture_with_tree(terminal.clone(), ProviderKind::Codex, false, false);
+    repository.attach_workflow_session("first", "/repo/old");
+    let guard = ingress.sessions.lock_operation("session").await.unwrap();
+    let owner = usecase.owner_for_change("key", 2).unwrap();
+    let receive = usecase.reflect(&owner, "change");
+    tokio::pin!(receive);
+    assert!(futures_util::poll!(&mut receive).is_pending());
+    repository.attach_workflow_session("second", "/repo/new");
+    terminal
+        .changed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let _deletion = stops.operations.delete("/repo/new").await.unwrap();
+    // When
+    drop(guard);
+    let result = receive.await;
+    // Then
+    assert_eq!(result, Err(ProviderLifecycleIngressUsecaseError::Conflict));
+    assert_eq!(*repository.activity.lock().unwrap(), None);
+}
+
+#[tokio::test]
+async fn test_子の会話の再照合_引き継ぎ後は端末の前の作業場所を使わない() {
+    // Given
+    let (usecase, repository, ingress, stops) = program_status_fixture_with_tree(
+        Arc::new(Terminal::default()),
+        ProviderKind::Codex,
+        false,
+        false,
+    );
+    repository.attach_workflow_session("first", "/repo/old");
+    usecase
+        .reflect(&usecase.owner_for_change("key", 2).unwrap(), "first")
+        .await
+        .unwrap();
+    repository.attach_workflow_session("second", "/repo/new");
+    let _deletion = stops.operations.delete("/repo/new").await.unwrap();
+    // When
+    let result = ingress
+        .observe_awaited_session_subagents("session", "read")
+        .await;
+    // Then
+    assert_eq!(result, Err(ProviderLifecycleIngressUsecaseError::Conflict));
+}
+
+#[tokio::test]
+async fn test_子の会話の再照合_同じ呼び出しの間は会話全体を復元せず記録先を照合する() {
+    // Given
+    let (_, repository, ingress) = program_status_fixture(Arc::new(Terminal::default()), false);
+    ingress
+        .observe_awaited_session_subagents("session", "first")
+        .await
+        .unwrap();
+    repository.reads.lock().unwrap().calls.clear();
+    // When
+    ingress
+        .observe_awaited_session_subagents("session", "second")
+        .await
+        .unwrap();
+    // Then
+    assert_eq!(
+        repository.reads.lock().unwrap().calls,
+        [("find_for_activity", "session".into())]
+    );
+}
+
+#[tokio::test]
 async fn test_端末通知_会話がなければ活動を読まず変更しない() {
     // Given
     let (usecase, repository, _) = program_status_fixture(

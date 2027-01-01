@@ -480,13 +480,13 @@ impl ProviderLifecycleIngressUsecase {
     ///    （`AgentSessionUsecase::awaits_program_statuses` が false）、ここで終える。記録の本体も、保存した
     ///    値も読まず、Session の操作の排他も待たない。活動に反映する記録が無い Session の操作が、ほかの
     ///    Session の反映を待たせないためである。
-    /// 2. 初回に AgentSession から読んだ作業場所と provider を使う。活動の記録先は手順 6 で読み直す。
+    /// 2. プロセスの世代ごとに AgentSession から作業場所と provider を読む。活動の記録先は手順 6 で読み直す。
     /// 3. その workspace と worktree の path の変更を受け付ける。受け付けは待たない。worktree を削除して
     ///    いる間は、失敗を返す。Session の操作の排他を待つ前に受け付けるのは、待つ間に始まる worktree の
     ///    削除を、この反映が終わるまで待たせるためである。hook の通知を受けるとき（[`Self::receive`]）と
     ///    同じ順である。
     /// 4. Session の操作の排他を取る。
-    /// 5. Terminal の記録を読む。記録の本体を読むのは、この 1 回だけである。排他を取った後で読むのは、
+    /// 5. Terminal の記録を読む。作業場所が変わっていれば、手順 3 からやり直す。排他を取った後で読むのは、
     ///    排他を待つ間に Terminal が次のプロセスを起こすと、先に読んだ版が前のプロセスの記録の版になる
     ///    からである。
     /// 6. 記録を活動に反映する（`AgentSessionUsecase::observe_program_statuses`）。反映するかの判断と、
@@ -506,32 +506,50 @@ impl ProviderLifecycleIngressUsecase {
         let Some(terminal) = &self.terminal else {
             return Ok(());
         };
-        let awaits = terminal
-            .current_program_statuses_version(owner)
-            .is_some_and(|version| {
-                self.sessions
-                    .awaits_program_statuses(agent_session_id, version)
-            });
-        if !awaits {
+        let Some(version) = terminal.current_program_statuses_version(owner) else {
+            return Ok(());
+        };
+        if !self
+            .sessions
+            .awaits_program_statuses(agent_session_id, version)
+        {
             return Ok(());
         }
-        let Some(session) = self
+        let Some(mut session) = self
             .sessions
-            .program_status_session(agent_session_id)
+            .program_status_session(agent_session_id, Some(version.runtime_generation()))
             .await
             .map_err(map_session_error)?
         else {
             return Ok(());
         };
-        let _mutation =
-            self.begin_worktree_mutations(&session.workspace, &session.worktree_path)?;
-        let _operation = self
-            .sessions
-            .lock_operation(agent_session_id)
-            .await
-            .map_err(map_session_error)?;
-        let Some(statuses) = terminal.current_program_statuses(owner) else {
-            return Ok(());
+        let (_mutation, _operation, statuses) = loop {
+            let mutation =
+                self.begin_worktree_mutations(&session.workspace, &session.worktree_path)?;
+            let operation = self
+                .sessions
+                .lock_operation(agent_session_id)
+                .await
+                .map_err(map_session_error)?;
+            let Some(statuses) = terminal.current_program_statuses(owner) else {
+                return Ok(());
+            };
+            if Some(statuses.runtime_generation()) == session.generation {
+                break (mutation, operation, statuses);
+            }
+            let Some(current) = self
+                .sessions
+                .program_status_session(agent_session_id, Some(statuses.runtime_generation()))
+                .await
+                .map_err(map_session_error)?
+            else {
+                return Ok(());
+            };
+            let same_worktree = current.worktree_path == session.worktree_path;
+            session = current;
+            if same_worktree {
+                break (mutation, operation, statuses);
+            }
         };
         if let Some(observation) = self
             .sessions
@@ -641,7 +659,7 @@ impl ProviderLifecycleIngressUsecase {
     {
         let Some(session) = self
             .sessions
-            .program_status_session(agent_session_id)
+            .program_status_session(agent_session_id, None)
             .await
             .map_err(map_session_error)?
         else {
