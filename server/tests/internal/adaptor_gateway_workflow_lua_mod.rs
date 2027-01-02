@@ -72,7 +72,6 @@ local r = require("releash")
 return function(command)
   local leaf = r.command{ run = command }
   return r.sequence{
-    approval = true,
     children = { r.child{ next=r.exit, node = leaf } },
   }
 end
@@ -88,8 +87,8 @@ local component = require("component")
 return r.workflow{
   description = "Review",
   main = r.fanout{ children = {
-    r.child{ node = component("one") },
-    r.child{ node = component("two") },
+    r.child{ approval=true, node = component("one") },
+    r.child{ approval=true, node = component("two") },
   } },
 }
 "#,
@@ -109,7 +108,17 @@ return r.workflow{
         let mut expected = ["main", "node", "node-2", "node-3", "node-4"];
         expected.sort_unstable();
         assert_eq!(names, expected);
-        assert_eq!(loaded.workflow.node_by_name("node").unwrap().approval, true);
+        assert_eq!(
+            loaded
+                .workflow
+                .entry_node()
+                .unwrap()
+                .fanout()
+                .unwrap()
+                .children[0]
+                .approval,
+            true
+        );
         assert!(loaded.workflow.node_by_name("node").unwrap().is_sequence());
     }
 

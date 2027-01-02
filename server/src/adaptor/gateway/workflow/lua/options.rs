@@ -52,8 +52,6 @@ pub(super) const COMMAND: Options = Options {
         ("env", true, Shape::Environment),
         ("artifact", true, Shape::Schema),
         ("input", true, Shape::Inputs),
-        ("approval", true, Shape::Boolean),
-        ("isolated", true, Shape::Boolean),
     ],
 };
 pub(super) const SESSION: Options = Options {
@@ -66,8 +64,6 @@ pub(super) const SESSION: Options = Options {
         ("prompts", true, Shape::Prompts),
         ("artifact", true, Shape::Schema),
         ("input", true, Shape::Inputs),
-        ("approval", true, Shape::Boolean),
-        ("isolated", true, Shape::Boolean),
     ],
 };
 pub(super) const SESSION_PROMPTS: Options = Options {
@@ -83,8 +79,6 @@ pub(super) const FANOUT: Options = Options {
         ("name", true, Shape::String),
         ("children", false, Shape::Children),
         ("input", true, Shape::Inputs),
-        ("approval", true, Shape::Boolean),
-        ("isolated", true, Shape::Boolean),
     ],
 };
 pub(super) const SEQUENCE: Options = Options {
@@ -93,8 +87,6 @@ pub(super) const SEQUENCE: Options = Options {
         ("name", true, Shape::String),
         ("children", false, Shape::Children),
         ("input", true, Shape::Inputs),
-        ("approval", true, Shape::Boolean),
-        ("isolated", true, Shape::Boolean),
     ],
 };
 pub(super) const CHILD: Options = Options {
@@ -104,6 +96,8 @@ pub(super) const CHILD: Options = Options {
         ("inputs", true, Shape::Sources),
         ("each", true, Shape::Each),
         ("next", true, Shape::Next),
+        ("approval", true, Shape::Boolean),
+        ("isolated", true, Shape::Boolean),
         ("lifetime", true, Shape::Lifetime),
         ("loop_guard", true, Shape::Guard),
     ],

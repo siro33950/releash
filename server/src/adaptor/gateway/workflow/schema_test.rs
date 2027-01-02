@@ -15,15 +15,13 @@ nodes:
   batch:
     fanout:
       children:
-      - worker: {each: jobs.tasks, inputs: {task: item}}
+      - worker: {isolated: true, approval: true, each: jobs.tasks, inputs: {task: item}}
     input: [jobs]
   worker:
     session:
       provider: claude
       prompts: {system: [a, b], user: [c, a, c]}
     input: [task]
-    isolated: true
-    approval: true
 "#;
     // When
     let definition: super::WorkflowDefinitionYaml = serde_saphyr::from_str(source).unwrap();
@@ -31,7 +29,8 @@ nodes:
     let decoded: super::WorkflowDefinitionYaml = serde_json::from_slice(&encoded).unwrap();
     // Then
     let worker = &decoded.nodes[3];
-    assert!(worker.isolated && worker.approval);
+    let entry = &decoded.nodes[2].fanout().unwrap().children[0];
+    assert!(entry.isolated && entry.approval);
     let prompts = &worker.session().unwrap().prompts;
     assert_eq!(prompts.system, ["a", "b"]);
     assert_eq!(prompts.user, ["c", "a", "c"]);
@@ -421,11 +420,10 @@ nodes:
     artifact: review
   dispatch:
     fanout:
-      children: [worker]
+      children: [{worker: {approval: true}}]
   worker:
     session:
       provider: codex
-    approval: true
 "#;
         // When / Then
         assert!(serde_saphyr::from_str::<WorkflowDefinitionYaml>(known).is_ok());
@@ -435,7 +433,11 @@ nodes:
             ("node", "    command: {run: cargo build}", "    "),
             ("session", "      provider: claude", "      "),
             ("session prompts", "        system: [coding]", "        "),
-            ("fanout", "      children: [worker]", "      "),
+            (
+                "fanout",
+                "      children: [{worker: {approval: true}}]",
+                "      ",
+            ),
             ("when rule", "            pass: review", "            "),
             (
                 "rule element",
@@ -1054,22 +1056,25 @@ mod sample_worktree {
             .workflow
             .as_ref()
             .unwrap()
-            .node(
-                &execution
-                    .workflow
-                    .as_ref()
-                    .unwrap()
-                    .ids_by_display_name("fix_and_verify")[0]
-            )
-            .unwrap()
-            .is_isolated());
+            .nodes()
+            .iter()
+            .filter_map(|node| node.fanout())
+            .flat_map(|fan| &fan.children)
+            .any(|c| c.name == "fix_and_verify" && c.options.isolated));
         for (id, name, kind, parent, timestamp) in [
             ("main", "main", NodeKindName::Sequence, None, 1.0),
+            (
+                "review",
+                "review",
+                NodeKindName::Sequence,
+                Some("main"),
+                1.5,
+            ),
             (
                 "fix-round",
                 "fix_round",
                 NodeKindName::Sequence,
-                Some("main"),
+                Some("review"),
                 2.0,
             ),
             (

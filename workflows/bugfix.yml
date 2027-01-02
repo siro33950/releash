@@ -55,6 +55,7 @@ nodes:
           lifetime: scoped
           next: regression
       - regression:
+          approval: true
           inputs:
             evidence: reproduce.summary
             goal: request
@@ -92,10 +93,12 @@ nodes:
             default: unresolved
             match: retry.result
       - accept:
+          approval: true
           inputs:
             summary: verify.summary
           next: exit
       - unresolved:
+          approval: true
           next: exit
   reproduce:
     artifact: report
@@ -109,7 +112,6 @@ nodes:
         - facets/instructions/builtin-reproduce.md
       provider: claude
   regression:
-    approval: true
     artifact: diagnosis
     input:
     - goal
@@ -154,7 +156,6 @@ nodes:
     input:
     - result
   accept:
-    approval: true
     command:
       env:
         SUMMARY: summary
@@ -162,6 +163,5 @@ nodes:
     input:
     - summary
   unresolved:
-    approval: true
     command:
       run: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"

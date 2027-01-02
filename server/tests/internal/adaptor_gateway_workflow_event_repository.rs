@@ -29,8 +29,6 @@ pub(crate) mod tests {
                     artifact: None,
                 },
                 input: Vec::new(),
-                approval: false,
-                isolated: false,
             }],
             entry: "main".to_string(),
         }

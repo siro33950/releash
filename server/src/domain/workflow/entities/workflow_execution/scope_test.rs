@@ -49,6 +49,8 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
                     "main",
                     vec![
                         SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "a".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -56,6 +58,8 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
                             next: Next::To(Target::Node("b".into())),
                         },
                         SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "b".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -81,6 +85,7 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
             .runtime
             .node_executions
             .push(RuntimeNodeExecution {
+                placement: Default::default(),
                 superseded_by: (id == "old").then(|| execution_id("new")),
                 inheritance: Default::default(),
                 id: execution_id(id),

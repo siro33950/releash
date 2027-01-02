@@ -255,26 +255,26 @@ private struct WorkflowNodeRow: View {
         ForEach(node.session.prompts.system.items, id: \.self) { promptLink("system", $0) }
         ForEach(node.session.prompts.user.items, id: \.self) { promptLink("user", $0) }
       }
-      if node.hasFanout {
-        ForEach(node.fanout.children.items, id: \.name) { LabeledContent("子Node", value: $0.name) }
-      }
-      if node.hasSequence {
-        ForEach(node.sequence.children.items, id: \.name) {
-          LabeledContent("子Node", value: $0.name)
-        }
-      }
+      if node.hasFanout { children(node.fanout.children.items) }
+      if node.hasSequence { children(node.sequence.children.items) }
       if node.hasArtifact { LabeledContent("artifact", value: node.artifact) }
       ForEach(node.input.items, id: \.name) { input in
         LabeledContent("input", value: input.name)
         if input.hasContract { LabeledContent("contract", value: input.contract) }
       }
-      if node.approval { LabeledContent("approval", value: "true") }
-      if node.isolated { LabeledContent("isolated", value: "true") }
     } label: {
       Text("\(node.name) / \(String(describing: node.kind.value))")
         .accessibilityIdentifier("settings-workflow-node-\(node.name)")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { expanded.toggle() }
+    }
+  }
+
+  private func children(_ entries: [Releash_Client_V1_ChildEntryDto]) -> some View {
+    ForEach(entries, id: \.name) { child in
+      LabeledContent("子Node", value: child.name)
+      if child.approval { LabeledContent("\(child.name).approval", value: "true") }
+      if child.isolated { LabeledContent("\(child.name).isolated", value: "true") }
     }
   }
 

@@ -158,6 +158,7 @@ pub(super) fn runtime_node(
     status: RuntimeNodeExecutionStatus,
 ) -> RuntimeNodeExecution {
     RuntimeNodeExecution {
+        placement: Default::default(),
         superseded_by: None,
         inheritance: Default::default(),
         id: test_execution_id(id),
@@ -210,6 +211,8 @@ fn projection_definition(
             .iter()
             .filter(|c| c.parent.as_ref().is_some_and(|p| p.parent_id == n.id))
             .map(|c| crate::domain::workflow::SequenceChild {
+                approval: c.status == RuntimeNodeExecutionStatus::WaitingApproval,
+                isolated: c.inheritance.own_worktree().is_some(),
                 name: c.node_name.clone(),
                 inputs: vec![],
                 lifetime: None,
@@ -223,6 +226,8 @@ fn projection_definition(
                 ..Default::default()
             });
             children.push(crate::domain::workflow::SequenceChild {
+                approval: false,
+                isolated: false,
                 name: "child".into(),
                 inputs: vec![],
                 lifetime: None,
@@ -246,19 +251,17 @@ fn projection_definition(
             NodeKindName::Fanout => NodeKind::Fanout(FanoutSpec {
                 children: children
                     .into_iter()
-                    .map(|c| FanoutChild::reference(c.name))
+                    .map(|c| FanoutChild {
+                        approval: c.approval,
+                        isolated: c.isolated,
+                        ..FanoutChild::reference(c.name)
+                    })
                     .collect(),
             }),
         };
         definitions.push(NodeDefinition {
             name: n.node_name.clone(),
             kind,
-            isolated: n.inheritance.own_worktree().is_some(),
-            approval: if n.status == RuntimeNodeExecutionStatus::WaitingApproval {
-                true
-            } else {
-                Default::default()
-            },
             ..Default::default()
         });
     }
@@ -442,12 +445,16 @@ pub(super) fn singleton_session_records() -> SingletonSessionRecords {
         kind: NodeKind::Sequence(SequenceSpec {
             children: vec![
                 SequenceChild {
+                    approval: false,
+                    isolated: false,
                     loop_guard: Some(LoopGuard {
                         max_iterations: 2.try_into().unwrap(),
                         on_exhausted: Target::Node("end".into()),
                     }),
                     next: Next::To(Target::Node("test".into())),
                     ..crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "test".into(),
                         inputs: vec![],
                         lifetime: Some(SessionLifetime::Singleton),
@@ -458,6 +465,8 @@ pub(super) fn singleton_session_records() -> SingletonSessionRecords {
                     }
                 },
                 crate::domain::workflow::SequenceChild {
+                    approval: false,
+                    isolated: false,
                     name: "end".into(),
                     inputs: vec![],
                     lifetime: None,

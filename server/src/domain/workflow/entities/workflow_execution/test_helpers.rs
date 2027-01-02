@@ -100,11 +100,43 @@ pub(crate) mod definition_fixture {
     use crate::domain::provider_lifecycle::ProviderKind;
     use crate::domain::workflow::*;
 
+    pub(crate) fn placed(
+        mut source: WorkflowDefinitionContent,
+        approval: bool,
+        isolated: bool,
+    ) -> WorkflowDefinitionContent {
+        let child = SequenceChild {
+            name: source.entry.clone(),
+            approval,
+            isolated,
+            next: Next::To(Target::Exit),
+            inputs: vec![],
+            lifetime: None,
+            loop_guard: None,
+        };
+        source.nodes.insert(0, sequence("outer", vec![child]));
+        source.entry = "outer".into();
+        source
+    }
+    pub(crate) fn isolated_seeded(
+        source: WorkflowDefinitionContent,
+        approval: bool,
+    ) -> WorkflowDefinitionContent {
+        let mut source = seeded(source);
+        let NodeKind::Sequence(seq) = &mut source.nodes[0].kind else {
+            unreachable!()
+        };
+        seq.children[1].isolated = true;
+        seq.children[1].approval = approval;
+        source
+    }
     pub(crate) fn seeded_sequence(child: &str) -> NodeDefinition {
         sequence(
             "main",
             vec![
                 SequenceChild {
+                    approval: false,
+                    isolated: false,
                     name: "seed".into(),
                     inputs: vec![],
                     next: Next::To(Target::Node(child.into())),
@@ -112,6 +144,8 @@ pub(crate) mod definition_fixture {
                     loop_guard: None,
                 },
                 SequenceChild {
+                    approval: false,
+                    isolated: false,
                     name: child.into(),
                     inputs: vec![("list".into(), ValueRef::new("seed.values"))],
                     next: Next::To(Target::Exit),

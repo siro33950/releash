@@ -102,18 +102,19 @@ Lua では、builder が返す値を変数に入れ、その値で Node や Cont
 - `name` を付けない Contract には `schema-<番号>` の名前が付きます。Diagnostic のメッセージにはこの名前が出ます。
 - `name` を付けない Contract のうち中身が同じものは、1つの Contract として読み込まれます。`name` を付けた Contract はまとめられません。
 - `r.workflow{}` の `main` に渡した Node は、`name` を付けていても `main` という名前で読み込まれます。
-- 同じ Node の値は、一つの `r.child{}` にしか置けません。同じ Sequence / Fanout に2回置くと `WFN003`、2つの Sequence / Fanout に置くと `WFR001` です。同じ部品を複数使う場合は、[関数で部品を作る](#関数で部品を作る) を参照してください。
+- 同じ Node の値を、複数の Sequence や Fanout の `r.child` に渡せます。YAML で 1 回宣言した Node の名前を複数の親の `children` に書いた場合と同じ定義になります。同じ `children` に同じ Node を 2 回置くと `WFN003` になります。
+- `main` から `r.child` を辿って届く Node だけが定義に含まれます。`children` を辿って自分に戻る Node があると `WFR001` になります。
 
 ## API 一覧
 
 | API | 戻り値 |
 | --- | --- |
 | `r.workflow{ description, main }` | workflow |
-| `r.session{ name?, provider, model?, permission?, prompts?, artifact?, input?, approval?, isolated? }` | Node |
-| `r.command{ name?, run, env?, artifact?, input?, approval?, isolated? }` | Node |
-| `r.sequence{ name?, children, input?, approval?, isolated? }` | Node |
-| `r.fanout{ name?, children, input?, approval?, isolated? }` | Node |
-| `r.child{ node, inputs?, lifetime?, each?, next?, loop_guard? }` | エントリ |
+| `r.session{ name?, provider, model?, permission?, prompts?, artifact?, input? }` | Node |
+| `r.command{ name?, run, env?, artifact?, input? }` | Node |
+| `r.sequence{ name?, children, input? }` | Node |
+| `r.fanout{ name?, children, input? }` | Node |
+| `r.child{ node, inputs?, lifetime?, each?, next?, loop_guard?, approval?, isolated? }` | エントリ |
 | `r.input(name, contract?)` | input |
 | `r.request` / `r.item` | 供給元 |
 | `r.exit` | 行き先。Sequence を終える |
@@ -162,7 +163,7 @@ Sequence の子として Session を呼ぶときは、`r.child` の引数 `lifet
 Fanout の `each` を指定した子から届く場合や、同じ Fanout の複数の子から届く場合に `"singleton"` を指定すると、`WFR001` になります。
 
 会話を引き継ぐときも、Session は今回の呼び出しの作業場所で動きます。
-`isolated = true` なら新しい専用 worktree を作り、それ以外は今回の親の worktree を使います。
+`r.child` に `isolated = true` を書くと新しい専用 worktree を作り、それ以外は今回の親の worktree を使います。
 
 次の例では、計画担当、実装担当、レビュー担当の順に進み、レビューから計画に戻ります。Sequence の辺で戻っても、各担当は自分の前回の会話を引き継ぎます。例を使うには、利用者の層の `facets/instructions/` に、各担当の指示を `plan.md`、`implement.md`、`review.md` として用意してください。
 
@@ -230,8 +231,6 @@ local make_plan = r.session{
 | `prompts` | table | 任意 | `system`（本文を、最初の指示とは別に provider へ渡すファイルのパスのリスト。Claude では system prompt の末尾に足し、Codex では developer の役割のメッセージにする）、`user`（本文を最初の指示の本文にするファイルのパスのリスト） |
 | `input` | input のリスト | 任意 | 受け取るパラメータ |
 | `artifact` | Contract | 任意 | Artifact の Contract（object） |
-| `approval` | boolean | 任意 | [承認](#承認) を参照 |
-| `isolated` | boolean | 任意 | [isolated](#isolated) を参照 |
 
 - `prompts` のパスは、層の直下から見た相対パスの文字列です。同じパスのファイルは、[層の並び](./common.md#層の並び) の順に探されます。書き方と探し方は [共通リファレンスの Session に渡すファイル](./common.md#session-に渡すファイル) を参照してください。
 - `prompts` は省略できます。`system` も `user` も無い Session には、input の値と提出コマンドの使い方だけが最初の指示として渡ります。
@@ -259,8 +258,6 @@ local count_steps = r.command{
 | `env` | table | 任意 | `<環境変数名> = <input>` または `<環境変数名> = <input>.<field>...` |
 | `input` | input のリスト | 任意 | 受け取るパラメータ |
 | `artifact` | Contract | 任意 | stdout を読む Contract（object） |
-| `approval` | boolean | 任意 | [承認](#承認) を参照 |
-| `isolated` | boolean | 任意 | [isolated](#isolated) を参照 |
 
 - `env` の値には、同じ Node の `input` に入れた input だけを使えます。それ以外の値を渡すと、YAML の `env` に同じ値を書いたときと同じ Diagnostic になります。
 - input の field も渡せます（`plan.summary`）。Contract を付けた input（`r.input("plan", plan)`）では、field が Contract にあるかを診断が確かめます。
@@ -293,8 +290,6 @@ main = r.sequence{
 | `name` | string | 任意 | Node 名 |
 | `children` | エントリのリスト | 必須 | `r.child{}` のリスト。空にできない |
 | `input` | input のリスト | 任意 | 受け取るパラメータ |
-| `approval` | boolean | 任意 | [承認](#承認) を参照 |
-| `isolated` | boolean | 任意 | [isolated](#isolated) を参照 |
 
 - Sequence は、`children` の先頭のエントリから始まります。
 - Sequence の Artifact は `<Sequence の値>.<子の名前>.<field>` で参照します。
@@ -338,8 +333,6 @@ local checks = r.fanout{
 | `name` | string | 任意 | Node 名 |
 | `children` | エントリのリスト | 必須 | 並列に動かす `r.child{}` のリスト。空にできない。最大 64 |
 | `input` | input のリスト | 任意 | 受け取るパラメータ |
-| `approval` | boolean | 任意 | [承認](#承認) を参照 |
-| `isolated` | boolean | 任意 | [isolated](#isolated) を参照 |
 
 - 配列の要素ごとに子を動かすには、`r.child{}` に `each` を書きます。`each` には、Fanout 自身の input か、その field を渡します。それ以外の参照を渡すと `WFR001` です。
 - `each` を書いた子は、その回の要素を、`inputs` に `r.item` で受け取ります。
@@ -375,6 +368,8 @@ children = {
 | `next` | Node / `r.exit` / table | Sequence の子では必須 | Sequence の子だけ。次に進む先。[next](#next) を参照 |
 | `loop_guard` | table | 任意 | Sequence の子だけ。`{ max_iterations, on_exhausted }`。[next](#next) を参照 |
 | `each` | input / `<input>.<field>...` | 任意 | Fanout の子だけ。要素ごとに子を動かす配列。[r.fanout](#rfanout) を参照 |
+| `approval` | boolean | 任意 | [承認](#承認) を参照 |
+| `isolated` | boolean | 任意 | [isolated](#isolated) を参照 |
 
 `inputs` の供給元には次を渡せます。
 
@@ -407,7 +402,7 @@ children = {
 
 対応する YAML: [next](./yaml.md#next)
 
-- 行き先（`next`、`pass`、`fail`、`cases` の値、`default`、`on_exhausted`）には、同じ Sequence の子の Node、どの Sequence と Fanout の子でもない Node、`r.exit` を渡します。
+- 行き先（`next`、`pass`、`fail`、`cases` の値、`default`、`on_exhausted`）には、同じ `children` に置いた Node か `r.exit` を渡します。それ以外の Node を渡すと `WFR001` になります。
 - 行き先の規則、field の型の条件、`default` の規則、`loop_guard` の規則は、[YAML リファレンスの next](./yaml.md#next) と同じです。
 
 ## 承認
@@ -417,14 +412,16 @@ local report = r.session{
   name = "report",
   provider = "claude",
   prompts = { user = { "facets/instructions/write-report.md" } },
-  approval = true,
+}
+local main = r.sequence{
+  children = { r.child{ node = report, approval = true, next = r.exit } },
 }
 ```
 
-- `approval` は `true` / `false` で書きます。boolean 以外の値は `WFS004` です。
-- 4種類どの builder にも書けます。
+- `r.child` に `approval = true` を書くと、その呼び出しは完了条件を満たした後に承認を待ちます。省略時は `false` です。boolean 以外の値は `WFS004` です。
+- Session、Command、Sequence、Fanout のどれを置く `r.child` にも指定できます。
 
-翻訳後の YAML（参考）: 子を持つ Sequence に承認を要求する場合
+次の Lua と YAML は、どちらも `leaf` の呼び出しに承認を求めます。
 
 ```lua
 local r = require('releash')
@@ -432,9 +429,8 @@ return r.workflow{
   description = 'test',
   main = r.sequence{
     children = {
-      r.child{ node = r.command{ name = 'leaf', run = 'true' }, next = r.exit },
+      r.child{ node = r.command{ name = 'leaf', run = 'true' }, approval = true, next = r.exit },
     },
-    approval = true,
   },
 }
 ```
@@ -446,8 +442,8 @@ nodes:
     sequence:
       children:
         - leaf:
+            approval: true
             next: exit
-    approval: true
   leaf:
     command:
       run: 'true'
@@ -455,13 +451,15 @@ nodes:
 
 ## isolated
 
+`r.child` に `isolated` を指定します。親が隔離されていれば、その親の専用 worktree が分岐元です。
+
 | 値 | 振る舞い |
 | --- | --- |
 | 省略 / `false` | 親の worktree で動く |
 | `true` | 親の worktree の HEAD から新しい branch と worktree を作って動く |
 
 - boolean 以外の値は `WFS004` です。
-- 隔離した Node の Artifact は、Session の値が `implement` なら `implement.worktree.branch` / `implement.worktree.path` のように参照できます。
+- `r.child` に `isolated = true` を指定した場合だけ、その呼び出しの Artifact に `worktree` が入ります。例えば、兄弟の入力に `implement.worktree.branch` や `implement.worktree.path` を渡せます。隔離しない呼び出しの `worktree` を参照すると `WFR001` になります。
 
 ## r.schema
 
@@ -497,7 +495,7 @@ local step_count = r.schema.object{
 
 ## 関数で部品を作る
 
-同じ Node の値は一つの `r.child{}` にしか置けないため、繰り返し使う部品は Node を作って返す関数にします。
+同じ設定から別々の Node を宣言するには、呼び出すたびに新しい Node を作って返す関数を使います。
 
 例: `dev/test_and_fix.lua`
 

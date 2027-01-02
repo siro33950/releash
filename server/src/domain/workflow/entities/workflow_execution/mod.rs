@@ -214,6 +214,14 @@ impl From<SessionResumeRejection> for crate::domain::workflow::WorkflowError {
 pub struct RuntimeNodeExecution {
     /// NodeExecution の、会話と worktree の始まり方。開始の事実に記録した値である。
     pub inheritance: ConversationInheritance,
+    /// この呼び出しの置き場所が決める扱い。承認を待つか、新しい worktree で動くか、会話を引き継ぐ範囲である。
+    ///
+    /// NodeExecution を始めるときと、開始の事実を再生するときに、親の定義の要素から引いて持つ
+    /// （`ExecutionTree::placement_under`）。事実には記録しない。始めた後は変わらない。
+    /// 同じ定義の NodeExecution でも、親が違えば、値が違う。
+    /// 本来の完了条件を満たした NodeExecution を承認待ちにするかは、この値の `approval` で決める。
+    /// 定義を読めない実行木の再生で作った NodeExecution は、`CallPlacement::default()` を持つ。
+    pub placement: crate::domain::workflow::CallPlacement,
     pub id: NodeExecutionId,
     pub execution_id: String,
     /// この NodeExecution が実行する Node の定義。
@@ -914,6 +922,30 @@ impl ExecutionTree {
         self.runtime.workflow.as_ref()?.node(id)
     }
 
+    /// 親 `parent` の下で始める、定義 `definition` の呼び出しの、置き場所が決める扱いを返す。
+    ///
+    /// - `parent` が None の呼び出しは、要素を持たないので、`CallPlacement::default()` を返す。実行を始める
+    ///   Node（`main`、単独の Session）の呼び出しが当たる。実行木が定義を持たなくても、同じ値を返す。
+    /// - `parent` がある呼び出しは、親の NodeExecution の定義の要素から引く
+    ///   （`ResolvedNodeDefinition::child_placement`）。渡すのは、`definition` の定義と、`parent` の座標
+    ///   （`ExecutionParentRef::fanout_slot`）である。
+    ///
+    /// 親の NodeExecution が無いとき、親の定義か `definition` の定義を引けないとき、親の定義に `definition` の
+    /// 置き場所の要素が無いときは None を返す。
+    /// 同じ定義でも、親が違えば、違う値を返す。定義の ID だけから扱いを決める口は無い。
+    fn placement_under(
+        &self,
+        parent: Option<&ExecutionParentRef>,
+        definition: &NodeDefinitionId,
+    ) -> Option<crate::domain::workflow::CallPlacement> {
+        let Some(parent) = parent else {
+            return Some(Default::default());
+        };
+        let execution = self.node_execution(&parent.parent_id)?;
+        self.node_definition(&execution.definition_id)?
+            .child_placement(self.node_definition(definition)?, parent.fanout_slot())
+    }
+
     /// 新しい実行木を作る。NodeExecution はまだ無い。
     ///
     /// workspace の同定には worktree の path を使う。開始時刻と更新時刻は `started_at` にする。
@@ -1192,7 +1224,7 @@ impl ExecutionTree {
             };
             let id = new_id();
             let parent = parent_scope_id.map(|id| ExecutionParentRef::sequence_child(id.clone()));
-            self.push_started_node(
+            let placement = self.push_started_node(
                 &node,
                 attempt,
                 parent.clone(),
@@ -1220,7 +1252,7 @@ impl ExecutionTree {
                         parameters,
                         kind: ScopeRuntimeKind::Sequence(SequenceScopeRuntime::default()),
                     });
-                    if node.is_isolated() {
+                    if placement.options.isolated {
                         starts.push(NodeStart::PrepareComposite(
                             self.isolated_composite_start(&id)
                                 .expect("started isolated composite"),
@@ -1250,7 +1282,7 @@ impl ExecutionTree {
                         parameters,
                         kind: ScopeRuntimeKind::Fanout(FanoutScopeRuntime::default()),
                     });
-                    if node.is_isolated() {
+                    if placement.options.isolated {
                         starts.push(NodeStart::PrepareComposite(
                             self.isolated_composite_start(&id)
                                 .expect("started isolated composite"),
@@ -1266,12 +1298,13 @@ impl ExecutionTree {
 
     /// 動かす子が 0 件の Fanout を完了にする前に呼び、待たない完了を 1 回数える。
     ///
-    /// `definition_id` は、完了にする Fanout の定義である。数えるかどうかは、この定義から決める。
-    /// 承認を待つ Fanout（`approval: true`）は数えず、上限に達していても成功する。
+    /// `node_execution_id` は、完了にする Fanout の NodeExecution である。数えるかどうかは、その呼び出しの
+    /// 置き場所が決める扱い（`RuntimeNodeExecution::placement`）から決める。
+    /// 承認を待つ呼び出し（`approval: true` を書いた要素に置いた Fanout）は数えず、上限に達していても成功する。
+    /// 同じ Fanout の定義でも、`approval: true` を書いていない要素に置いた呼び出しは数える。
     ///
     /// 承認を待たない Fanout は、Session も Command も待たずに完了する。辺がそういう Fanout だけを
-    /// 通って戻るループは、`loop_guard` が無いと終わらない。行き先による繰り返しも同じである。
-    /// 実行木は、その繰り返しをここで止める。
+    /// 通って戻るループは、`loop_guard` が無いと終わらない。実行木は、その繰り返しをここで止める。
     /// [`Self::consecutive_empty_fanouts`] が [`MAX_CONSECUTIVE_EMPTY_FANOUTS`] に達していれば、数を
     /// 変えずに、`WorkflowError::Validation`
     /// （`fanout without children to run completed 1000 times in a row`）で失敗する。
@@ -1281,11 +1314,11 @@ impl ExecutionTree {
     /// 事実から作り直した実行木でも、同じ数になる。
     fn count_empty_fanout_completion(
         &mut self,
-        definition_id: &NodeDefinitionId,
+        node_execution_id: &NodeExecutionId,
     ) -> Result<(), crate::domain::workflow::WorkflowError> {
         if self
-            .node_definition(definition_id)
-            .is_some_and(ResolvedNodeDefinition::requires_approval_completion)
+            .node_execution(node_execution_id)
+            .is_some_and(|n| n.placement.options.approval)
         {
             return Ok(());
         }
@@ -1393,7 +1426,7 @@ impl ExecutionTree {
                 coordinates.push((definition, item, slot.item_index, slot.child_index));
             }
             if coordinates.is_empty() {
-                self.count_empty_fanout_completion(&node.id)?;
+                self.count_empty_fanout_completion(scope_id)?;
                 let mut effects = AdvanceEffects::Deferred { facts, next: None };
                 self.complete_scope(scope_id, false, &mut effects, timestamp)?;
                 let AdvanceEffects::Deferred {
@@ -1505,7 +1538,7 @@ impl ExecutionTree {
             item_index,
             child_index,
         ));
-        self.push_started_node(
+        let placement = self.push_started_node(
             &node,
             attempt,
             parent,
@@ -1549,7 +1582,7 @@ impl ExecutionTree {
                     parameters,
                     kind: ScopeRuntimeKind::Sequence(SequenceScopeRuntime::default()),
                 });
-                if node.is_isolated() {
+                if placement.options.isolated {
                     starts.push(NodeStart::PrepareComposite(
                         self.isolated_composite_start(&id)
                             .expect("started isolated composite"),
@@ -1593,7 +1626,7 @@ impl ExecutionTree {
                     parameters,
                     kind: ScopeRuntimeKind::Fanout(FanoutScopeRuntime::default()),
                 });
-                if node.is_isolated() {
+                if placement.options.isolated {
                     starts.push(NodeStart::PrepareComposite(
                         self.isolated_composite_start(&id)
                             .expect("started isolated composite"),
@@ -1742,18 +1775,22 @@ impl ExecutionTree {
         )
     }
 
-    /// 定義 `node` の NodeExecution を開始し、`started_fact` が作る開始の事実を facts に積む。
+    /// 定義 `node` の NodeExecution を、親 `parent` の下で開始し、`started_fact` が作る開始の事実を facts に積む。
+    /// 始めた呼び出しの、置き場所が決める扱いを返す。
     ///
+    /// 呼び出しの扱いは、`parent` と `node` から引く（[`Self::placement_under`]）。引けないときは
+    /// `WorkflowError::InvalidState`（`definition <定義の ID> is not a child of its parent`）で失敗する。
+    /// 引いた扱いは、NodeExecution に持たせる（`RuntimeNodeExecution::placement`）。
     /// NodeExecution の会話と worktree の始まり方（[`ConversationInheritance`]）を、次の値から作って
     /// （`ConversationInheritance::for_call`）、NodeExecution に持たせ、開始の事実に記録する。
-    /// - 会話を引き継ぐ範囲。`node` を呼ぶ要素の `lifetime` で、解決済みの定義が持つ
-    ///   （`ResolvedNodeDefinition::conversation_lifetime`）。
+    /// - 会話を引き継ぐ範囲。呼び出しの扱いの `lifetime` である。
     /// - 会話を引き継ぐ相手（[`Self::conversation_source`]）。
-    /// - 専用の worktree。専用の worktree を持つ定義なら、NodeExecution の ID と attempt から決める。
+    /// - 専用の worktree。呼び出しの扱いの `isolated` が真なら、NodeExecution の ID と attempt から決める。
+    ///   同じ定義でも、`isolated: true` を書いていない要素の呼び出しは、専用の worktree を持たない。
     ///   会話を引き継ぐ相手があっても、相手の worktree は引き継がない。会話を引き継ぐ呼び出しも、
     ///   引き継がない呼び出しと同じ決め方の作業場所で動く。
     ///
-    /// 専用の worktree を持つ定義で、実行木が repository の root を持たないときは、worktree を
+    /// 専用の worktree を持つ呼び出しで、実行木が repository の root を持たないときは、worktree を
     /// 決められないので `WorkflowError::InvalidState` で失敗する。
     #[allow(clippy::too_many_arguments)]
     fn push_started_node(
@@ -1765,22 +1802,32 @@ impl ExecutionTree {
         request: ConversationInheritanceRequest,
         timestamp: f64,
         facts: &mut Vec<PendingNodeFact>,
-    ) -> Result<(), crate::domain::workflow::WorkflowError> {
-        let lifetime = node.conversation_lifetime();
+    ) -> Result<crate::domain::workflow::CallPlacement, crate::domain::workflow::WorkflowError>
+    {
+        let placement = self
+            .placement_under(parent.as_ref(), &node.id)
+            .ok_or_else(|| {
+                crate::domain::workflow::WorkflowError::invalid_state(format!(
+                    "definition {} is not a child of its parent",
+                    node.id
+                ))
+            })?;
         let source = self
-            .conversation_source(node, parent.as_ref(), lifetime, request)
+            .conversation_source(node, parent.as_ref(), placement.lifetime, request)
             .map(|source| source.id.clone());
-        let worktree = crate::domain::workflow::WorktreeInheritance::new(node.isolated)
-            .for_attempt(
-                self.runtime.repository_root.as_deref(),
-                &node_execution_id,
-                attempt,
-            )
-            .map_err(crate::domain::workflow::WorkflowError::invalid_state)?;
-        let inheritance = ConversationInheritance::for_call(lifetime, source, worktree);
+        let worktree =
+            crate::domain::workflow::WorktreeInheritance::new(placement.options.isolated)
+                .for_attempt(
+                    self.runtime.repository_root.as_deref(),
+                    &node_execution_id,
+                    attempt,
+                )
+                .map_err(crate::domain::workflow::WorkflowError::invalid_state)?;
+        let inheritance = ConversationInheritance::for_call(placement.lifetime, source, worktree);
         self.record_node_start_for_fanout_limit(node.kind_name());
         self.runtime.node_executions.push(RuntimeNodeExecution {
             inheritance,
+            placement,
             id: node_execution_id.clone(),
             execution_id: self.runtime.id.clone(),
             definition_id: node.id.clone(),
@@ -1802,22 +1849,30 @@ impl ExecutionTree {
         });
         facts.push(self.started_fact(&node_execution_id, timestamp)?);
         self.runtime.updated_at = timestamp;
-        Ok(())
+        Ok(placement)
     }
 
     /// 定義 `node` を親 `parent` の下で始める呼び出しが、会話を引き継ぐ相手を返す。相手が無ければ None を返す。
     ///
-    /// `lifetime` は、`node` を呼ぶ要素の会話を引き継ぐ範囲である。`request` が `StartFresh` のときは、
+    /// `lifetime` は、その呼び出しの要素の会話を引き継ぐ範囲である。`request` が `StartFresh` のときは、
     /// 前の会話を捨てるので、相手は無い。
-    /// `Inherit` のときは、`node` と同じ定義の ID を持ち、それより前に始めた NodeExecution のうち、範囲に入る
-    /// もの（`SessionLifetime::inherits_from`）を、新しい順に見る。Session を接続している最初のものを相手にする。
-    /// 相手を見つける前に `Fresh` の NodeExecution に行き着いたら、それより前は見ない。捨てた会話を、後の
-    /// attempt が拾わないためである。
+    /// `Inherit` のときは、`node` と同じ定義の ID を持ち、それより前に始めた NodeExecution を、新しい順に見る。
+    /// 置き場所は問わない。同じ定義を複数の Sequence に置いた定義では、別の Sequence の下の NodeExecution も見る。
+    /// そのうち、範囲に入るもの（`SessionLifetime::inherits_from`）だけを相手の候補にする。範囲に入るかは、
+    /// 前の NodeExecution の呼び出しの範囲（`RuntimeNodeExecution::placement` の `lifetime`）と、前の
+    /// NodeExecution が今回の呼び出しと同じ Sequence の同じ実行の中で始まったかで決まる。
+    /// - `Scoped` の呼び出しは、同じ Sequence の同じ実行の中の NodeExecution だけを候補にする。
+    /// - `Singleton` の呼び出しは、`Singleton` の要素から始めた NodeExecution だけを候補にする。`Transient` か
+    ///   `Scoped` の要素から始めた NodeExecution は、間に挟まっていても飛ばして、その前を見る。
+    ///
+    /// 候補のうち、Session を接続している最初のものを相手にする。
+    /// 相手を見つける前に、候補が `Fresh` の NodeExecution だったら、それより前は見ない。捨てた会話を、後の
+    /// attempt が拾わないためである。範囲に入らない NodeExecution は、`Fresh` でも、見るのを止めない。
     /// 前の NodeExecution が、今回の呼び出しと同じ Sequence の同じ実行の中で始まったかは、親の NodeExecution
-    /// （`ExecutionParentRef::parent_id`）が `parent` と同じかで決める。Sequence が実行し直されたときも、
-    /// 辺の行き先によって Sequence が自分の中でもう一度始まったときも、親の NodeExecution は別になる。
+    /// （`ExecutionParentRef::parent_id`）が `parent` と同じかで決める。Sequence が実行し直されたときは、
+    /// 親の NodeExecution は別になる。
     /// 会話を引き継がない呼び出し（`SessionLifetime::reuses_conversation` が偽）には、相手が無い。
-    /// Fanout の子、どの Sequence と Fanout の子でもない行き先の Node が当たる。`each` を書いた子とその下の
+    /// Fanout の子の呼び出しと、実行を始める Node の呼び出しが当たる。`each` を書いた子とその下の
     /// Node は、item ごと、Fanout の実行ごとに定義の ID が違うので、Fanout の別の実行と別の item の
     /// NodeExecution は相手にならない。
     fn conversation_source(
@@ -1841,7 +1896,7 @@ impl ExecutionTree {
             let same_sequence = parent
                 .zip(previous.parent.as_ref())
                 .is_some_and(|(current, prior)| current.parent_id == prior.parent_id);
-            if !lifetime.inherits_from(same_sequence) {
+            if !lifetime.inherits_from(previous.placement.lifetime, same_sequence) {
                 continue;
             }
             if self.connected_session(&previous.id).is_some() {
@@ -2003,7 +2058,7 @@ impl ExecutionTree {
 
     /// 合成子インスタンスの既定完了条件成立後の処遇。
     ///
-    /// 定義が `approval: true` なら承認待ちで停止し（`approved = true` で承認後の
+    /// `approval: true` を書いた要素の呼び出しなら承認待ちで停止し（`approved = true` で承認後の
     /// 続きを実行）、それ以外は成果を確定して親スコープへ前進を伝播する。
     /// 合成子の定義はスコープの `definition_id` で引き、イベントの `node_name` は定義の表示名、
     /// 親スコープへ渡す成果と前進は定義の ID で扱う。
@@ -2650,6 +2705,10 @@ impl ExecutionTree {
 
     /// 承認対象の解決。WaitingApproval のアクティブな NodeExecution を、
     /// 実行木上の位置に関係なく承認対象にできる。
+    ///
+    /// 対象の呼び出しが、`approval: true` を書いた要素の呼び出しでないとき
+    /// （`RuntimeNodeExecution::placement` の `options` の `approval` が偽）は、
+    /// `WorkflowError::UnauthorizedApprovalTarget`（`child does not declare approval: true`）で失敗する。
     fn resolve_approval_attempt_target(
         &self,
         node_name: &str,
@@ -2706,15 +2765,10 @@ impl ExecutionTree {
                 )),
             );
         }
-        let node = self.node_definition(&target.definition_id).ok_or_else(|| {
-            crate::domain::workflow::WorkflowError::validation(format!(
-                "Node '{node_name}' not found in workflow"
-            ))
-        })?;
-        if !node.requires_approval_completion() {
+        if !target.placement.options.approval {
             return Err(
                 crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-                    "node does not declare approval: true".to_string(),
+                    "child does not declare approval: true".to_string(),
                 ),
             );
         }
@@ -2806,9 +2860,12 @@ impl ExecutionTree {
     ///
     /// `node_name` は定義の表示名、`kind` は定義の種別である。
     /// 実行木が定義を持つときは、渡された表示名と種別が定義のものと違えば `DefinitionMismatch` で拒否する。
-    /// `inheritance` が、定義の会話を引き継ぐ範囲（`ResolvedNodeDefinition::conversation_lifetime`）の
+    /// `placement` は、この呼び出しの置き場所が決める扱いである。NodeExecution に持たせる
+    /// （`RuntimeNodeExecution::placement`）。実行木が定義を持つのに `placement` が None のとき
+    /// （親の定義に、この定義を指す要素が無い）と、`inheritance` が、`placement` の `lifetime` と、`options` の `isolated` の
     /// 呼び出しの NodeExecution が持てる値でないとき（[`ConversationInheritance::conforms_to`]）も、同じく拒否する。
-    /// 定義を読めない終わった実行木の再生では、記録の表示名と種別と `inheritance` をそのまま使う。
+    /// 定義を読めない終わった実行木の再生では、記録の表示名と種別と `inheritance` をそのまま使い、
+    /// NodeExecution は `CallPlacement::default()` を持つ。
     /// `inheritance` は、NodeExecution の会話と worktree の始まり方で、開始の事実が記録した値を渡す。
     /// worktree も、後を継ぐ相手も、ここでは決め直さない。どちらも NodeExecution を始める操作
     /// （`push_started_node`）が決めて、開始の事実に記録した値である。
@@ -2822,17 +2879,17 @@ impl ExecutionTree {
         parent: Option<ExecutionParentRef>,
         node_execution_id: NodeExecutionId,
         inheritance: ConversationInheritance,
+        placement: Option<crate::domain::workflow::CallPlacement>,
         timestamp: f64,
     ) -> Result<String, TransitionRejection> {
         if !self.is_active() {
             return Err(TransitionRejection::NotActive);
         }
         if self.runtime.workflow.as_ref().is_some_and(|w| {
-            w.node(&definition_id).is_none_or(|n| {
-                n.name != node_name
-                    || n.kind_name() != kind
-                    || !inheritance.conforms_to(n.conversation_lifetime(), n.is_isolated())
-            })
+            w.node(&definition_id)
+                .is_none_or(|n| n.name != node_name || n.kind_name() != kind)
+                || placement
+                    .is_none_or(|p| !inheritance.conforms_to(p.lifetime, p.options.isolated))
         }) {
             return Err(TransitionRejection::DefinitionMismatch);
         }
@@ -2847,6 +2904,7 @@ impl ExecutionTree {
         self.record_node_start_for_fanout_limit(kind);
         self.runtime.node_executions.push(RuntimeNodeExecution {
             inheritance,
+            placement: placement.unwrap_or_default(),
             id: id.clone(),
             execution_id: self.runtime.id.clone(),
             definition_id,
@@ -3640,7 +3698,7 @@ impl ExecutionTree {
         match self
             .node_definition(&execution.definition_id)
             .filter(|node| node.is_session())
-            .map(workflow_transition::decide_completion_disposition)
+            .map(|_| workflow_transition::decide_completion_disposition(execution.placement))
         {
             Some(workflow_transition::CompletionDisposition::Complete) => {
                 NodeCompletionHandshakeDecision::CompleteAuto
@@ -3723,7 +3781,8 @@ impl ExecutionTree {
 
     /// Command の実行結果を受け付け、NodeExecution を完了させて実行木を前進させる。
     ///
-    /// 定義が `approval: true` のときは、完了させずに承認待ちにする。
+    /// `approval: true` を書いた要素の呼び出しは、完了させずに承認待ちにする
+    /// （`workflow_transition::decide_completion_disposition`）。
     /// 記録する事実は、成果の事実（`ArtifactProduced`）を先頭に、承認待ちなら葉の決着の事実、
     /// 完了なら前進に伴う事実が続く。
     #[allow(clippy::too_many_arguments)]
@@ -3739,8 +3798,7 @@ impl ExecutionTree {
     ) -> Result<AppliedCommandOutput, CommandOutputRejection> {
         let requires_approval = self
             .node_execution(node_execution_id)
-            .and_then(|node| self.node_definition(&node.definition_id))
-            .map(workflow_transition::decide_completion_disposition)
+            .map(|node| workflow_transition::decide_completion_disposition(node.placement))
             == Some(workflow_transition::CompletionDisposition::RequestApproval);
         let _ = self.record_pending_result(
             node_execution_id,
@@ -4067,8 +4125,10 @@ impl ExecutionTree {
     /// NodeExecution は、開始の事実が記録した会話と worktree の始まり方（`inheritance`）で作る。
     /// worktree を定義から決め直さないので、記録した作業場所は、定義や repository の root が
     /// 読めなくても復元できる。
-    /// 記録した値が、定義を呼ぶ要素の会話を引き継ぐ範囲と合うかは、表示名と種別と同じく、定義があるときに確かめる
-    /// （[`ConversationInheritance::conforms_to`]）。
+    /// NodeExecution が持つ呼び出しの扱い（`RuntimeNodeExecution::placement`）は、親の定義の要素から引く
+    /// （[`Self::placement_under`]）。事実には無い。
+    /// 記録した値が、その扱いの会話を引き継ぐ範囲と `isolated` に合うかは、表示名と種別と同じく、定義があるときに
+    /// 確かめる（[`ConversationInheritance::conforms_to`]）。
     /// 後を継ぐ相手は、ここでは決め直さず、確かめ直しもしない。相手を決めるのは NodeExecution を
     /// 始める操作（`push_started_node`）だけで、開始の事実はその結果を記録したものである。
     /// Artifact を導く部分の集約には、相手の NodeExecution が無いこともある。
@@ -4090,6 +4150,7 @@ impl ExecutionTree {
             meta.attempt,
             started.parent.clone(),
             started.inheritance.clone(),
+            None,
             timestamp,
         )
     }
@@ -4140,8 +4201,11 @@ impl ExecutionTree {
         };
         let scope = self.scope(id).expect("fanout scope was just created");
         let isolated = self
-            .node_definition(&scope.definition_id)
-            .is_some_and(|node| node.is_isolated() && node.is_dynamic_fanout());
+            .node_execution(id)
+            .is_some_and(|node| node.placement.options.isolated)
+            && self
+                .node_definition(&scope.definition_id)
+                .is_some_and(ResolvedNodeDefinition::is_dynamic_fanout);
         if isolated
             && (parallel_ancestor
                 || std::iter::successors(scope.parent_scope_id.as_ref(), |parent| {
@@ -4159,7 +4223,10 @@ impl ExecutionTree {
     ///
     /// `node_name` は記録の表示名である。定義が読めるときは、NodeExecution の表示名に定義の表示名を使う。
     /// `inheritance` は、開始の事実が記録した会話と worktree の始まり方である。
-    /// 開始の事実の再生（[`Self::replay_started_fact`]）と、Artifact を導く葉の再生だけが使う。
+    /// `root_placement` は、`artifact_replay::ReplayedNodeStart::root_placement` に渡す値である。
+    /// 開始の事実の再生（[`Self::replay_started_fact`]）は None を、Artifact を導く葉の再生は、その葉の
+    /// 呼び出しの扱いを渡す。
+    /// 開始の事実の再生と、Artifact を導く葉の再生だけが使う。
     #[allow(clippy::too_many_arguments)]
     pub(in crate::domain::workflow) fn replay_node_started(
         &mut self,
@@ -4170,6 +4237,7 @@ impl ExecutionTree {
         attempt: u32,
         parent: Option<ExecutionParentRef>,
         inheritance: ConversationInheritance,
+        root_placement: Option<crate::domain::workflow::CallPlacement>,
         timestamp: f64,
     ) -> Result<(), String> {
         self.replay_node_start(
@@ -4181,6 +4249,7 @@ impl ExecutionTree {
                 attempt,
                 parent,
                 inheritance,
+                root_placement,
                 timestamp,
             },
             artifact_replay::ReplayScope::Recorded,
@@ -4200,12 +4269,15 @@ impl ExecutionTree {
             attempt,
             parent,
             inheritance,
+            root_placement,
             timestamp,
         } = start;
         let node = self.node_definition(definition_id).cloned();
+        let placement =
+            root_placement.or_else(|| self.placement_under(parent.as_ref(), definition_id));
         if self.runtime.repository_root.is_none()
             && inheritance.own_worktree().is_some()
-            && node.as_ref().is_some_and(|node| node.isolated)
+            && placement.is_some_and(|placement| placement.options.isolated)
         {
             return Err("isolated worktree requires a repository root".into());
         }
@@ -4300,6 +4372,7 @@ impl ExecutionTree {
             parent.clone(),
             node_execution_id.clone(),
             inheritance,
+            placement,
             timestamp,
         )
         .map_err(|reason| format!("node_started was rejected: {reason:?}"))?;

@@ -149,6 +149,8 @@ impl TryFrom<crate::domain::workflow::SequenceChild> for wire::ChildEntryDto {
     fn try_from(value: crate::domain::workflow::SequenceChild) -> Result<Self, String> {
         Ok(Self {
             name: Some(cv(value.name)?),
+            approval: value.approval,
+            isolated: value.isolated,
         })
     }
 }
@@ -158,6 +160,8 @@ impl TryFrom<crate::domain::workflow::FanoutChild> for wire::ChildEntryDto {
     fn try_from(value: crate::domain::workflow::FanoutChild) -> Result<Self, String> {
         Ok(Self {
             name: Some(cv(value.name)?),
+            approval: value.approval,
+            isolated: value.isolated,
         })
     }
 }
@@ -527,8 +531,6 @@ impl TryFrom<crate::domain::workflow::NodeDefinition> for wire::NodeDefinitionDt
             sequence: value.sequence().cloned().map(cv).transpose()?,
             artifact: value.artifact().map(str::to_owned).map(cv).transpose()?,
             input: Some(cv(value.input.clone())?),
-            approval: value.approval,
-            isolated: value.isolated,
         })
     }
 }

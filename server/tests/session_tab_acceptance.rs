@@ -1213,7 +1213,7 @@ async fn test_作業ツリーの削除_再作成後に実行木は戻らず一�
 async fn test_実行木の購読_進行中の各nodeの状態を返す() {
     // Given
     let host = Host::new().await;
-    let execution = host.workflow("  main: {sequence: {children: [{build: {next: review}}, {review: {next: exit}}]}}\n  build: {command: {run: 'printf built'}}\n  review:\n    command: {run: printf reviewed}\n    approval: true\n").await;
+    let execution = host.workflow("  main: {sequence: {children: [{build: {next: review}}, {review: {approval: true, next: exit}}]}}\n  build: {command: {run: 'printf built'}}\n  review:\n    command: {run: printf reviewed}\n").await;
     let mut stream =
         subscribe_state(&host.socket, "workflow-execution", vec![execution.clone()]).await;
     let state = expect_state(&mut stream, "review waiting for approval", |v| {

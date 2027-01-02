@@ -5,20 +5,21 @@ nodes:
     sequence:
       children:
       - build:
+          approval: true
           next: dispatch
       - dispatch:
+          approval: true
           next: review
       - review:
+          approval: true
           next: exit
   build:
     command:
       run: printf build
-    approval: true
   dispatch:
     fanout:
       children:
       - worker
-    approval: true
   worker:
     command:
       run: printf work
@@ -28,4 +29,3 @@ nodes:
       prompts:
         user:
         - review
-    approval: true

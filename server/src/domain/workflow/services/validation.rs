@@ -100,14 +100,15 @@ pub fn validate_workflow_shape(workflow: &WorkflowDefinitionContent) -> Result<(
 /// - `ReservedName`: Node 名、input のパラメータ名、Contract 名に予約語を使った。Artifact の Contract の
 ///   直下に予約された field（すべての Node の `worktree`、Command の `ok`・`exit_code`・`stdout`・
 ///   `stderr`・`duration`）を宣言した。
-/// - `DuplicateName`: 同じ名前の Node が複数ある。同じ Sequence か Fanout の children に、同じ Node を
+/// - `DuplicateName`: 同じ名前の Node が複数ある。1 つの Sequence か Fanout の children に、同じ Node を
 ///   複数回置いた。
 ///
 /// 参照の解決（`UnresolvedReference`）:
 /// - children の要素が、`nodes` に無い Node を指す。
 /// - 辺の行き先（`next`、`pass`、`fail`、`cases` の値、`default`、`loop_guard` の `on_exhausted`）が、
-///   同じ Sequence の子でも、どの Sequence と Fanout の子でもない Node でも、`exit` でもない。`nodes` に無い
-///   名前と、別の Sequence か Fanout の子の Node が、これに当たる。
+///   その要素と同じ children に名前がある Node でも、`exit` でもない。`nodes` に無い名前、どの Sequence と
+///   Fanout の子でもない Node、別の Sequence か Fanout の子の Node、その Sequence 自身、その Sequence を
+///   含む Sequence が、これに当たる。
 /// - `check` と `match` が、その子の Node の Artifact 以外を指す。指す先が、`check` では boolean の field、
 ///   `match` では string の列挙の field でない。`cases` のキーが列挙の値に無い。`required` でない field は
 ///   指せる。値が無いときの行き先は、`fail` と `default` が決める。
@@ -119,33 +120,39 @@ pub fn validate_workflow_shape(workflow: &WorkflowDefinitionContent) -> Result<(
 ///   input と、`each` を書いた子に限って `item` である。その子自身の Artifact を指す供給元、兄弟の Node と
 ///   親の input の両方に一致する供給元、Contract から辿れない field、子が宣言していない input への配線も、
 ///   この誤りである。供給元の型が配線先の input の Contract と合うかは、`item` のほかは確かめない。
+/// - `check`、`match`、`inputs` の供給元が、Artifact の予約キー `worktree` を、`isolated: true` を書いて
+///   いない要素の Node の Artifact から指す。`worktree` を辿れるかは、参照が経由する親の、その子の要素の
+///   `isolated` で決まる（`reference::resolve_node_field_path`）。同じ Node でも、置き場所ごとに違う。
 /// - `env` が、Command が宣言した input か、その Contract から辿れる field を指さない。
 /// - `artifact` と `input` の Contract、Contract の array の要素が、`schemas` に無い名前を指す。
-/// - `main` から、children と辺の行き先を辿って到達できない Node がある。同じ Node を複数の Sequence か
-///   Fanout の子にした。`main` を子にした。Sequence か Fanout が、children を通じて自分自身を含む。
-///   辺の行き先を通じて自分自身を含む Sequence（`main` の子が `main` を行き先にした定義など）は、誤りに
-///   しない。
+/// - Sequence か Fanout が、children を辿って自分自身に戻る（[`validate_containment_cycles`]）。辿る段の数に
+///   よらない。`main` から届かない Node だけで作る循環も、誤りである。
 /// - `lifetime: singleton` の要素が、実行木全体で 1 つの会話にならない場所にある
 ///   （[`validate_singleton_reach`]）。`each` を書いた Fanout の子の下にある要素と、同じ Fanout の異なる
-///   2 つの子の下から届く要素が、これに当たる。`lifetime` が `scoped` か `transient` の要素と、`lifetime` を
-///   書いていない要素は、誤りにしない。
+///   2 つの子の下にある、同じ Session を呼ぶ要素が、これに当たる。`lifetime` が `scoped` か `transient` の
+///   要素と、`lifetime` を書いていない要素は、誤りにしない。
 ///
 /// 配線の無い input（`UnwiredInput`）:
 /// - Sequence の子と Fanout の子が宣言した input のうち、children の要素の `inputs` に無いものがある。
-///   input が 1 つだけの子にも、`each` を書いた子にも、例外は無い。
-/// - どの Sequence と Fanout の子でもない行き先の Node が、input を宣言した。この Node は children の要素を
-///   持たないので、配線を書けない。
+///   input が 1 つだけの子にも、`each` を書いた子にも、例外は無い。同じ Node を複数の親に置いた定義では、
+///   置き場所の要素ごとに確かめる。
 ///
 /// 型のうち、ここで確かめるもの:
 /// - `UnknownField`: Session でない Node（Command、Sequence、Fanout）を指す Sequence の子の要素に
 ///   `lifetime` を書いた（[`validate_child_lifetime`]）。書いた値が `transient` でも、誤りである。
-///   Session の宣言と Fanout の子の要素に書いた `lifetime`、候補に無い `lifetime` の値は、定義を読む側が
-///   検出し、ここには届かない。
+///   Session の宣言と Fanout の子の要素に書いた `lifetime`、候補に無い `lifetime` の値、Node の宣言に書いた
+///   `approval` と `isolated` は、定義を読む側が検出し、ここには届かない。
 /// - `MissingField`: `main` の Node が無い。
 /// - `InvalidValue`: `nodes` が空である。Sequence か Fanout の `children` が空である。Command の `run` が
 ///   空である。Node の数が `MAX_NODES_PER_WORKFLOW` を超える。Fanout の children の数が
 ///   `MAX_FANOUT_CHILDREN` を超える。Session か Command の `artifact` の Contract が object でない。
 ///   Contract の宣言が規則（`required` の field が `properties` にある、列挙値が空でない）に合わない。
+///
+/// 誤りにしないもの:
+/// - 同じ Node を、複数の Sequence と Fanout の children に置いた。置き場所の数は確かめない。
+/// - `main` から children を辿って届かない Node を宣言した。届かない Node の宣言も、届く Node の宣言と同じ
+///   検査を受け、同じ誤りを返す。届くかどうかは、どの検査でも見ない。
+/// - `main` を子にした。循環にならなければ、誤りは無い。
 ///
 /// workflow 名の誤り、`nodes` が空の誤り、`main` が無い誤り、Node 名の重複があるときは、後の検査の前提が
 /// 崩れるので、その誤りだけを返す。Contract の宣言と指定の誤りは、合わせて最初に見つけた 1 件だけを返す。
@@ -153,6 +160,9 @@ pub fn validate_workflow_shape(workflow: &WorkflowDefinitionContent) -> Result<(
 ///
 /// Sequence の辺の形は確かめない。先頭の子から `next` と `on_exhausted` を辿って届かない子と、
 /// `loop_guard` を書いた子が無いループは、誤りにしない。
+///
+/// 誤りは、次の順に並べる。Contract の誤り、`nodes` の順の Node ごとの誤り（名前、input、種類ごとの設定、
+/// children の要素）、`nodes` の順の Sequence ごとの辺の誤り、含む関係の循環の誤り、`singleton` の誤り。
 pub fn validate_all(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError> {
     if let Err(error) = validate_name(&workflow.name) {
         return vec![error];
@@ -186,8 +196,8 @@ pub fn validate_all(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError
         .err()
         .into_iter()
         .collect::<Vec<_>>();
-    let mut owners = HashMap::new();
     for node in &workflow.nodes {
+        let mut placed = HashSet::new();
         let mut report = |kind, field: String, message: String| {
             errors.push(
                 ValidationError::new(kind, message)
@@ -245,7 +255,7 @@ pub fn validate_all(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError
                         &c.name,
                         &c.inputs,
                         c.each.as_ref(),
-                        &mut owners,
+                        &mut placed,
                         &mut report,
                     );
                 }
@@ -265,7 +275,7 @@ pub fn validate_all(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError
                         &c.name,
                         &c.inputs,
                         None,
-                        &mut owners,
+                        &mut placed,
                         &mut report,
                     );
                     validate_child_lifetime(workflow, c, &mut report);
@@ -276,7 +286,7 @@ pub fn validate_all(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError
     }
     for node in &workflow.nodes {
         if let Some(seq) = node.sequence() {
-            validate_edges(workflow, seq, &owners, &mut |kind, field, message| {
+            validate_edges(workflow, seq, &mut |kind, field, message| {
                 errors.push(
                     ValidationError::new(kind, message)
                         .node(&node.name)
@@ -285,30 +295,9 @@ pub fn validate_all(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError
             });
         }
     }
-    let (links, destinations) = workflow_links(workflow, &owners);
+    let links = child_links(workflow);
+    errors.extend(validate_containment_cycles(workflow, &links));
     errors.extend(validate_singleton_reach(workflow, &links));
-    let reachable = reachable_nodes(&workflow.entry, &links);
-    for node in &workflow.nodes {
-        if destinations.contains(node.name.as_str()) {
-            for name in node.input_parameter_names() {
-                errors.push(
-                    ValidationError::new(UnwiredInput, format!("unwired input '{name}'"))
-                        .node(&node.name)
-                        .field("input"),
-                );
-            }
-        }
-        if !reachable.contains(node.name.as_str()) {
-            errors.push(
-                ValidationError::new(
-                    UnresolvedReference,
-                    format!("node '{}' unreachable from main", node.name),
-                )
-                .node(&node.name)
-                .field("nodes"),
-            )
-        }
-    }
     errors
 }
 fn unresolved(value: &str) -> String {
@@ -419,40 +408,43 @@ fn input_schema<'a>(
         .map_err(|_| ())
 }
 type Report<'a> = dyn FnMut(DefinitionErrorKind, String, String) + 'a;
+/// 親 `parent` の children の要素 1 つを確かめ、誤りを `report` に渡す。
+///
+/// `name` は要素が指す Node の名前、`inputs` と `each` は要素に書いた値である。`placed` は、同じ `parent` の
+/// children の、これより前の要素が指した名前で、ここで `name` を足す。親ごとに空から始める。
+/// field は、どれも `children.<name>` か、その下である。
+/// - `placed` に `name` がすでにあれば、`DuplicateName`（`duplicate child '<name>'`）。1 つの children に同じ
+///   名前を 2 回書いた誤りである。ほかの Sequence か Fanout の children に同じ名前があることは、見ない。
+/// - `name` の Node が `nodes` に無ければ、`UnresolvedReference`（`unresolved reference '<name>'`）を渡して、
+///   残りを確かめない。`name` が `main` でも、`parent` 自身でも、ここでは誤りにしない。children を辿って
+///   自分に戻る誤りは、[`validate_containment_cycles`] が返す。
+/// - `each` が、`parent` の input か、その field の配列を指さなければ、`UnresolvedReference`。参照の書き方が
+///   識別子の規則に合わなければ、`InvalidIdentifier`。field は `children.<name>.each` である。
+/// - 子が宣言した input のうち、`inputs` に無いものごとに、`UnwiredInput`（`unwired input '<input>'`、field は
+///   `children.<name>.inputs`）。
+/// - `inputs` の供給元ごとに、その場所で使える値を指さなければ、`UnresolvedReference`（field は
+///   `children.<name>.inputs.<input>`）。使える値は、[`validate_all`] の `inputs` の項のとおりである。
+///   同じ Sequence の兄弟の Node の Artifact を指す供給元は、`parent` の、その兄弟の要素の `isolated` を
+///   渡して辿る（`reference::resolve_node_field_path`）。兄弟の要素に `isolated: true` を書いていなければ、
+///   予約キー `worktree` は辿れない。
 fn validate_child<'a>(
     wf: &WorkflowDefinitionContent,
     parent: &'a NodeDefinition,
     name: &'a str,
     inputs: &[(String, ValueRef)],
     each: Option<&ValueRef>,
-    owners: &mut HashMap<&'a str, &'a str>,
+    placed: &mut HashSet<&'a str>,
     report: &mut Report<'_>,
 ) {
     let field = format!("children.{name}");
-    if name == parent.name && name != wf.entry {
+    if !placed.insert(name) {
         report(
-            UnresolvedReference,
-            field,
-            format!("child '{name}' contains itself"),
+            DuplicateName,
+            field.clone(),
+            format!("duplicate child '{name}'"),
         );
-        return;
     }
-    if let Some(owner) = owners.insert(name, &parent.name) {
-        if owner == parent.name {
-            report(
-                DuplicateName,
-                field.clone(),
-                format!("duplicate child '{name}'"),
-            )
-        } else {
-            report(
-                UnresolvedReference,
-                field.clone(),
-                format!("shared child '{name}'"),
-            )
-        }
-    }
-    let Some(child) = wf.node_by_name(name).filter(|_| name != wf.entry) else {
+    let Some(child) = wf.node_by_name(name) else {
         report(UnresolvedReference, field, unresolved(name));
         return;
     };
@@ -510,23 +502,24 @@ fn validate_child<'a>(
                             .is_ok_and(|actual| expected.is_none_or(|e| e == actual.schema))
                     })
             }
-            root if parent
-                .sequence()
-                .is_some_and(|seq| seq.child(root).is_some()) =>
-            {
-                root != name
-                    && parent.input_parameter(root).is_none()
-                    && wf
-                        .node_by_name(root)
-                        .is_some_and(|n| reference::resolve_node_field_path(wf, n, &path).is_ok())
-            }
-            root => input_schema(wf, parent, root, &path).is_ok(),
+            root => match parent.sequence().and_then(|seq| seq.child(root)) {
+                Some(sibling) => {
+                    root != name
+                        && parent.input_parameter(root).is_none()
+                        && wf.node_by_name(root).is_some_and(|n| {
+                            reference::resolve_node_field_path(wf, n, sibling.isolated, &path)
+                                .is_ok()
+                        })
+                }
+                None => input_schema(wf, parent, root, &path).is_ok(),
+            },
         };
         if target.is_none() || !valid {
             report(UnresolvedReference, location, unresolved(r.raw()))
         }
     }
 }
+
 /// Sequence の子の要素 `child` に書いた `lifetime` が、その要素に書けるかを確かめる。
 ///
 /// `lifetime` を書けるのは、Session を指す要素だけである。`lifetime` を書いた要素（`SequenceChild::lifetime`
@@ -555,29 +548,75 @@ fn validate_child_lifetime(
     }
 }
 
+/// Sequence か Fanout の children の要素のうち、children を辿って、その要素を持つ Node に戻るものの誤りを返す。
+///
+/// `links` は、Node の名前から、その Node の children の要素が指す Node の名前を引く表である
+/// （[`child_links`]）。
+/// Sequence か Fanout の Node `N` の children の要素ごとに、要素が指す Node から `links` を辿って `N` に
+/// 届けば、誤りを 1 件返す。要素が `N` 自身を指す場合を含む。辿る段の数によらない。
+/// `main` から届くかは見ない。`main` から届かない Node だけで作る循環も、誤りである。`main` を指す要素は、
+/// ほかの要素と同じに扱う。`main` から届く Node の children に `main` を書くと、`main` からその Node に
+/// 届くので、誤りになる。`main` から届かない Node の children に `main` を書いても、循環にならなければ、
+/// 誤りは無い。
+/// 誤りの種類は `UnresolvedReference`、Node は `N`、field は `children.<子の名前>`、文言は
+/// `child '<子の名前>' contains itself` である。`<子の名前>` は、要素が指す Node の名前である。
+/// 循環の上にある要素ごとに 1 件を、`nodes` の順、children の順に返す。`nodes` に無い Node を指す要素には、
+/// 誤りを返さない。その誤りは、[`validate_child`] が報告する。
+/// 同じ Node は 1 度だけ辿る。循環があっても、辿り終わる。
+fn validate_containment_cycles<'a>(
+    wf: &'a WorkflowDefinitionContent,
+    links: &HashMap<&'a str, Vec<&'a str>>,
+) -> Vec<ValidationError> {
+    let mut errors = Vec::new();
+    let mut reachable = HashMap::new();
+    for node in &wf.nodes {
+        for &child in &links[node.name.as_str()] {
+            if reachable
+                .entry(child)
+                .or_insert_with(|| reachable_nodes(child, links))
+                .contains(node.name.as_str())
+            {
+                errors.push(
+                    ValidationError::new(
+                        UnresolvedReference,
+                        format!("child '{child}' contains itself"),
+                    )
+                    .node(&node.name)
+                    .field(format!("children.{child}")),
+                );
+            }
+        }
+    }
+    errors
+}
+
 /// `lifetime: singleton` の要素のうち、実行木全体で 1 つの会話にならない場所にあるものの誤りを返す。
 ///
-/// `singleton` は、実行木全体で 1 つの会話を引き継ぐ。並列に動く枝から同じ会話を使う定義と、`each` の
-/// 要素ごとに会話が分かれる定義は、そうならないので誤りにする。
+/// `singleton` は、同じ実行木の中で、同じ Session を `singleton` で呼んだ呼び出しの会話を、置き場所に
+/// よらずに引き継ぐ。並列に動く枝から同じ会話を使う定義と、`each` の要素ごとに会話が分かれる定義は、
+/// そうならないので誤りにする。
 /// 判定は、定義の構造だけで決める。辺の分岐でその要素に進まない場合があることも、`each` の指す配列の
-/// 要素の数も見ない。
+/// 要素の数も、`main` から届くかも見ない。
 ///
-/// Node から「辿る」とは、その Node 自身から始めて、children の要素が指す Node と、辺の行き先のうち
-/// どの Sequence と Fanout の子でもない Node へ進むことを、繰り返すことである。`links` は、Node の名前から、
-/// その Node から 1 度で進める Node の名前を引く表である（[`workflow_links`]）。`main` から届かない Node の
-/// 検査と同じ表を受け取り、ここでは作らない。
-/// 同じ Node は 1 度だけ辿る。辺の行き先を通じて自分自身を含む Sequence があっても、辿り終わる。
+/// Node から「辿る」とは、その Node 自身から始めて、children の要素が指す Node へ進むことを、繰り返す
+/// ことである。`links` は、Node の名前から、その Node の children の要素が指す Node の名前を引く表である
+/// （[`child_links`]）。含む関係の循環の検査と同じ表を受け取り、ここでは作らない。
+/// 同じ Node は 1 度だけ辿る。children を辿って自分に戻る定義でも、辿り終わる。
+/// 1 つの Sequence を複数の親に置いた定義では、置き場所のどれか 1 つから辿って届けば、届くと数える。
 ///
-/// `lifetime` が `singleton` の要素を持つ Sequence ごとに、次の 2 つを確かめる。誤りは、要素ごとに、
-/// 当たった規則 1 つにつき 1 件である。
-/// - `each` を書いた Fanout の子から辿って、その Sequence に届く。その Sequence 自身が `each` を書いた子で
-///   ある場合を含む。文言は `singleton '<子の名前>' is under each` である。
-/// - 同じ Fanout の異なる 2 つの子のどちらから辿っても、その Sequence に届く。子がその Sequence 自身で
-///   ある場合を含む。どの Sequence と Fanout の子でもない Sequence を、Fanout の異なる子の下から行き先に
-///   した定義が当たる。文言は `singleton '<子の名前>' is under parallel fanout children` である。
+/// `lifetime` が `singleton` の要素ごとに、次の 2 つを確かめる。`S` は、その要素を持つ Sequence である。
+/// 誤りは、要素ごとに、当たった規則 1 つにつき 1 件である。
+/// - `each` を書いた Fanout の子から辿って、`S` に届く。`S` 自身が `each` を書いた子である場合を含む。
+///   文言は `singleton '<子の名前>' is under each` である。
+/// - 同じ Fanout の異なる 2 つの子があって、片方から辿って `S` に届き、もう片方から辿って、同じ Node を
+///   `singleton` で呼ぶ要素を持つ Sequence に届く。もう片方から届く Sequence は、`S` 自身でも、別の
+///   Sequence でもよい。2 つの子のどちらから辿っても `S` に届く定義と、同じ Session を `singleton` で呼ぶ
+///   2 つの要素が、別々の Sequence にあって、同じ Fanout の異なる子の下にある定義が当たる。
+///   文言は `singleton '<子の名前>' is under parallel fanout children` である。
 ///
-/// どちらも、種類は `UnresolvedReference`、Node はその要素を持つ Sequence、field は
+/// どちらも、種類は `UnresolvedReference`、Node は `S`、field は
 /// `children.<子の名前>.lifetime` である。`<子の名前>` は、要素が指す Node の名前である。
+/// 誤りは、`nodes` の順、children の順に返す。1 つの要素が両方の規則に当たるときは、`each` の誤りを先に返す。
 /// `lifetime` が `scoped` か `transient` の要素と、`lifetime` を書いていない要素には、誤りを返さない。
 fn validate_singleton_reach<'a>(
     wf: &'a WorkflowDefinitionContent,
@@ -600,25 +639,37 @@ fn validate_singleton_reach<'a>(
     let mut under_each = HashSet::new();
     let mut parallel = HashSet::new();
     for fanout in wf.nodes.iter().filter_map(NodeDefinition::fanout) {
-        let mut visited = HashSet::new();
+        let mut branches = HashMap::<_, HashMap<_, Vec<_>>>::new();
         for child in &fanout.children {
-            for name in reachable_nodes(&child.name, links) {
-                if child.each.is_some() {
-                    under_each.insert(name);
-                }
-                if !visited.insert(name) {
-                    parallel.insert(name);
+            let reachable = reachable_nodes(&child.name, links);
+            for &(sequence, session) in &singletons {
+                if reachable.contains(sequence.as_str()) {
+                    if child.each.is_some() {
+                        under_each.insert(sequence);
+                    }
+                    branches
+                        .entry(session)
+                        .or_default()
+                        .entry(&child.name)
+                        .or_default()
+                        .push((sequence, session));
                 }
             }
+        }
+        for children in branches.into_values().filter(|children| children.len() > 1) {
+            parallel.extend(children.into_values().flatten());
         }
     }
     let mut errors = Vec::new();
     for (sequence, child) in singletons {
-        for (nodes, reason) in [
-            (&under_each, "each"),
-            (&parallel, "parallel fanout children"),
+        for (applies, reason) in [
+            (under_each.contains(sequence), "each"),
+            (
+                parallel.contains(&(sequence, child)),
+                "parallel fanout children",
+            ),
         ] {
-            if nodes.contains(sequence.as_str()) {
+            if applies {
                 errors.push(
                     ValidationError::new(
                         UnresolvedReference,
@@ -655,36 +706,40 @@ fn edge_targets(child: &crate::domain::workflow::SequenceChild) -> impl Iterator
         .filter_map(|t| t.node())
 }
 
-fn workflow_links<'a>(
-    workflow: &'a WorkflowDefinitionContent,
-    owners: &HashMap<&str, &str>,
-) -> (HashMap<&'a str, Vec<&'a str>>, HashSet<&'a str>) {
-    let mut links = HashMap::new();
-    let mut destinations = HashSet::new();
-    for node in &workflow.nodes {
-        let mut targets = Vec::new();
-        if let Some(seq) = node.sequence() {
-            for child in &seq.children {
-                targets.push(child.name.as_str());
-                for target in edge_targets(child).filter(|name| !owners.contains_key(name)) {
-                    targets.push(target);
-                    destinations.insert(target);
-                }
-            }
-        } else if let Some(fan) = node.fanout() {
-            targets.extend(fan.children.iter().map(|c| c.name.as_str()));
-        }
-        links.insert(node.name.as_str(), targets);
-    }
-    (links, destinations)
+/// Node の名前から、その Node の children の要素が指す Node の名前を引く表を返す。
+///
+/// 表は、`nodes` の Node の名前を全部持つ。Sequence と Fanout の値は、children の順の、要素が指す名前である。
+/// Session と Command の値は空である。辺の行き先は入れない。行き先は、同じ children の Node だからである。
+/// `nodes` に無い名前を指す要素の名前も、そのまま入れる。
+fn child_links(workflow: &WorkflowDefinitionContent) -> HashMap<&str, Vec<&str>> {
+    workflow
+        .nodes
+        .iter()
+        .map(|node| {
+            let children = if let Some(seq) = node.sequence() {
+                seq.children.iter().map(|c| c.name.as_str()).collect()
+            } else if let Some(fan) = node.fanout() {
+                fan.children.iter().map(|c| c.name.as_str()).collect()
+            } else {
+                Vec::new()
+            };
+            (node.name.as_str(), children)
+        })
+        .collect()
 }
 
-fn validate_edges(
-    wf: &WorkflowDefinitionContent,
-    spec: &SequenceSpec,
-    owners: &HashMap<&str, &str>,
-    report: &mut Report<'_>,
-) {
+/// Sequence `spec` の子の要素ごとに、分岐の参照と辺の行き先を確かめ、誤りを `report` に渡す。
+///
+/// field は、どれも `children.<子の名前>.next` である。
+/// - `check` と `match` の参照が、その子の Node の Artifact の field を指さなければ、`UnresolvedReference`
+///   （`unresolved reference '<参照>'`）。`check` は boolean の field、`match` は string の列挙の field で、
+///   `cases` のキーが列挙の値に全部あることを求める。Artifact は、その要素の `isolated` を渡して辿る
+///   （`reference::resolve_node_field_path`）。参照の書き方が識別子の規則に合わなければ、`InvalidIdentifier`。
+/// - 辺の行き先（`next`、`pass`、`fail`、`cases` の値、`default`、`loop_guard` の `on_exhausted`）の名前ごとに、
+///   `spec` の children にその名前の要素が無ければ、`UnresolvedReference`（`unresolved reference '<名前>'`）。
+///   `exit` は確かめない。`nodes` に宣言があるかは見ない。`nodes` に無い名前も、宣言があって `spec` の子で
+///   ない Node の名前も、同じ誤りである。
+fn validate_edges(wf: &WorkflowDefinitionContent, spec: &SequenceSpec, report: &mut Report<'_>) {
     for c in &spec.children {
         let field = format!("children.{}.next", c.name);
         let source = match &c.next {
@@ -697,7 +752,9 @@ fn validate_edges(
                 let resolved = wf
                     .node_by_name(&c.name)
                     .filter(|_| r.root() == c.name)
-                    .and_then(|node| reference::resolve_node_field_path(wf, node, &path).ok());
+                    .and_then(|node| {
+                        reference::resolve_node_field_path(wf, node, c.isolated, &path).ok()
+                    });
                 use reference::ResolvedNodeField::Leaf;
                 let valid = match (&c.next, resolved) {
                     (
@@ -732,9 +789,7 @@ fn validate_edges(
         }
 
         for name in edge_targets(c) {
-            if wf.node_by_name(name).is_none()
-                || (owners.contains_key(name) && spec.child(name).is_none())
-            {
+            if spec.child(name).is_none() {
                 report(UnresolvedReference, field.clone(), unresolved(name))
             }
         }

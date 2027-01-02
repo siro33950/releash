@@ -61,7 +61,6 @@ local work = r.schema.object{
 local plan = r.session{
   name = 'plan', provider = 'claude', permission = 'read-only',
   prompts = { user = { 'facets/instructions/builtin-plan.md' } },
-  approval = c.approval,
   input = { r.input('goal'), r.input('evidence'), r.input('design') }, artifact = work
 }
 local implement = r.session{
@@ -89,7 +88,7 @@ local main = r.sequence{ children = {
   r.child{ node = design, lifetime = 'scoped', inputs = { goal = analyze.summary, evidence = investigate.summary }, next = choose_implement },
   r.child{ node = choose_implement, inputs = { selected = analyze.implement },
     next = { check = choose_implement.run, pass = plan, fail = choose_verify } },
-  r.child{ node = plan, lifetime = 'scoped', inputs = { goal = analyze.summary, evidence = investigate.summary, design = design.summary }, next = implement },
+  r.child{ node = plan, approval = c.approval, lifetime = 'scoped', inputs = { goal = analyze.summary, evidence = investigate.summary, design = design.summary }, next = implement },
   r.child{ node = implement, lifetime = 'scoped', inputs = { task = plan.summary, failures = verify.feedback, findings = correctness.feedback },
     loop_guard = c.guard(), next = verify },
   r.child{ node = verify, inputs = { goal = analyze.summary, criteria = plan.criteria },
@@ -97,7 +96,7 @@ local main = r.sequence{ children = {
   r.child{ node = correctness, inputs = { goal = analyze.summary, plan = plan.summary },
     next = c.outcome(correctness, implement) },
   c.acceptance(correctness),
-  r.child{ node = c.unresolved, next = r.exit },
+  r.child{ node = c.unresolved, approval = c.approval, next = r.exit },
   -- 実装を選ばなかった依頼では、指摘があってもコードを変更しない。
   r.child{ node = choose_verify, inputs = { selected = analyze.verify },
     next = { check = choose_verify.run, pass = verify_only, fail = choose_correctness } },

@@ -605,49 +605,42 @@ fn test_停止の再生_活動を持たない旧形式は指示待ちになる()
 }
 
 #[test]
-fn test_保存した会話の範囲_省略は毎回新規とし旧宣言と未知の値を拒否する() {
+fn test_呼び出しの保存_承認と隔離と会話の範囲を復元し不正な値を拒否する() {
     use crate::domain::workflow::SessionLifetime;
-    // Given
-    let session = serde_json::json!({"session":{"provider":"codex"}});
-    // When
-    let omitted = serde_json::from_value::<ResolvedNodeKind>(session.clone()).unwrap();
-    // Then
-    assert!(matches!(
-        omitted,
-        ResolvedNodeKind::Session {
-            conversation_lifetime: SessionLifetime::Transient,
-            ..
-        }
-    ));
     for lifetime in [
         SessionLifetime::Transient,
         SessionLifetime::Scoped,
         SessionLifetime::Singleton,
     ] {
         // Given
-        let mut stored = session.clone();
-        stored["session"]["conversation_lifetime"] = serde_json::json!(lifetime.as_str());
+        let placement = CallPlacement {
+            lifetime,
+            options: PlacementOptions {
+                approval: true,
+                isolated: false,
+            },
+        };
         // When
-        let kind = serde_json::from_value::<ResolvedNodeKind>(stored).unwrap();
-        let encoded = serde_json::to_value(&kind).unwrap();
+        let mut stored = serde_json::to_value(placement).unwrap();
         // Then
-        assert!(
-            matches!(kind, ResolvedNodeKind::Session { conversation_lifetime, .. } if conversation_lifetime == lifetime)
-        );
+        assert_eq!(stored["lifetime"], lifetime.as_str());
         assert_eq!(
-            encoded["session"]["conversation_lifetime"],
-            lifetime.as_str()
+            serde_json::from_value::<CallPlacement>(stored.clone()).unwrap(),
+            placement
         );
-    }
-    for (key, value) in [
-        ("lifetime", "singleton"),
-        ("conversation_lifetime", "forever"),
-    ] {
         // Given
-        let mut invalid = session.clone();
-        invalid["session"][key] = serde_json::json!(value);
+        stored["lifetime"] = serde_json::json!("forever");
         // When
-        let result = serde_json::from_value::<ResolvedNodeKind>(invalid);
+        let invalid = serde_json::from_value::<CallPlacement>(stored);
+        // Then
+        assert!(invalid.is_err());
+    }
+    for key in ["lifetime", "conversation_lifetime"] {
+        // Given
+        let mut session = serde_json::json!({"session":{"provider":"codex"}});
+        session["session"][key] = serde_json::json!("singleton");
+        // When
+        let result = serde_json::from_value::<ResolvedNodeKind>(session);
         // Then
         assert!(result.is_err());
     }

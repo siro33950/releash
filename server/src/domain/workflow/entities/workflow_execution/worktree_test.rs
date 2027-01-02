@@ -79,17 +79,17 @@ pub(crate) fn complete(
 #[test]
 fn test_隔離実行_sequence準備完了後だけchildを始めsharedと省略は親を継承する() {
     // Given
-    let mut execution = execution({
-        use crate::domain::workflow::*;
-        fixture::workflow(
-            "isolated",
-            vec![
-                NodeDefinition {
-                    isolated: true,
-                    ..fixture::sequence(
+    let mut execution = execution(fixture::placed(
+        {
+            fixture::workflow(
+                "isolated",
+                vec![
+                    fixture::sequence(
                         "main",
                         vec![
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "first".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -99,6 +99,8 @@ fn test_隔離実行_sequence準備完了後だけchildを始めsharedと省略�
                                 ),
                             },
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "second".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -108,16 +110,15 @@ fn test_隔離実行_sequence準備完了後だけchildを始めsharedと省略�
                                 ),
                             },
                         ],
-                    )
-                },
-                fixture::codex_session("first"),
-                NodeDefinition {
-                    isolated: false,
-                    ..fixture::command("second", "true")
-                },
-            ],
-        )
-    });
+                    ),
+                    fixture::codex_session("first"),
+                    fixture::command("second", "true"),
+                ],
+            )
+        },
+        false,
+        true,
+    ));
     let mut ids = ids();
 
     // When
@@ -133,7 +134,7 @@ fn test_隔離実行_sequence準備完了後だけchildを始めsharedと省略�
         .to_string();
 
     // Then
-    assert_eq!(execution.node_executions.len(), 1);
+    assert_eq!(execution.node_executions.len(), 2);
     assert_eq!(
         execution.parent_worktree_path(root.node_execution_id()),
         Some("/repo-root-worktrees/development")
@@ -206,32 +207,32 @@ fn test_隔離実行_sequence準備完了後だけchildを始めsharedと省略�
 fn test_隔離実行_fanout本体は単一環境を共有し隔離childはslotごとの環境を持つ() {
     // Given
     for isolated_children in [false, true] {
-        let mut execution = execution({
-            use crate::domain::workflow::*;
-            fixture::workflow(
-                "isolated",
-                vec![
-                    NodeDefinition {
-                        isolated: true,
-                        ..fixture::fanout(
+        let mut execution = execution(fixture::placed(
+            {
+                fixture::workflow(
+                    "isolated",
+                    vec![
+                        fixture::fanout(
                             "main",
                             vec![
-                                crate::domain::workflow::FanoutChild::reference("one"),
-                                crate::domain::workflow::FanoutChild::reference("two"),
+                                crate::domain::workflow::FanoutChild {
+                                    isolated: isolated_children,
+                                    ..crate::domain::workflow::FanoutChild::reference("one")
+                                },
+                                crate::domain::workflow::FanoutChild {
+                                    isolated: isolated_children,
+                                    ..crate::domain::workflow::FanoutChild::reference("two")
+                                },
                             ],
-                        )
-                    },
-                    NodeDefinition {
-                        isolated: isolated_children,
-                        ..fixture::codex_session("one")
-                    },
-                    NodeDefinition {
-                        isolated: isolated_children,
-                        ..fixture::codex_session("two")
-                    },
-                ],
-            )
-        });
+                        ),
+                        fixture::codex_session("one"),
+                        fixture::codex_session("two"),
+                    ],
+                )
+            },
+            false,
+            true,
+        ));
         let mut ids = ids();
         let root = leaves(
             execution
@@ -322,6 +323,8 @@ fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行す
                     "main",
                     vec![
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "part".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -331,6 +334,8 @@ fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行す
                             ),
                         },
                         SequenceChild {
+                            approval: false,
+                            isolated: false,
                             inputs: vec![
                                 (
                                     "path".into(),
@@ -346,6 +351,8 @@ fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行す
                                 ),
                             ],
                             ..crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "report".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -360,6 +367,8 @@ fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行す
                 fixture::sequence(
                     "part",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: true,
                         name: "work".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -369,10 +378,7 @@ fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行す
                         ),
                     }],
                 ),
-                NodeDefinition {
-                    isolated: true,
-                    ..fixture::codex_session("work")
-                },
+                fixture::codex_session("work"),
                 NodeDefinition {
                     name: "report".into(),
                     input: vec![
@@ -490,13 +496,14 @@ fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行す
 fn test_隔離実行_自動retryは異なる識別子とattemptでworktreeを導出する() {
     // Given
     let mut execution = execution({
-        use crate::domain::workflow::*;
         fixture::workflow(
             "isolated",
             vec![
                 fixture::sequence(
                     "main",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: true,
                         name: "work".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -506,10 +513,7 @@ fn test_隔離実行_自動retryは異なる識別子とattemptでworktreeを導
                         ),
                     }],
                 ),
-                NodeDefinition {
-                    isolated: true,
-                    ..fixture::codex_session("work")
-                },
+                fixture::codex_session("work"),
             ],
         )
     });
@@ -567,7 +571,6 @@ fn test_隔離実行_自動retryは異なる識別子とattemptでworktreeを導
 fn test_隔離実行_items展開された同じsequenceのslotを独立させる() {
     // Given
     let mut execution = execution(fixture::seeded({
-        use crate::domain::workflow::*;
         fixture::workflow(
             "isolated",
             vec![
@@ -575,24 +578,24 @@ fn test_隔離実行_items展開された同じsequenceのslotを独立させる
                     "main",
                     vec![crate::domain::workflow::FanoutChild {
                         each: Some(crate::domain::workflow::ValueRef::new("list")),
+                        isolated: true,
                         ..crate::domain::workflow::FanoutChild::reference("group")
                     }],
                 ),
-                NodeDefinition {
-                    isolated: true,
-                    ..fixture::sequence(
-                        "group",
-                        vec![crate::domain::workflow::SequenceChild {
-                            name: "work".into(),
-                            inputs: vec![],
-                            lifetime: None,
-                            loop_guard: None,
-                            next: crate::domain::workflow::Next::To(
-                                crate::domain::workflow::Target::Exit,
-                            ),
-                        }],
-                    )
-                },
+                fixture::sequence(
+                    "group",
+                    vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
+                        name: "work".into(),
+                        inputs: vec![],
+                        lifetime: None,
+                        loop_guard: None,
+                        next: crate::domain::workflow::Next::To(
+                            crate::domain::workflow::Target::Exit,
+                        ),
+                    }],
+                ),
                 fixture::codex_session("work"),
             ],
         )
@@ -691,18 +694,21 @@ fn test_隔離実行_contractの成果にworktreeを追加して保持する() {
             artifact: None,
         },
     ] {
-        let mut execution = execution({
-            use crate::domain::workflow::*;
-            fixture::workflow(
-                "isolated",
-                vec![NodeDefinition {
-                    name: "main".into(),
-                    isolated: true,
-                    kind: kind,
-                    ..Default::default()
-                }],
-            )
-        });
+        let mut execution = execution(fixture::placed(
+            {
+                use crate::domain::workflow::*;
+                fixture::workflow(
+                    "isolated",
+                    vec![NodeDefinition {
+                        name: "main".into(),
+                        kind: kind,
+                        ..Default::default()
+                    }],
+                )
+            },
+            false,
+            true,
+        ));
         let mut ids = ids();
         let leaf = leaves(
             execution
@@ -765,16 +771,11 @@ fn test_隔離実行_contractの成果にworktreeを追加して保持する() {
 #[test]
 fn test_隔離実行_repository_rootがない開始記録を拒否する() {
     // Given
-    let mut execution = execution({
-        use crate::domain::workflow::*;
-        fixture::workflow(
-            "isolated",
-            vec![NodeDefinition {
-                isolated: true,
-                ..fixture::command("main", "true")
-            }],
-        )
-    });
+    let mut execution = execution(fixture::placed(
+        fixture::workflow("isolated", vec![fixture::command("main", "true")]),
+        false,
+        true,
+    ));
     execution.runtime.repository_root = None;
 
     // When / Then
@@ -785,46 +786,52 @@ fn test_隔離実行_repository_rootがない開始記録を拒否する() {
         error,
         crate::domain::workflow::WorkflowError::InvalidState(_)
     ));
-    assert!(execution.node_executions.is_empty());
+    assert_eq!(execution.node_executions.len(), 1);
+    assert_eq!(execution.node_executions[0].node_name, "outer");
 }
 
 #[test]
 fn test_起動契約_隔離合成子は準備要求だけを返し葉runtimeとして起動できない() {
     for kind in ["sequence", "fanout"] {
         // Given
-        let mut execution = execution({
-            use crate::domain::workflow::*;
-            fixture::workflow(
-                "isolated",
-                vec![
-                    NodeDefinition {
-                        name: "main".into(),
-                        isolated: true,
-                        kind: if kind == "sequence" {
-                            NodeKind::Sequence(SequenceSpec {
-                                children: vec![crate::domain::workflow::SequenceChild {
-                                    name: "work".into(),
-                                    inputs: vec![],
-                                    lifetime: None,
-                                    loop_guard: None,
-                                    next: crate::domain::workflow::Next::To(
-                                        crate::domain::workflow::Target::Exit,
-                                    ),
-                                }],
-                            })
-                        } else {
-                            NodeKind::Fanout(FanoutSpec {
-                                children: vec![crate::domain::workflow::FanoutChild::reference(
-                                    "work",
-                                )],
-                            })
+        let mut execution = execution(fixture::placed(
+            {
+                use crate::domain::workflow::*;
+                fixture::workflow(
+                    "isolated",
+                    vec![
+                        NodeDefinition {
+                            name: "main".into(),
+                            kind: if kind == "sequence" {
+                                NodeKind::Sequence(SequenceSpec {
+                                    children: vec![crate::domain::workflow::SequenceChild {
+                                        approval: false,
+                                        isolated: false,
+                                        name: "work".into(),
+                                        inputs: vec![],
+                                        lifetime: None,
+                                        loop_guard: None,
+                                        next: crate::domain::workflow::Next::To(
+                                            crate::domain::workflow::Target::Exit,
+                                        ),
+                                    }],
+                                })
+                            } else {
+                                NodeKind::Fanout(FanoutSpec {
+                                    children: vec![
+                                        crate::domain::workflow::FanoutChild::reference("work"),
+                                    ],
+                                })
+                            },
+                            ..Default::default()
                         },
-                        ..Default::default()
-                    },
-                    fixture::command("work", "true"),
-                ],
-            )
-        });
+                        fixture::command("work", "true"),
+                    ],
+                )
+            },
+            false,
+            true,
+        ));
         let mut ids = ids();
         // When
         let starts = leaves(
@@ -859,25 +866,24 @@ fn test_起動契約_隔離合成子は準備要求だけを返し葉runtimeと�
 #[test]
 fn test_worktree準備判定_実行中と導出で完了済みの合成子を許可しarchive中を拒否する() {
     // Given
-    let mut execution = execution(fixture::seeded({
-        use crate::domain::workflow::*;
-        fixture::workflow(
-            "isolated",
-            vec![
-                NodeDefinition {
-                    isolated: true,
-                    ..fixture::fanout(
+    let mut execution = execution(fixture::isolated_seeded(
+        {
+            fixture::workflow(
+                "isolated",
+                vec![
+                    fixture::fanout(
                         "main",
                         vec![crate::domain::workflow::FanoutChild {
                             each: Some(crate::domain::workflow::ValueRef::new("list")),
                             ..crate::domain::workflow::FanoutChild::reference("work")
                         }],
-                    )
-                },
-                fixture::command("work", "true"),
-            ],
-        )
-    }));
+                    ),
+                    fixture::command("work", "true"),
+                ],
+            )
+        },
+        false,
+    ));
     let mut ids = ids();
     let root = leaves(execution.start_seeded(0, &mut ids)).remove(0);
     let id = root.node_execution_id();
@@ -901,7 +907,6 @@ fn test_worktree準備判定_実行中と導出で完了済みの合成子を許
 fn test_合成子再入_成功済みの祖先から未実行の後続へ一度だけ前進する() {
     // Given
     let mut execution = execution({
-        use crate::domain::workflow::*;
         fixture::workflow(
             "isolated",
             vec![
@@ -909,6 +914,8 @@ fn test_合成子再入_成功済みの祖先から未実行の後続へ一度�
                     "main",
                     vec![
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "group".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -918,6 +925,8 @@ fn test_合成子再入_成功済みの祖先から未実行の後続へ一度�
                             ),
                         },
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "next".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -931,6 +940,8 @@ fn test_合成子再入_成功済みの祖先から未実行の後続へ一度�
                 fixture::sequence(
                     "group",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: true,
                         name: "inner".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -940,16 +951,13 @@ fn test_合成子再入_成功済みの祖先から未実行の後続へ一度�
                         ),
                     }],
                 ),
-                NodeDefinition {
-                    isolated: true,
-                    ..fixture::fanout(
-                        "inner",
-                        vec![crate::domain::workflow::FanoutChild {
-                            each: Some(crate::domain::workflow::ValueRef::new("list")),
-                            ..crate::domain::workflow::FanoutChild::reference("work")
-                        }],
-                    )
-                },
+                fixture::fanout(
+                    "inner",
+                    vec![crate::domain::workflow::FanoutChild {
+                        each: Some(crate::domain::workflow::ValueRef::new("list")),
+                        ..crate::domain::workflow::FanoutChild::reference("work")
+                    }],
+                ),
                 fixture::command("work", "true"),
                 fixture::command("next", "true"),
             ],

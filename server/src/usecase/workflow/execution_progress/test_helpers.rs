@@ -286,12 +286,13 @@ pub(crate) fn singleton_start() -> (ExecutionTree, Vec<NodeStart>) {
 
 pub(crate) fn session_loop(isolated: bool) -> (ExecutionTree, Vec<NodeStart>) {
     let mut agent = fixture::codex_session("agent");
-    agent.isolated = isolated;
     let wf::NodeKind::Session { spec, .. } = &mut agent.kind else {
         unreachable!()
     };
     spec.prompts.user = vec!["implement".into()];
     let mut child = wf::SequenceChild {
+        approval: false,
+        isolated,
         name: "agent".into(),
         inputs: vec![],
         lifetime: Some(wf::SessionLifetime::Singleton),

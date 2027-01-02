@@ -43,10 +43,11 @@ impl NameSite {
     /// どの場所でも、識別子の規則に合わない名前は [`NameViolation::NotIdentifier`] で失敗する。
     /// 規則に合う名前のうち、次の語は [`NameViolation::Reserved`] で失敗する。
     /// - `Node`: kind の名前（`command`、`session`、`fanout`、`sequence`）、Node の共通 field の名前
-    ///   （`input`、`artifact`、`approval`、`isolated`）、`children` と children の要素の field の名前
-    ///   （`inputs`、`next`、`loop_guard`、`each`）、engine が用意する名前（`exit`、`request`、`worktree`）。
+    ///   （`input`、`artifact`）、`children` と children の要素の field の名前
+    ///   （`inputs`、`next`、`loop_guard`、`each`、`approval`、`isolated`）、engine が用意する名前
+    ///   （`exit`、`request`、`worktree`）。
     ///   `request` は起動時の依頼文を指す供給元の名前で、配線の `request` は常に依頼文を指す。
-    ///   `worktree` は隔離した Node の Artifact の予約キーで、Sequence と Fanout の Artifact では
+    ///   `worktree` は隔離した呼び出しの Artifact の予約キーで、Sequence と Fanout の Artifact では
     ///   子の名前と同じ階層に入る。kind block の中と、`next`、`loop_guard`、`prompts` の中にだけ書く
     ///   field の名前（`run`、`env`、`check`、`default`、`system` など）は、予約語ではない。
     /// - `InputParameter`: `request`、`item`。
@@ -462,8 +463,9 @@ impl std::str::FromStr for SessionPermission {
 /// Sequence の子の要素が呼ぶ Session が、同じ実行木の中の前の呼び出しの会話を引き継ぐ範囲。
 ///
 /// Sequence の子の要素に書く（[`SequenceChild::lifetime`]）。Session の宣言には書かない。
-/// 要素に `lifetime` を書けない呼び出しは、`Transient` として扱う。Fanout の子の Session、どの Sequence と
-/// Fanout の子でもない行き先の Session、単独の Session が当たる。
+/// 同じ Session を複数の Sequence に置いた定義では、呼び出しごとに、その呼び出しの要素の値に従う。
+/// 要素に `lifetime` を書けない呼び出しは、`Transient` として扱う。Fanout の子の Session と、単独の Session が
+/// 当たる。
 /// どの値でも、Node が終わるとプロセスを止める。会話を引き継ぐ呼び出しが始まったときにプロセスが
 /// 居なければ、引き継ぐ会話でプロセスを起こす。
 /// 作業場所は、この値では変わらない。会話を引き継ぐ呼び出しも、引き継がない呼び出しと同じ決め方の
@@ -474,10 +476,11 @@ pub enum SessionLifetime {
     #[default]
     Transient,
     /// 要素を持つ Sequence の同じ実行の中の、前の呼び出しの会話を引き継ぐ。その Sequence が実行し直されると、
-    /// その実行の中の最初の呼び出しは、新しい会話で始まる。辺の行き先によって、その Sequence が自分の中で
-    /// もう一度始まったときも、別の実行である。
+    /// その実行の中の最初の呼び出しは、新しい会話で始まる。
     Scoped,
-    /// 同じ実行木の中の、前の呼び出しの会話を引き継ぐ。親の Sequence が実行し直された後でも引き継ぐ。
+    /// 同じ実行木の中で、同じ Session を `Singleton` の要素から呼んだ、前の呼び出しの会話を引き継ぐ。
+    /// 前の呼び出しの置き場所は問わない。親の Sequence が実行し直された後でも、別の Sequence に置いた
+    /// 要素の呼び出しの後でも引き継ぐ。`Transient` か `Scoped` の要素の呼び出しの会話は引き継がない。
     Singleton,
 }
 
@@ -491,19 +494,24 @@ impl SessionLifetime {
         }
     }
 
-    /// この lifetime の要素の呼び出しが会話を引き継ぐ範囲に、同じ定義の前の呼び出しが入るかを返す。
+    /// この lifetime の要素の呼び出しが会話を引き継ぐ範囲に、同じ Session の定義の前の呼び出しが入るかを返す。
     ///
-    /// `same_sequence_execution` は、前の呼び出しが、今回の呼び出しと同じ Sequence の同じ実行の中で
-    /// 始まったかである。
-    /// `Transient` は、どの呼び出しも範囲に入れない。`Scoped` は、同じ Sequence の同じ実行の中の呼び出し
-    /// だけを入れる。`Singleton` は、同じ実行木のどの呼び出しも入れる。
+    /// `previous` は、前の呼び出しの要素の lifetime である。`same_sequence_execution` は、前の呼び出しが、
+    /// 今回の呼び出しと同じ Sequence の同じ実行の中で始まったかである。
+    /// - `Transient` は、どの呼び出しも範囲に入れない。
+    /// - `Scoped` は、同じ Sequence の同じ実行の中の呼び出しだけを入れる。`previous` は見ない。1 つの
+    ///   `children` に同じ名前は 1 回だけ書けるので、その呼び出しは今回と同じ要素の呼び出しである。
+    /// - `Singleton` は、`previous` が `Singleton` の呼び出しだけを入れる。前の呼び出しの置き場所は問わず、
+    ///   `same_sequence_execution` は見ない。`Transient` か `Scoped` の要素の呼び出しは、同じ Sequence の
+    ///   同じ実行の中で始まっていても入れない。
+    ///
     /// 会話を引き継ぐ範囲の規則は、ここだけが持つ。前の呼び出しがあるときに、その呼び出しについて呼ぶ。
     /// 会話を引き継ぐ lifetime かどうかは、[`Self::reuses_conversation`] が決める。
-    pub fn inherits_from(self, same_sequence_execution: bool) -> bool {
+    pub fn inherits_from(self, previous: Self, same_sequence_execution: bool) -> bool {
         match self {
             Self::Transient => false,
             Self::Scoped => same_sequence_execution,
-            Self::Singleton => true,
+            Self::Singleton => previous == Self::Singleton,
         }
     }
 }
@@ -516,7 +524,7 @@ impl SessionLifetime {
     /// 新しい会話で始まる。
     /// 呼び出しの NodeExecution の始まり方（`ConversationInheritance::for_call`、
     /// `ConversationInheritance::conforms_to`）と、引き継ぐ相手を探すか
-    /// （`ExecutionTree::conversation_source`）と、解決済みの定義で範囲を持てる Session の検査が、この値で
+    /// （`ExecutionTree::conversation_source`）と、解決済みの定義で範囲を持てる要素の検査が、この値で
     /// 分かれる。`ConversationInheritance::reuses_conversation` は、同じことを、始まった NodeExecution に
     /// ついて答える。
     pub fn reuses_conversation(self) -> bool {
@@ -678,7 +686,10 @@ impl<'a> FanoutArtifactKeys<'a> {
     }
 }
 
-/// Fanout の子。`nodes` の Node への参照に、配線と要素ごとの指定を付けたものである。
+/// Fanout の子。`nodes` の Node への参照に、配線、要素ごとの指定、承認と隔離を付けたものである。
+///
+/// Node の置き場所である。同じ Node の名前を、複数の Sequence と Fanout の子に書ける。1 つの Fanout の
+/// `children` には、同じ名前を 1 回だけ書ける。
 #[derive(Debug, Clone, PartialEq)]
 pub struct FanoutChild {
     /// 子にする Node の名前。
@@ -688,15 +699,22 @@ pub struct FanoutChild {
     /// 要素ごとに動かす配列の参照。Fanout 自身の input か、その field を指す。
     /// 書いた子は配列の要素の数だけ動き、書かない子は 1 回動く。
     pub each: Option<ValueRef>,
+    /// この要素の呼び出しが、本来の完了条件を満たした後に、人の承認を待つか。書いていなければ false である。
+    pub approval: bool,
+    /// この要素の呼び出しが、その呼び出しのために作る新しい worktree で動くか。書いていなければ false である。
+    /// `each` を書いた子では、要素ごとの呼び出しが、それぞれ別の worktree で動く。
+    pub isolated: bool,
 }
 
 impl FanoutChild {
-    /// 配線も `each` も持たない子を作る。
+    /// 配線も `each` も持たず、承認を待たず、親の実行の worktree で動く子を作る。
     pub fn reference(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             inputs: Vec::new(),
             each: None,
+            approval: false,
+            isolated: false,
         }
     }
 }
@@ -718,7 +736,11 @@ impl SequenceSpec {
     }
 }
 
-/// Sequence の子。`nodes` の Node への参照に、配線、辺、ループの上限、会話を引き継ぐ範囲を付けたものである。
+/// Sequence の子。`nodes` の Node への参照に、配線、辺、ループの上限、会話を引き継ぐ範囲、承認と隔離を
+/// 付けたものである。
+///
+/// Node の置き場所である。同じ Node の名前を、複数の Sequence と Fanout の子に書ける。1 つの Sequence の
+/// `children` には、同じ名前を 1 回だけ書ける。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SequenceChild {
     /// 子にする Node の名前。
@@ -735,13 +757,17 @@ pub struct SequenceChild {
     /// `transient` でも誤りになる（`validation::validate_all`）。書いたかどうかを検査で見分けるために、
     /// 書いていないことを None で表す。
     pub lifetime: Option<SessionLifetime>,
+    /// この要素の呼び出しが、本来の完了条件を満たした後に、人の承認を待つか。書いていなければ false である。
+    pub approval: bool,
+    /// この要素の呼び出しが、その呼び出しのために作る新しい worktree で動くか。書いていなければ false である。
+    pub isolated: bool,
 }
 
 /// 辺の行き先。Node か、Sequence の終わりである。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// 同じ Sequence の子か、どの Sequence と Fanout の子でもない Node の名前。
-    /// 子でない Node は、その Sequence の中で動き、完了すると Sequence を終える。
+    /// 行き先の Node の名前。その辺を書いた要素と同じ `children` に名前がある Node を指す。
+    /// 同じ `children` に名前が無い Node を書いた定義は、検査で誤りになる（`validation::validate_all`）。
     Node(String),
     /// `exit`。Sequence を終え、その Sequence の Node を完了させる。
     Exit,
@@ -849,8 +875,11 @@ pub struct InputParam {
     pub contract: Option<String>,
 }
 
-/// 名前で書いた Node の定義。
+/// 名前で書いた Node の定義。`nodes` に 1 回宣言する。
 ///
+/// 持つのは、Node の Interface（`input`、`artifact`）と、種類ごとの設定である。承認を待つかと、新しい
+/// worktree で動くかは持たない。どちらも、この Node を置いた要素（[`SequenceChild`]、[`FanoutChild`]）が
+/// 持つ。1 つの定義を、複数の Sequence と Fanout の子に置ける。
 /// 定義の書式と検査に使う。実行には `ResolvedNodeDefinition` を使う。
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(Default))]
@@ -858,10 +887,6 @@ pub struct NodeDefinition {
     pub name: String,
     pub kind: NodeKind,
     pub input: Vec<InputParam>,
-    /// 本来の完了条件を満たした後に、人の承認を待つか。
-    pub approval: bool,
-    /// 親の worktree の HEAD から作った新しい worktree で動くか。
-    pub isolated: bool,
 }
 
 impl NodeDefinition {

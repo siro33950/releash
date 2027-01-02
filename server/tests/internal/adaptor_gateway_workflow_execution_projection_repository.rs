@@ -13,12 +13,12 @@ const TREE: &str = "00000000-0000-4000-8000-000000001733";
 
 async fn seed(store: &Arc<LocalEventStore>, kind: &str) -> NodeFactMeta {
     let children = if kind == "sequence" {
-        "[{work: {next: exit}}]"
+        "[{work: {isolated: true, next: exit}}]"
     } else {
-        "[work]"
+        "[{work: {isolated: true}}]"
     };
-    let source = parse_workflow_yaml(&format!("name: test\ndescription: test\nnodes:\n  main: {{isolated: true, {kind}: {{children: {children}}}}}\n  work: {{isolated: true, session: {{provider: codex}}}}")).unwrap();
-    let kind_name = source.node_by_name("main").unwrap().kind_name();
+    let source = parse_workflow_yaml(&format!("name: test\ndescription: test\nnodes:\n  main: {{sequence: {{children: [{{stage: {{isolated: true, next: exit}}}}]}}}}\n  stage: {{{kind}: {{children: {children}}}}}\n  work: {{session: {{provider: codex}}}}")).unwrap();
+    let kind_name = source.node_by_name("stage").unwrap().kind_name();
     let definition = source.load(&mut new_definition_id).unwrap();
     let child_id = definition.ids_by_display_name("work")[0].clone();
     let root = NodeFactMeta {
@@ -29,18 +29,23 @@ async fn seed(store: &Arc<LocalEventStore>, kind: &str) -> NodeFactMeta {
         parent_id: None,
         attempt: 1,
     };
+    let stage_id = definition.ids_by_display_name("stage")[0].clone();
+    let outer = NodeFactMeta {
+        node_execution_id: NodeExecutionId::new("outer".into()).unwrap(),
+        kind: NodeKindName::Sequence,
+        ..root.clone()
+    };
+    let root = NodeFactMeta {
+        node_name: "stage".into(),
+        parent_id: Some(outer.node_execution_id.clone()),
+        ..root
+    };
     append_single_fact(
         store,
-        &root,
+        &outer,
         &NodeFact::Started(StartedFact {
             definition_id: definition.entry().clone(),
-            inheritance: ConversationInheritance::Never {
-                worktree: Some(IsolatedWorktree::for_attempt(
-                    "/repo",
-                    &root.node_execution_id,
-                    1,
-                )),
-            },
+            inheritance: Default::default(),
             parent: None,
             root: Some(Box::new(TreeRootFact {
                 launched_as: ExecutionTreeLaunch::Workflow,
@@ -51,6 +56,25 @@ async fn seed(store: &Arc<LocalEventStore>, kind: &str) -> NodeFactMeta {
                 workflow_name: "test".into(),
                 definition: Some(definition),
             })),
+        }),
+        500,
+    )
+    .await
+    .unwrap();
+    append_single_fact(
+        store,
+        &root,
+        &NodeFact::Started(StartedFact {
+            definition_id: stage_id,
+            inheritance: ConversationInheritance::Never {
+                worktree: Some(IsolatedWorktree::for_attempt(
+                    "/repo",
+                    &root.node_execution_id,
+                    1,
+                )),
+            },
+            parent: Some(ExecutionParentRef::sequence_child(outer.node_execution_id)),
+            root: None,
         }),
         1000,
     )
@@ -103,7 +127,7 @@ async fn test_隔離合成子の出力取得_保存されない成果を一度�
         let leaf = seed(&store, kind).await;
         let reader = workflow_services(store.clone(), None);
         let before = store.query_count();
-        assert!(without_tree_fold(reader.get_output(TREE, "main"))
+        assert!(without_tree_fold(reader.get_output(TREE, "stage"))
             .await
             .unwrap()
             .is_none());
@@ -133,7 +157,7 @@ async fn test_隔離合成子の出力取得_保存されない成果を一度�
             .iter()
             .any(|record| matches!(record.fact, NodeFact::ArtifactProduced(_))));
         let before = store.query_count();
-        let output = without_tree_fold(reader.get_output(TREE, "main"))
+        let output = without_tree_fold(reader.get_output(TREE, "stage"))
             .await
             .unwrap()
             .unwrap();
@@ -148,7 +172,7 @@ async fn test_隔離合成子の出力取得_保存されない成果を一度�
             (None, None, None, 4.0)
         );
         let root_tree =
-            IsolatedWorktree::for_attempt("/repo", &records[0].meta.node_execution_id, 1);
+            IsolatedWorktree::for_attempt("/repo", &records[1].meta.node_execution_id, 1);
         let leaf_tree = IsolatedWorktree::for_attempt("/repo", &leaf.node_execution_id, 2);
         let value: serde_json::Value =
             serde_json::from_str(&output.value.to_compact_json_text()).unwrap();

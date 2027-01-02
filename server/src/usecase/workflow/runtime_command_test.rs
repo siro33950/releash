@@ -539,6 +539,8 @@ pub(crate) mod tests {
         let main = fixture::fanout(
             "main",
             vec![crate::domain::workflow::FanoutChild {
+                approval: false,
+                isolated: false,
                 name: "agent".into(),
                 inputs: vec![(
                     "task".into(),

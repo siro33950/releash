@@ -19,9 +19,22 @@ fn test_lua補完_空のディレクトリに公開型と設定を生成する()
         CURRENT
     );
     let stub = std::fs::read_to_string(dir.path().join(".types/releash.lua")).unwrap();
+    for class in [
+        "ChildOptions",
+        "SessionOptions",
+        "CommandOptions",
+        "FanoutOptions",
+        "SequenceOptions",
+    ] {
+        for flag in ["approval", "isolated"] {
+            assert_eq!(
+                class_fields(&stub, class).any(|line| line == format!("---@field {flag}? boolean")),
+                class == "ChildOptions",
+                "{class}.{flag}"
+            );
+        }
+    }
     for annotation in [
-        "approval? boolean",
-        "isolated? boolean",
         "run string",
         "provider string",
         "system? string[]",

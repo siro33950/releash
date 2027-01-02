@@ -253,8 +253,8 @@ severity は `error` と `info` の2つです。
 
 | コード | severity | 意味 |
 | --- | --- | --- |
-| `WFR001` | error | 解決できない参照（存在しない Node・Contract・field、その場所で使えない配線の供給元、宣言していない input への配線、`nodes` に無い行き先、別の Sequence / Fanout の子を指す行き先、その子の Artifact 以外を指す分岐の条件、分岐の条件の field や `cases` の値の型の不一致、`each` の指す値や要素の型の不一致、`main` から children と行き先を辿って到達できない Node、複数の Sequence / Fanout の子にした Node、子にした `main`、children を通じて自分自身を含む Sequence / Fanout、どの層にもファイルが無い `prompts` のパス） |
-| `WFR002` | error | 子が宣言した input に配線が無い。どの Sequence / Fanout の子でもない行き先の Node が input を宣言した |
+| `WFR001` | error | 解決できない参照（存在しない Node・Contract・field、その場所で使えない配線の供給元、宣言していない input への配線、同じ `children` に名前が無い Node への行き先、その子の Artifact 以外を指す分岐の条件、分岐の条件の field や `cases` の値の型の不一致、`each` の指す値や要素の型の不一致、`children` を辿ると自分に戻る Node、`isolated: true` を指定していない子の `worktree` への参照、どの層にもファイルが無い `prompts` のパス） |
+| `WFR002` | error | 子が宣言した input に配線が無い |
 | `WFI000` | info | builtin の workflow である |
 | `WFI001` | info | 対象の worktree のリポジトリを信用していないので、`.releash/` を読んでいない |
 | `WFI002` | info | builtin の `prompts` のファイルである |

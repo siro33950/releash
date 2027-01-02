@@ -1666,10 +1666,39 @@ pub(crate) mod terminal_fact_tests {
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let root = started_root("name: wf\ndescription: test\nnodes:\n  main:\n    session: {provider: codex}\n    approval: true\n", NodeKindName::Session);
-        append_fact_batch_for_seed(&store, &[root], 1000, "start-root").unwrap();
-
-        let root = read_tree_records(&store, TREE).await.unwrap()[0]
+        let root = started_root("name: wf\ndescription: test\nnodes:\n  main: {sequence: {children: [{a: {approval: true, next: exit}}]}}\n  a: {session: {provider: codex}}\n", NodeKindName::Sequence);
+        let NodeFact::Started(start) = &root.1 else {
+            unreachable!()
+        };
+        let id = start
+            .root
+            .as_ref()
+            .unwrap()
+            .definition
+            .as_ref()
+            .unwrap()
+            .ids_by_display_name("a")[0]
+            .clone();
+        let mut child = node_started(
+            "child",
+            "a",
+            NodeKindName::Session,
+            Some(ExecutionParentRef::sequence_child(node_id("root"))),
+            1.0,
+        );
+        let NodeFact::Started(start) = &mut child.fact else {
+            unreachable!()
+        };
+        start.definition_id = id;
+        let parent = root.0.clone();
+        append_fact_batch_for_seed(
+            &store,
+            &[root, (child.meta, child.fact)],
+            1000,
+            "start-root",
+        )
+        .unwrap();
+        let root = read_tree_records(&store, TREE).await.unwrap()[1]
             .meta
             .clone();
         for (timestamp, fact) in [
@@ -1697,7 +1726,7 @@ pub(crate) mod terminal_fact_tests {
         assert_eq!(
             expected
                 .aggregate
-                .node_execution(&node_id("root"))
+                .node_execution(&node_id("child"))
                 .unwrap()
                 .status,
             releashd::test_support::integration::workflow::NodeExecutionStatus::WaitingApproval
@@ -1706,7 +1735,7 @@ pub(crate) mod terminal_fact_tests {
             .aggregate
             .replay_terminal_fact(&NodeFact::ExecutionCompleted, 4.0);
         let expected = expected.aggregate.read_model();
-        append_single_fact(&store, &root, &NodeFact::ExecutionCompleted, 4_000)
+        append_single_fact(&store, &parent, &NodeFact::ExecutionCompleted, 4_000)
             .await
             .unwrap();
         let before = read_raw_rows(&store, TREE).await;

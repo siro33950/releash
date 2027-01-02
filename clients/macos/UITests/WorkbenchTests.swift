@@ -685,9 +685,10 @@ extension WorkbenchTests {
       description: Approval
       nodes:
         main:
+          sequence: {children: [{report: {approval: true, next: exit}}]}
+        report:
           command:
             run: printf approval-ready
-          approval: true
       """)
     try await fixture.startServer()
     _ = try await fixture.repository("approval-repository")
@@ -720,13 +721,14 @@ extension WorkbenchTests {
     let approve = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'approve:'"))
       .firstMatch
     XCTAssertTrue(approve.waitForExistence(timeout: 30), app.debugDescription)
-    let id = String(approve.identifier.dropFirst("approve:".count))
+    let workflowRow = app.buttons.matching(
+      NSPredicate(format: "identifier BEGINSWITH 'root:' AND label CONTAINS 'approval-e2e'")
+    ).firstMatch
     // When
     approve.click()
     // Then
     let completed = XCTNSPredicateExpectation(
-      predicate: NSPredicate(format: "value == 'idle'"),
-      object: app.buttons["root:\(id)"].firstMatch)
+      predicate: NSPredicate(format: "value == 'idle'"), object: workflowRow)
     let result = await XCTWaiter.fulfillment(of: [completed], timeout: 30)
     XCTAssertEqual(result, .completed, app.debugDescription)
   }

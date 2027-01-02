@@ -267,8 +267,8 @@ async fn session_with_prompts(
             "name: workflow
 description: test
 nodes:
-  main:
-    isolated: true
+  main: {{sequence: {{children: [{{stage: {{isolated: true, next: exit}}}}]}}}}
+  stage:
     sequence:
       children:
       - impl: {{next: exit, lifetime: singleton}}
@@ -361,9 +361,8 @@ nodes:
   main:
     sequence:
       children:
-      - impl: {next: exit, lifetime: singleton}
+      - impl: {next: exit, lifetime: singleton, isolated: true}
   impl:
-    isolated: true
     session: {provider: codex}
 ",
         None,

@@ -3,7 +3,7 @@ use super::*;
 const ENTRY: &str = "00000000-0000-4000-8000-000000000001";
 
 fn command_nodes() -> Value {
-    serde_json::json!([{"id":ENTRY,"name":"main","kind":{"command":{"run":"true"}},"input":[],"approval":false,"isolated":false}])
+    serde_json::json!([{"id":ENTRY,"name":"main","kind":{"command":{"run":"true"}},"input":[]}])
 }
 
 fn started_detail(nodes: Value) -> String {

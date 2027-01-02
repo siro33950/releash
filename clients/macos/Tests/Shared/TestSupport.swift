@@ -634,8 +634,6 @@ func testWorkflowSettings(_ http: TestHTTPClient) {
             $0.contract = "ReviewInput"
           }
         ]
-        $0.approval = true
-        $0.isolated = true
       },
       .with {
         $0.name = "check"
@@ -645,12 +643,22 @@ func testWorkflowSettings(_ http: TestHTTPClient) {
       .with {
         $0.name = "parallel"
         $0.kind.value = .fanout
-        $0.fanout.children.items = [.with { $0.name = "worker" }]
+        $0.fanout.children.items = [
+          .with {
+            $0.name = "worker"
+            $0.isolated = true
+          }
+        ]
       },
       .with {
         $0.name = "serial"
         $0.kind.value = .sequence
-        $0.sequence.children.items = [.with { $0.name = "first" }]
+        $0.sequence.children.items = [
+          .with {
+            $0.name = "first"
+            $0.approval = true
+          }
+        ]
       },
     ]
     state.workflowNames.items = ["01_author-spec", "broken", "builtin-flow"]

@@ -715,6 +715,8 @@ nodes:
                         releashd::test_support::integration::workflow::SequenceSpec {
                             children: vec![
                                 releashd::test_support::integration::workflow::SequenceChild {
+                                    approval: false,
+                                    isolated: false,
                                     name: "work".to_string(),
                                     inputs: Vec::new(),
                                     next: releashd::test_support::integration::workflow::Next::To(
@@ -756,24 +758,26 @@ nodes:
     }
 
     #[test]
-    pub fn test_一括診断_順次実行に含まれないノードは到達不能になる() {
+    pub fn test_一括診断_順次実行に含まれない宣言を許可する() {
         // Given
         let tmp = TempDir::new().unwrap();
         let wf_dir = tmp.path();
         setup_prompt(wf_dir, "instructions", "impl", "content");
 
         // main sequence は start → node3 の隣接辺のみ → orphan は到達不能
-        let wf = WorkflowDefinitionYaml {
-            name: "test-wf".to_string(),
-            description: "test".to_string(),
-            entry: "main".to_string(),
-            schemas: Default::default(),
-            nodes: vec![
-                NodeDefinition {
-                    kind: NodeKind::Sequence(
-                        releashd::test_support::integration::workflow::SequenceSpec {
-                            children: vec![
+        let wf =
+            WorkflowDefinitionYaml {
+                name: "test-wf".to_string(),
+                description: "test".to_string(),
+                entry: "main".to_string(),
+                schemas: Default::default(),
+                nodes: vec![
+                    NodeDefinition {
+                        kind: NodeKind::Sequence(
+                            releashd::test_support::integration::workflow::SequenceSpec {
+                                children: vec![
                                 releashd::test_support::integration::workflow::SequenceChild {
+                                    approval:false, isolated:false,
                                     name: "start".into(),
                                     inputs: vec![],
                                     lifetime: None,
@@ -783,6 +787,7 @@ nodes:
                                     ),
                                 },
                                 releashd::test_support::integration::workflow::SequenceChild {
+                                    approval:false, isolated:false,
                                     name: "node3".into(),
                                     inputs: vec![],
                                     lifetime: None,
@@ -792,26 +797,26 @@ nodes:
                                     ),
                                 },
                             ],
-                        },
-                    ),
-                    ..make_node("main", None)
-                },
-                make_node("start", Some("impl")),
-                make_node("orphan", Some("impl")),
-                make_node("node3", Some("impl")),
-            ],
-        };
+                            },
+                        ),
+                        ..make_node("main", None)
+                    },
+                    make_node("start", Some("impl")),
+                    make_node("orphan", Some("impl")),
+                    make_node("node3", Some("impl")),
+                ],
+            };
         save_workflow_yaml(wf_dir, &wf);
 
         // When
         let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(
-            report.items.iter().any(|i| i.code() == "WFR001"
+            !report.items.iter().any(|i| i.code() == "WFR001"
                 && i.severity() == Severity::Error
                 && i.stage() == DiagnosticStage::Resolve
                 && i.node_name.as_deref() == Some("orphan")),
-            "Expected WFR001 for orphan, got: {:?}",
+            "Unexpected WFR001 for orphan, got: {:?}",
             report.items
         );
     }
@@ -842,11 +847,11 @@ nodes:
         // Then
         for node_name in ["node2", "node3"] {
             assert!(
-                report.items.iter().any(|i| i.code() == "WFR001"
+                !report.items.iter().any(|i| i.code() == "WFR001"
                     && i.severity() == Severity::Error
                     && i.stage() == DiagnosticStage::Resolve
                     && i.node_name.as_deref() == Some(node_name)),
-                "Expected WFR001 for {node_name}, got: {:?}",
+                "Unexpected WFR001 for {node_name}, got: {:?}",
                 report.items
             );
         }
@@ -1204,8 +1209,9 @@ nodes:
                     kind: NodeKind::Sequence(
                         releashd::test_support::integration::workflow::SequenceSpec {
                             children: vec![
-                                releashd::test_support::integration::workflow::SequenceChild{name:"produce".into(),inputs:vec![],lifetime:None,loop_guard:None,next: releashd::test_support::integration::workflow::Next::To(releashd::test_support::integration::workflow::Target::Exit)},
+                                releashd::test_support::integration::workflow::SequenceChild{approval:false, isolated:false,name:"produce".into(),inputs:vec![],lifetime:None,loop_guard:None,next: releashd::test_support::integration::workflow::Next::To(releashd::test_support::integration::workflow::Target::Exit)},
                                 releashd::test_support::integration::workflow::SequenceChild {
+                                    approval:false, isolated:false,
                                     name: "consume".to_string(),
                                     inputs: vec![(
                                         "doc".to_string(),

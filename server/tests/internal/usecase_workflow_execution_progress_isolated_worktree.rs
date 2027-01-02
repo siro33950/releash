@@ -23,7 +23,7 @@ pub async fn test_隔離起動_commandのcwdと環境変数は生成済みworktr
     let (fixture, root) = Fixture::with_repository();
 
     // When
-    let execution_id = fixture.start_at("  main: {sequence: {children: [{work: {next: exit}}]}}\n  work:\n    isolated: true\n    command:\n      run: |\n        pwd -P\n        printf '%s\\n' \"$RELEASH_WORKTREE_PATH\"", &root).await;
+    let execution_id = fixture.start_at("  main: {sequence: {children: [{work: {isolated: true, next: exit}}]}}\n  work:\n    command:\n      run: |\n        pwd -P\n        printf '%s\\n' \"$RELEASH_WORKTREE_PATH\"", &root).await;
     let artifact = fixture.command_artifact(&execution_id).await;
 
     // Then
@@ -63,15 +63,15 @@ pub async fn test_隔離起動_commandのcwdと環境変数は生成済みworktr
 #[tokio::test]
 pub async fn test_隔離復旧_生成後かつ起動記録前のleafと合成子を同一attemptで起動する() {
     for nodes in [
-        "  main: {isolated: true, session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
-        "  main:\n    isolated: true\n    command:\n      run: |\n        pwd -P\n        printf '%s\\n' \"$RELEASH_WORKTREE_PATH\"",
-        "  main: {isolated: true, sequence: {children: [{work: {next: exit}}]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
-        "  main: {isolated: true, fanout: {children: [work]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
+        "  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
+        "  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage:\n    command:\n      run: |\n        pwd -P\n        printf '%s\\n' \"$RELEASH_WORKTREE_PATH\"",
+        "  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {sequence: {children: [{work: {next: exit}}]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
+        "  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {fanout: {children: [work]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
     ] {
         // Given
         let (fixture, root) = Fixture::with_repository();
         let started = fixture.persist_started(nodes, &root).await;
-        let node = &started.node_executions[0];
+        let node = &started.node_executions[1];
         let worktree = node.inheritance.own_worktree().unwrap();
         fixture.host.isolated.ensure_created(&root, worktree).await.unwrap();
         std::fs::write(format!("{}/keep", worktree.path), "uncommitted").unwrap();
@@ -100,7 +100,7 @@ pub async fn test_隔離復旧_生成後かつ起動記録前のleafと合成子
             &releashd::test_support::integration::workflow::FactLogReadBackend::Live(fixture.store.clone()),
             &started.id,
         ).await.unwrap().unwrap();
-        let attempts = folded.aggregate.node_executions.iter().filter(|attempt| attempt.node_name == "main").collect::<Vec<_>>();
+        let attempts = folded.aggregate.node_executions.iter().filter(|attempt| attempt.node_name == "stage").collect::<Vec<_>>();
         assert_eq!(attempts.len(), 1);
         assert_eq!(attempts[0].id, node.id);
         assert_eq!(attempts[0].attempt, 1);
@@ -116,7 +116,7 @@ pub async fn test_隔離起動_合成子の生成後に同じcwdとroot所属で
     let fixture = Fixture::new(0);
 
     // When
-    let execution_id = fixture.start("  main: {isolated: true, fanout: {children: [one, two]}}\n  one: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n  two: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}").await;
+    let execution_id = fixture.start("  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {fanout: {children: [one, two]}}\n  one: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n  two: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}").await;
 
     // Then
     {
@@ -148,7 +148,7 @@ pub async fn test_隔離起動_生成失敗後は自動で新しいattemptだけ
     let fixture = Fixture::new(1);
 
     // When
-    let execution_id = fixture.start("  main: {sequence: {children: [{work: {next: exit}}]}}\n  work: {isolated: true, session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}").await;
+    let execution_id = fixture.start("  main: {sequence: {children: [{work: {isolated: true, next: exit}}]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}").await;
     fixture.wait_startup_retries().await;
 
     // Then
@@ -215,7 +215,7 @@ pub async fn test_隔離起動_合成子の生成失敗では子を起動せず�
     let fixture = Fixture::new(1);
 
     // When
-    let execution_id = fixture.start("  main: {isolated: true, sequence: {children: [{work: {next: exit}}]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}").await;
+    let execution_id = fixture.start("  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {sequence: {children: [{work: {next: exit}}]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}").await;
 
     // Then
     let snapshot = fixture
@@ -227,17 +227,17 @@ pub async fn test_隔離起動_合成子の生成失敗では子を起動せず�
     let failures = fixture
         .host
         .failures
-        .records(snapshot.node_executions[0].id.as_str());
+        .records(snapshot.node_executions[1].id.as_str());
     assert!(failures
         .iter()
         .all(|failure| failure.record.operation != "workflow_node_start"));
-    assert_eq!(snapshot.node_executions.len(), 1);
+    assert_eq!(snapshot.node_executions.len(), 2);
     assert_eq!(
-        snapshot.node_executions[0].status,
+        snapshot.node_executions[1].status,
         NodeExecutionStatus::Running
     );
     assert!(!snapshot.can_retry_node(
-        &snapshot.node_executions[0],
+        &snapshot.node_executions[1],
         NodeProcessPresence::ConfirmedAbsent
     ));
     assert!(fixture.sessions.prepared.lock().unwrap().is_empty());
@@ -251,7 +251,7 @@ pub async fn test_隔離起動_合成子の生成失敗では子を起動せず�
     .unwrap()
     .unwrap();
     assert_eq!(
-        restored.aggregate.node_executions[0].status,
+        restored.aggregate.node_executions[1].status,
         NodeExecutionStatus::Running
     );
 }
@@ -268,9 +268,9 @@ pub async fn test_隔離合成子_子開始のappend失敗はrootと入れ子の
             rusqlite::Connection::open(fixture._directory.path().join("local-event-store.sqlite3"))
                 .unwrap().execute_batch("CREATE TRIGGER fail_isolated_child_start BEFORE INSERT ON node_events WHEN NEW.event_type = 'started' AND NEW.node_name = 'work' BEGIN SELECT RAISE(ABORT, 'injected child start failure'); END;").unwrap();
             let nodes = if root {
-                format!("  main: {{isolated: true, {composite}}}\n  work: {{session: {{provider: codex, prompts: {{user: [facets/instructions/policy-confirmation.md]}}}}}}")
+                format!("  main: {{sequence: {{children: [{{stage: {{isolated: true, next: exit}}}}]}}}}\n  stage: {{{composite}}}\n  work: {{session: {{provider: codex, prompts: {{user: [facets/instructions/policy-confirmation.md]}}}}}}")
             } else {
-                format!("  main: {{fanout: {{children: [isolated, other]}}}}\n  isolated: {{isolated: true, {composite}}}\n  other: {{session: {{provider: codex, prompts: {{user: [facets/instructions/policy-confirmation.md]}}}}}}\n  work: {{session: {{provider: codex, prompts: {{user: [facets/instructions/policy-confirmation.md]}}}}}}")
+                format!("  main: {{fanout: {{children: [{{isolated: {{isolated: true}}}}, other]}}}}\n  isolated: {{{composite}}}\n  other: {{session: {{provider: codex, prompts: {{user: [facets/instructions/policy-confirmation.md]}}}}}}\n  work: {{session: {{provider: codex, prompts: {{user: [facets/instructions/policy-confirmation.md]}}}}}}")
             };
             // When
             let execution_id = fixture.start(&nodes).await;
@@ -284,7 +284,7 @@ pub async fn test_隔離合成子_子開始のappend失敗はrootと入れ子の
             .await
             .unwrap()
             .unwrap();
-            let target_name = if root { "main" } else { "isolated" };
+            let target_name = if root { "stage" } else { "isolated" };
             let target = folded
                 .aggregate
                 .node_executions
@@ -327,14 +327,14 @@ pub async fn test_隔離合成子_子開始のappend失敗はrootと入れ子の
 pub async fn test_隔離合成子_子開始commitの状態通知は一度だけ送る() {
     // Given
     let fixture = Fixture::new(0);
-    let snapshot = fixture.persist_started("  main: {isolated: true, sequence: {children: [{work: {next: exit}}]}}\n  work: {session: {provider: codex}}", "/repo").await;
+    let snapshot = fixture.persist_started("  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {sequence: {children: [{work: {next: exit}}]}}\n  work: {session: {provider: codex}}", "/repo").await;
     let starts = fixture
         .host
         .progress
         .test_load_execution(&snapshot.id)
         .await
         .unwrap()
-        .isolated_composite_start(&snapshot.node_executions[0].id)
+        .isolated_composite_start(&snapshot.node_executions[1].id)
         .unwrap();
     let mut broadcasts = record_workflow_execution_broadcasts(&fixture.app);
     // When
@@ -425,7 +425,7 @@ pub async fn test_起動再試行_停止する分類では最初のattemptだけ
             .store(true, Ordering::SeqCst);
         // When
         let id = fixture
-            .start(&format!("  main: {{isolated: true, {kind}}}"))
+            .start(&format!("  main: {{sequence: {{children: [{{stage: {{isolated: true, next: exit}}}}]}}}}\n  stage: {{{kind}}}"))
             .await;
         fixture.wait_startup_retries().await;
         let folded = releashd::test_support::integration::workflow::fold_tree_from(
@@ -438,7 +438,7 @@ pub async fn test_起動再試行_停止する分類では最初のattemptだけ
         .unwrap()
         .unwrap();
         // Then
-        let attempts = folded.aggregate.node_executions();
+        let attempts = &folded.aggregate.node_executions()[1..];
         assert_eq!(attempts.len(), 1);
         let last = &attempts[0];
         assert_eq!(last.status, NodeExecutionStatus::Running);
@@ -492,7 +492,7 @@ pub async fn test_起動再試行_停止する分類では最初のattemptだけ
             .await
             .unwrap()
             .clone();
-        assert_eq!(after.node_executions(), attempts);
+        assert_eq!(after.node_executions(), folded.aggregate.node_executions());
         assert_eq!(fixture.worktrees.calls.lock().unwrap().len(), 1);
         assert_eq!(
             releashd::test_support::integration::workflow::read_tree_records(&fixture.store, &id)
@@ -509,7 +509,7 @@ pub async fn test_自動再試行_archiveとshutdownは待機を終了し追加�
         // Given
         let fixture = Fixture::new(usize::MAX);
         let tree = fixture
-            .start("  main: {isolated: true, session: {provider: codex}}")
+            .start("  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {session: {provider: codex}}")
             .await;
         assert_eq!(fixture.host.progress.test_startup_retry_count().await, 1);
         // When
@@ -782,14 +782,14 @@ pub async fn test_会話再開_隔離先を失えば作り直し存在すれば�
     for lost_worktree in [false, true] {
         // Given
         let (fixture, root) = Fixture::with_repository();
-        let id = fixture.start_at("  main: {isolated: true, session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}", &root).await;
+        let id = fixture.start_at("  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}", &root).await;
         let original = fixture
             .host
             .progress
             .test_load_execution(&id)
             .await
             .unwrap();
-        let previous = original.node_executions[0].clone();
+        let previous = original.node_executions[1].clone();
         fixture.sessions.live_sessions.lock().unwrap().clear();
         if lost_worktree {
             std::fs::remove_dir_all(&previous.inheritance.own_worktree().unwrap().path).unwrap();
@@ -813,7 +813,7 @@ pub async fn test_会話再開_隔離先を失えば作り直し存在すれば�
             .test_load_execution(&id)
             .await
             .unwrap();
-        let nodes = &executions.node_executions;
+        let nodes = &executions.node_executions[1..];
         let current = nodes.iter().max_by_key(|node| node.attempt).unwrap();
         assert_eq!(current.status, NodeExecutionStatus::Running);
         assert!(std::path::Path::new(&current.inheritance.own_worktree().unwrap().path).is_dir());
@@ -1516,7 +1516,7 @@ pub async fn test_隔離合成子競合_最新記録で子開始を再評価し�
                 "work"
             };
             let snapshot = fixture.persist_started(&format!(
-                "  main: {{fanout: {{children: [isolated, other]}}}}\n  isolated: {{isolated: true, {kind}: {{children: [{child}]}}}}\n  other: {{command: {{run: 'must-not-start'}}}}\n  work: {{session: {{provider: codex}}}}"
+                "  main: {{fanout: {{children: [{{isolated: {{isolated: true}}}}, other]}}}}\n  isolated: {{{kind}: {{children: [{child}]}}}}\n  other: {{command: {{run: 'must-not-start'}}}}\n  work: {{session: {{provider: codex}}}}"
             ), "/repo").await;
             let target = snapshot
                 .node_executions
@@ -1634,7 +1634,7 @@ pub async fn test_隔離合成子競合_五回競合しても子と兄弟を起�
     // Given
     let fixture = Fixture::new(1);
     let snapshot = fixture.persist_started(
-        "  main: {fanout: {children: [failed, other, isolated, writer]}}\n  failed: {isolated: true, session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n  other: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n  isolated: {isolated: true, sequence: {children: [{work: {next: exit}}]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n  writer: {command: {run: must-not-start}}", "/repo"
+        "  main: {fanout: {children: [{failed: {isolated: true}}, other, {isolated: {isolated: true}}, writer]}}\n  failed: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n  other: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n  isolated: {sequence: {children: [{work: {next: exit}}]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}\n  writer: {command: {run: must-not-start}}", "/repo"
     ).await;
     let execution = fixture
         .host
@@ -1954,11 +1954,11 @@ pub async fn test_node起動失敗_版競合だけは失敗として記録しな
         for nodes in [
             "  main: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
             "  main: {command: {run: echo done}}",
-            "  main: {isolated: true, sequence: {children: [{work: {next: exit}}]}}\n  work: {command: {run: echo done}}",
+            "  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {sequence: {children: [{work: {next: exit}}]}}\n  work: {command: {run: echo done}}",
         ] {
             let fixture = Fixture::new(0);
             let execution = fixture.persist_started(nodes, "/repo").await;
-            let node_id = &execution.node_executions[0].id;
+            let node_id = &execution.node_executions.iter().find(|node|node.node_name=="stage").unwrap_or(&execution.node_executions[0]).id;
             let mut failed = Vec::new();
             // When
             fixture.host.progress.test_record_node_start_failure(&execution.id, node_id, &error, &mut failed).await.unwrap();

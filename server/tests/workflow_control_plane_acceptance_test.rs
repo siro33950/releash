@@ -774,8 +774,8 @@ async fn run_atui_041_approvalは両signal成立後だけ対象nodeを承認で�
             .start_approval_workflow(&worktree, AcceptanceProvider::Claude)
             .await
             .unwrap();
-        let initial = wait_for_attached_nodes(&host, &execution_id, 1).await;
-        let node = initial.node_executions[0].clone();
+        let initial = wait_for_attached_nodes(&host, &execution_id, 2).await;
+        let node = initial.node_executions[1].clone();
         let session_id = node.agent_session_id.clone().unwrap();
         let terminal_owner = owner(&worktree, &session_id);
         let mut terminal = host
@@ -808,10 +808,10 @@ async fn run_atui_041_approvalは両signal成立後だけ対象nodeを承認で�
         }
         let partial = host.execution(&execution_id).await.unwrap().unwrap();
         assert_eq!(
-            partial.node_executions[0].status,
+            partial.node_executions[1].status,
             AcceptanceNodeExecutionStatus::Running
         );
-        assert!(!partial.node_executions[0].can_approve);
+        assert!(!partial.node_executions[1].can_approve);
 
         match order {
             SignalOrder::SubmitThenStop => {
@@ -829,10 +829,10 @@ async fn run_atui_041_approvalは両signal成立後だけ対象nodeを承認で�
         }
         let waiting = host.execution(&execution_id).await.unwrap().unwrap();
         assert_eq!(
-            waiting.node_executions[0].status,
+            waiting.node_executions[1].status,
             AcceptanceNodeExecutionStatus::WaitingApproval
         );
-        assert!(waiting.node_executions[0].can_approve);
+        assert!(waiting.node_executions[1].can_approve);
         assert_eq!(
             host.agent_session_lifecycle(&session_id).await.unwrap(),
             Some(AcceptanceAgentSessionAvailability::Open)
@@ -1686,8 +1686,8 @@ async fn run_issue_1700_waiting_approval_nodeはworkingとstopの両方でattent
         .start_approval_workflow(&worktree, AcceptanceProvider::Claude)
         .await
         .unwrap();
-    let running = wait_for_attached_nodes(&host, &execution_id, 1).await;
-    let node = running.node_executions[0].clone();
+    let running = wait_for_attached_nodes(&host, &execution_id, 2).await;
+    let node = running.node_executions[1].clone();
     let terminal_owner = owner(&worktree, node.agent_session_id.as_deref().unwrap());
     let mut terminal = host
         .terminal()
@@ -1717,7 +1717,7 @@ async fn run_issue_1700_waiting_approval_nodeはworkingとstopの両方でattent
     // Then
     let waiting = host.execution(&execution_id).await.unwrap().unwrap();
     assert_eq!(
-        waiting.node_executions[0].status,
+        waiting.node_executions[1].status,
         AcceptanceNodeExecutionStatus::WaitingApproval
     );
 
@@ -1746,7 +1746,7 @@ async fn run_issue_1700_waiting_approval_nodeはworkingとstopの両方でattent
     // Then
     let after_second_stop = host.execution(&execution_id).await.unwrap().unwrap();
     assert_eq!(
-        after_second_stop.node_executions[0].status,
+        after_second_stop.node_executions[1].status,
         AcceptanceNodeExecutionStatus::WaitingApproval
     );
     assert_eq!(
@@ -1865,8 +1865,8 @@ async fn run_issue_1626_active_attemptへの再submitはartifactを差し替え�
         .start_approval_artifact_workflow(&worktree, AcceptanceProvider::Claude)
         .await
         .unwrap();
-    let initial = wait_for_attached_nodes(&host, &execution_id, 1).await;
-    let node = initial.node_executions[0].clone();
+    let initial = wait_for_attached_nodes(&host, &execution_id, 2).await;
+    let node = initial.node_executions[1].clone();
     let terminal_owner = owner(&worktree, node.agent_session_id.as_deref().unwrap());
     let mut terminal = host
         .terminal()
@@ -1893,11 +1893,11 @@ async fn run_issue_1626_active_attemptへの再submitはartifactを差し替え�
 
     let after_running_replacement = host.execution(&execution_id).await.unwrap().unwrap();
     assert_eq!(
-        after_running_replacement.node_executions[0].status,
+        after_running_replacement.node_executions[1].status,
         AcceptanceNodeExecutionStatus::Running
     );
     assert_eq!(
-        after_running_replacement.node_executions[0]
+        after_running_replacement.node_executions[1]
             .artifact
             .as_ref(),
         Some(&serde_json::json!({"result": "running replacement"}))
@@ -1928,7 +1928,7 @@ async fn run_issue_1626_active_attemptへの再submitはartifactを差し替え�
         .is_err());
     let after_invalid = host.execution(&execution_id).await.unwrap().unwrap();
     assert_eq!(
-        after_invalid.node_executions[0].artifact.as_ref(),
+        after_invalid.node_executions[1].artifact.as_ref(),
         Some(&serde_json::json!({"result": "running replacement"}))
     );
     assert_eq!(
@@ -1944,7 +1944,7 @@ async fn run_issue_1626_active_attemptへの再submitはartifactを差し替え�
     emit_provider_stop(&host, &mut terminal, &terminal_owner, "provider-resubmit").await;
     let waiting = host.execution(&execution_id).await.unwrap().unwrap();
     assert_eq!(
-        waiting.node_executions[0].status,
+        waiting.node_executions[1].status,
         AcceptanceNodeExecutionStatus::WaitingApproval
     );
 
@@ -1957,11 +1957,11 @@ async fn run_issue_1626_active_attemptへの再submitはartifactを差し替え�
     .unwrap();
     let after_waiting_replacement = host.execution(&execution_id).await.unwrap().unwrap();
     assert_eq!(
-        after_waiting_replacement.node_executions[0].status,
+        after_waiting_replacement.node_executions[1].status,
         AcceptanceNodeExecutionStatus::WaitingApproval
     );
     assert_eq!(
-        after_waiting_replacement.node_executions[0]
+        after_waiting_replacement.node_executions[1]
             .artifact
             .as_ref(),
         Some(&serde_json::json!({"result": "waiting replacement"}))
@@ -1975,7 +1975,7 @@ async fn run_issue_1626_active_attemptへの再submitはartifactを差し替え�
     )
     .await;
     assert_eq!(
-        completed.node_executions[0].artifact.as_ref(),
+        completed.node_executions[1].artifact.as_ref(),
         Some(&serde_json::json!({"result": "waiting replacement"}))
     );
     assert_eq!(
@@ -1998,7 +1998,7 @@ async fn run_issue_1626_active_attemptへの再submitはartifactを差し替え�
         .is_err());
     let after_terminal_submit = host.execution(&execution_id).await.unwrap().unwrap();
     assert_eq!(
-        after_terminal_submit.node_executions[0].artifact.as_ref(),
+        after_terminal_submit.node_executions[1].artifact.as_ref(),
         Some(&serde_json::json!({"result": "waiting replacement"}))
     );
     assert_eq!(

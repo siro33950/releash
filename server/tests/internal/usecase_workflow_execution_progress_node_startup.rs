@@ -7,13 +7,13 @@ use releashd::test_support::integration::workflow::NodeStart;
 async fn test_一時失敗の再起動_保存済み実行を読み直しleafと合成子を再構築する() {
     for nodes in [
         "  main: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
-        "  main: {isolated: true, sequence: {children: [{work: {next: exit}}]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
-        "  main: {isolated: true, fanout: {children: [work]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
+        "  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {sequence: {children: [{work: {next: exit}}]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
+        "  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {fanout: {children: [work]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
     ] {
         // Given
         let fixture = Fixture::new(0);
         let started = fixture.persist_started(nodes, "/repo").await;
-        let id = &started.node_executions[0].id;
+        let id = &started.node_executions.last().unwrap().id;
         // When
         let start = fixture.host.progress.test_restart_for_startup_retry(&started.id, "/repo", id, AttemptProgress::Continue).await.unwrap().unwrap();
         // Then

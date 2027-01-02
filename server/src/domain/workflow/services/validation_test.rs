@@ -31,6 +31,8 @@ fn workflow(kind: NodeKind) -> WorkflowDefinitionContent {
 fn sequence(next: Next) -> WorkflowDefinitionContent {
     workflow(NodeKind::Sequence(SequenceSpec {
         children: vec![SequenceChild {
+            approval: false,
+            isolated: false,
             name: "step".into(),
             inputs: vec![],
             next,
@@ -70,6 +72,8 @@ fn test_配線_配列の要素と契約を照合し単一の入力にも明示�
     // Given
     let mut wf = workflow(NodeKind::Fanout(FanoutSpec {
         children: vec![FanoutChild {
+            approval: false,
+            isolated: false,
             name: "step".into(),
             each: Some(ValueRef::new("jobs")),
             inputs: vec![],
@@ -130,6 +134,8 @@ fn test_配線_親の入力と兄弟とrequestを区別し範囲外の参照を�
             unreachable!()
         };
         seq.children.push(SequenceChild {
+            approval: false,
+            isolated: false,
             name: "consume".into(),
             inputs: vec![("task".into(), ValueRef::new(source))],
             next: Next::To(Target::Exit),
@@ -311,12 +317,14 @@ fn test_展開元の型検査_契約のない入力にrequestを配線できる(
 }
 
 #[test]
-fn test_会話の範囲_並列の異なる枝から行き先を経て届く要素と展開の下の要素を区別する() {
+fn test_会話の範囲_並列の異なる枝から共有する要素と展開の下の要素を区別する() {
     use crate::domain::workflow::{
         entities::workflow_execution::test_helpers::definition_fixture as fixture, SessionLifetime,
     };
     // Given
     let child = |name: &str, next: Target, lifetime| SequenceChild {
+        approval: false,
+        isolated: false,
         name: name.into(),
         inputs: vec![],
         next: Next::To(next),
@@ -345,19 +353,15 @@ fn test_会話の範囲_並列の異なる枝から行き先を経て届く要�
                 main,
                 fixture::sequence(
                     "left",
-                    vec![child("a", Target::Node("shared".into()), None)],
+                    vec![
+                        child("a", Target::Node("shared".into()), None),
+                        child("shared", Target::Exit, None),
+                    ],
                 ),
-                fixture::sequence("right", vec![right]),
+                fixture::sequence("right", vec![right, child("shared", Target::Exit, None)]),
                 fixture::command("a", "true"),
                 fixture::command("b", "true"),
-                fixture::sequence(
-                    "shared",
-                    vec![child(
-                        "agent",
-                        Target::Node("shared".into()),
-                        Some(lifetime),
-                    )],
-                ),
+                fixture::sequence("shared", vec![child("agent", Target::Exit, Some(lifetime))]),
                 fixture::codex_session("agent"),
             ],
         );
@@ -382,4 +386,65 @@ fn test_会話の範囲_並列の異なる枝から行き先を経て届く要�
             assert!(errors.is_empty(), "{errors:?}");
         }
     }
+}
+
+#[test]
+fn test_包含_未使用の親からmainを指せるが未使用の循環は各要素を順に報告する() {
+    use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
+    // Given
+    let mut wf = sequence(Next::To(Target::Exit));
+    for (name, child) in [("spare", "main"), ("b", "c"), ("a", "b"), ("c", "a")] {
+        wf.nodes
+            .push(fixture::fanout(name, vec![FanoutChild::reference(child)]));
+    }
+    // When
+    let errors = validate_all(&wf);
+    // Then
+    assert_eq!(
+        errors,
+        [("b", "c"), ("a", "b"), ("c", "a")].map(|(name, child)| ValidationError::new(
+            UnresolvedReference,
+            format!("child '{child}' contains itself")
+        )
+        .node(name)
+        .field(format!("children.{child}")))
+    );
+}
+#[test]
+fn test_会話の範囲_同じsessionの並列のsingletonだけを拒否する() {
+    use crate::domain::workflow::{
+        entities::workflow_execution::test_helpers::definition_fixture as fixture, SessionLifetime,
+    };
+    // Given
+    let mut wf = workflow(NodeKind::Fanout(FanoutSpec {
+        children: ["left", "right", "other"]
+            .map(FanoutChild::reference)
+            .into(),
+    }));
+    wf.nodes[1] = fixture::codex_session("step");
+    for name in ["left", "right", "other"] {
+        let mut child = sequence(Next::To(Target::Exit)).nodes.remove(0);
+        child.name = name.into();
+        let NodeKind::Sequence(seq) = &mut child.kind else {
+            unreachable!()
+        };
+        seq.children[0].lifetime = Some(if name == "other" {
+            SessionLifetime::Scoped
+        } else {
+            SessionLifetime::Singleton
+        });
+        wf.nodes.push(child);
+    }
+    // When
+    let errors = validate_all(&wf);
+    // Then
+    assert_eq!(
+        errors,
+        ["left", "right"].map(|name| ValidationError::new(
+            UnresolvedReference,
+            "singleton 'step' is under parallel fanout children".to_string()
+        )
+        .node(name)
+        .field("children.step.lifetime"))
+    );
 }

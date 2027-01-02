@@ -10,7 +10,6 @@ local finish = r.command{ name = 'finish', run = 'true' }
 local decide = r.session{
   name = 'decide', provider = 'claude', permission = 'read-only',
   prompts = { user = { 'facets/instructions/builtin-decide.md' } },
-  approval = c.approval,
   input = { r.input('goal') }, artifact = decision
 }
 local fix = r.session{
@@ -24,14 +23,14 @@ local verify = r.session{
   input = { r.input('criteria') }, artifact = c.check
 }
 local main = r.sequence{ children = {
-  r.child{ node = decide, lifetime = 'scoped', inputs = { goal = r.request },
+  r.child{ node = decide, approval = c.approval, lifetime = 'scoped', inputs = { goal = r.request },
     next = { check = decide.apply, pass = fix, fail = finish } },
   r.child{ node = fix, lifetime = 'scoped', inputs = { task = decide.changes, findings = verify.feedback },
     loop_guard = c.guard(), next = verify },
   r.child{ node = verify, inputs = { criteria = decide.changes },
     next = c.outcome(verify, fix) },
   c.acceptance(verify),
-  r.child{ node = c.unresolved, next = r.exit },
+  r.child{ node = c.unresolved, approval = c.approval, next = r.exit },
   r.child{ node = finish, next = r.exit },
 } }
 return r.workflow{ description = 'レビューの指摘ごとに対応方針を決め、修正して再検証する。', main = main }

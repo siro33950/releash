@@ -74,6 +74,8 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
                 kind: NodeKind::Sequence(SequenceSpec {
                     children: vec![
                         releashd::test_support::integration::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "review".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -92,6 +94,8 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
                 kind: NodeKind::Sequence(SequenceSpec {
                     children: vec![
                         releashd::test_support::integration::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "review_scan".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -103,6 +107,8 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
                             ),
                         },
                         SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "fix_round".to_string(),
                             inputs: Vec::new(),
                             next: wf::Next::To(wf::Target::Node("review_scan".into())),
@@ -110,6 +116,8 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
                             loop_guard: None,
                         },
                         releashd::test_support::integration::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "implementation_confirmation".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -128,6 +136,8 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
                 kind: NodeKind::Sequence(SequenceSpec {
                     children: vec![
                         releashd::test_support::integration::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "review_fanout".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -144,11 +154,12 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
             NodeDefinition {
                 name: "review_fanout".to_string(),
                 kind: NodeKind::Fanout(FanoutSpec {
-                    children: vec![
-                        releashd::test_support::integration::workflow::FanoutChild::reference(
+                    children: vec![releashd::test_support::integration::workflow::FanoutChild {
+                        approval: true,
+                        ..releashd::test_support::integration::workflow::FanoutChild::reference(
                             "review_acceptance_opus",
-                        ),
-                    ],
+                        )
+                    }],
                 }),
                 ..NodeDefinition::default()
             },
@@ -158,7 +169,6 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
                     spec: SessionSpec::default(),
                     artifact: Some("review-result".to_string()),
                 },
-                approval: true,
                 ..NodeDefinition::default()
             },
             NodeDefinition {
@@ -166,6 +176,8 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
                 kind: NodeKind::Sequence(SequenceSpec {
                     children: vec![
                         releashd::test_support::integration::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "fix_step".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -559,6 +571,8 @@ fn fanout_with_sequence_child_definition() -> WorkflowDefinitionContent {
                 kind: NodeKind::Sequence(SequenceSpec {
                     children: vec![
                         releashd::test_support::integration::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "step".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -588,6 +602,8 @@ fn duplicate_session_binding_events(execution_id: &str, workspace: &str) -> Vec<
                 kind: NodeKind::Sequence(SequenceSpec {
                     children: vec![
                         releashd::test_support::integration::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "plan".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -599,6 +615,8 @@ fn duplicate_session_binding_events(execution_id: &str, workspace: &str) -> Vec<
                             ),
                         },
                         releashd::test_support::integration::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "implement".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -731,6 +749,8 @@ fn dynamic_fanout_with_sequence_child_definition() -> WorkflowDefinitionContent 
                 kind: NodeKind::Sequence(SequenceSpec {
                     children: vec![
                         releashd::test_support::integration::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "source".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -742,6 +762,8 @@ fn dynamic_fanout_with_sequence_child_definition() -> WorkflowDefinitionContent 
                             ),
                         },
                         releashd::test_support::integration::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "reviews".into(),
                             inputs: vec![("list".into(), wf::ValueRef::new("source.items"))],
                             lifetime: None,
@@ -786,6 +808,8 @@ fn dynamic_fanout_with_sequence_child_definition() -> WorkflowDefinitionContent 
                 kind: NodeKind::Sequence(SequenceSpec {
                     children: vec![
                         releashd::test_support::integration::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "step".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -1510,6 +1534,8 @@ pub(super) async fn sequence_fixture(
                 kind: NodeKind::Sequence(SequenceSpec {
                     children: vec![
                         releashd::test_support::integration::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "verify".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -2120,6 +2146,8 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                     kind: NodeKind::Sequence(SequenceSpec {
                         children: vec![
                             releashd::test_support::integration::workflow::SequenceChild {
+                                approval: count == 0,
+                                isolated: count == 0,
                                 name: "scope".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -2130,7 +2158,6 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                             },
                         ],
                     }),
-                    approval: true,
                     ..Default::default()
                 },
                 NodeDefinition {
@@ -2146,6 +2173,8 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                         NodeKind::Sequence(SequenceSpec {
                             children: vec![
                                 releashd::test_support::integration::workflow::SequenceChild {
+                                    approval: false,
+                                    isolated: false,
                                     name: "judge".into(),
                                     inputs: vec![],
                                     lifetime: None,
@@ -2157,8 +2186,6 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                             ],
                         })
                     },
-                    isolated: count == 0,
-                    approval: count == 0,
                     ..Default::default()
                 },
                 NodeDefinition {
@@ -2177,6 +2204,8 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
             seq.children.insert(
                 0,
                 wf::SequenceChild {
+                    approval: false,
+                    isolated: false,
                     name: "seed".into(),
                     inputs: vec![],
                     next: wf::Next::To(wf::Target::Node("scope".into())),
@@ -2197,6 +2226,22 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                 ..Default::default()
             });
         }
+        definition.entry = "outer".into();
+        definition.nodes.push(NodeDefinition {
+            name: "outer".into(),
+            kind: NodeKind::Sequence(SequenceSpec {
+                children: vec![wf::SequenceChild {
+                    name: "main".into(),
+                    approval: true,
+                    isolated: false,
+                    inputs: vec![],
+                    next: wf::Next::To(wf::Target::Exit),
+                    loop_guard: None,
+                    lifetime: None,
+                }],
+            }),
+            ..Default::default()
+        });
         let definition = definition
             .load(&mut releashd::test_support::integration::workflow::new_definition_id)
             .unwrap();
@@ -2215,6 +2260,8 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
         } else {
             Vec::new()
         };
+        let main_id = definition.ids_by_display_name("main")[0].clone();
+        let outer_id = wf::NodeExecutionId::new("outer".into()).unwrap();
         let meta = NodeFactMeta {
             tree_id: tree.into(),
             node_execution_id: releashd::test_support::integration::workflow::NodeExecutionId::new(
@@ -2224,10 +2271,15 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
             node_name: "main".into(),
             kind: NodeKindName::Sequence,
             attempt: 1,
-            parent_id: None,
+            parent_id: Some(outer_id.clone()),
         };
         let mut facts = vec![(
-            meta.clone(),
+            NodeFactMeta {
+                node_name: "outer".into(),
+                node_execution_id: outer_id.clone(),
+                parent_id: None,
+                ..meta.clone()
+            },
             NodeFact::Started(StartedFact {
                 definition_id: definition.entry().clone(),
                 root: Some(Box::new(TreeRootFact {
@@ -2243,6 +2295,15 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                 inheritance: Default::default(),
             }),
         )];
+        facts.push((
+            meta.clone(),
+            NodeFact::Started(StartedFact {
+                definition_id: main_id,
+                root: None,
+                parent: Some(ExecutionParentRef::sequence_child(outer_id)),
+                inheritance: Default::default(),
+            }),
+        ));
         let scope_parent = ExecutionParentRef::sequence_child(
             releashd::test_support::integration::workflow::NodeExecutionId::new(parent.into())
                 .unwrap(),

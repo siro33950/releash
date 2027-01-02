@@ -670,7 +670,7 @@ macro_rules! node_fields {
         }
     }
 }
-node_fields!(input:Vec<InputParam>,approval:Value,isolated:Value; artifact);
+node_fields!(input:Vec<InputParam>; artifact);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CompositeFields {}
@@ -720,6 +720,10 @@ struct Body {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SequenceFields {
+    #[serde(default)]
+    approval: bool,
+    #[serde(default)]
+    isolated: bool,
     next: Value,
     #[serde(default, deserialize_with = "present")]
     loop_guard: Option<Guard>,
@@ -729,6 +733,10 @@ struct SequenceFields {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FanoutFields {
+    #[serde(default)]
+    approval: bool,
+    #[serde(default)]
+    isolated: bool,
     #[serde(default, deserialize_with = "present")]
     each: Option<ValueRef>,
 }
@@ -856,6 +864,8 @@ impl RawNode {
                             .map(|value| value.parse::<crate::domain::workflow::SessionLifetime>())
                             .transpose()
                             .map_err(|e| e.to_string())?,
+                        approval: f.approval,
+                        isolated: f.isolated,
                     })
                 })?;
                 NodeKind::Sequence(SequenceSpec { children })
@@ -866,6 +876,8 @@ impl RawNode {
                     let mut child = FanoutChild::reference(name);
                     child.inputs = inputs;
                     child.each = f.each;
+                    child.approval = f.approval;
+                    child.isolated = f.isolated;
                     Ok(child)
                 })?;
                 NodeKind::Fanout(FanoutSpec { children })
@@ -888,8 +900,6 @@ impl RawNode {
             name,
             kind,
             input: self.input.unwrap_or_default(),
-            approval: self.approval.map(decode).transpose()?.unwrap_or_default(),
-            isolated: self.isolated.map(decode).transpose()?.unwrap_or_default(),
         })
     }
 }
@@ -901,6 +911,10 @@ impl Serialize for Inputs<'_> {
 }
 #[derive(Serialize)]
 struct ChildFields<'a> {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    approval: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    isolated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     inputs: Option<Inputs<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -916,8 +930,10 @@ struct ChildFields<'a> {
 struct Children<'a> {
     children: Vec<BTreeMap<&'a str, ChildFields<'a>>>,
 }
-fn child_fields(inputs: &[(String, ValueRef)]) -> ChildFields<'_> {
+fn child_fields(approval: bool, isolated: bool, inputs: &[(String, ValueRef)]) -> ChildFields<'_> {
     ChildFields {
+        approval,
+        isolated,
         inputs: (!inputs.is_empty()).then_some(Inputs(inputs)),
         each: None,
         next: None,
@@ -982,7 +998,7 @@ impl Serialize for NodeDefinition {
                     .map(|c| {
                         let fields = ChildFields {
                             each: c.each.as_ref(),
-                            ..child_fields(&c.inputs)
+                            ..child_fields(c.approval, c.isolated, &c.inputs)
                         };
                         BTreeMap::from([(c.name.as_str(), fields)])
                     })
@@ -1003,19 +1019,13 @@ impl Serialize for NodeDefinition {
                                     "on_exhausted": target_value(&g.on_exhausted)
                                 })
                             }),
-                            ..child_fields(&c.inputs)
+                            ..child_fields(c.approval, c.isolated, &c.inputs)
                         };
                         BTreeMap::from([(c.name.as_str(), fields)])
                     })
                     .collect();
                 map.serialize_entry("sequence", &Children { children })?
             }
-        }
-        if self.approval {
-            map.serialize_entry("approval", &true)?
-        }
-        if self.isolated {
-            map.serialize_entry("isolated", &true)?
         }
         if !self.input.is_empty() {
             map.serialize_entry("input", &self.input)?

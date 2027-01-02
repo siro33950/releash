@@ -20,10 +20,10 @@ end
 local summary = r.input('summary')
 local accept = r.command{
   name = 'accept', input = { summary }, env = { SUMMARY = summary },
-  run = [[printf '%s\n' "$SUMMARY"]], approval = approval
+  run = [[printf '%s\n' "$SUMMARY"]]
 }
 local unresolved = r.command{
-  name = 'unresolved', approval = approval,
+  name = 'unresolved',
   run = [[echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1]]
 }
 local function guard()
@@ -35,7 +35,7 @@ local function outcome(verify, fix, investigate, success)
   }, default = unresolved }
 end
 local function acceptance(verified)
-  return r.child{ node = accept, inputs = { summary = verified.summary }, next = r.exit }
+  return r.child{ node = accept, approval = approval, inputs = { summary = verified.summary }, next = r.exit }
 end
 return { approval = approval, report = report, accept = accept,
   check = check_schema('check', false), bug_check = check_schema('bug_check', true),

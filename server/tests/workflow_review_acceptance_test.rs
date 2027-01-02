@@ -40,7 +40,7 @@ schemas:
   result: {type: object, properties: {passed: {type: boolean}, tasks: {type: array, items: task}}, required: [passed]}
 "#;
         let nodes = if isolated_parent {
-            nodes.replace("impl: {sequence:", "impl: {isolated: true, sequence:")
+            nodes.replace("impl: {next:", "impl: {isolated: true, next:")
         } else {
             nodes.to_string()
         };

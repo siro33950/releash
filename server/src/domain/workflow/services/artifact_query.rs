@@ -447,6 +447,7 @@ impl<'a> ArtifactQuery<'a> {
             &self.workflow,
             &records,
             &self.submitted_artifact_sequences,
+            self.placement(start)?,
         )
         .map_err(WorkflowError::CorruptStoredState)?
         .map(|(node, settled_seq)| NodeArtifact { node, settled_seq }))
@@ -529,7 +530,7 @@ impl<'a> ArtifactQuery<'a> {
             std::iter::successors(self.parent_start(start), |record| self.parent_start(record))
                 .any(|record| record.meta.kind == crate::domain::workflow::NodeKindName::Fanout);
         aggregate
-            .replay_artifact_scope(start, parameters, parallel_ancestor)
+            .replay_artifact_scope(start, parameters, parallel_ancestor, self.placement(start)?)
             .map_err(WorkflowError::CorruptStoredState)?;
         let mut settled_seq = start.seq;
         for (index, observation) in observations.iter().enumerate() {
@@ -588,6 +589,46 @@ impl<'a> ArtifactQuery<'a> {
             .node_execution(&start.meta.node_execution_id)
             .cloned()
             .map(|node| NodeArtifact { node, settled_seq }))
+    }
+
+    /// `start` の NodeExecution の呼び出しの、置き場所が決める扱いを導く。
+    ///
+    /// Artifact を導く再生は、`start` の親の NodeExecution を再生しない。そのため、扱いを、実行木の事実と
+    /// 定義から導いて、再生に渡す。
+    /// - `start` が親を持たなければ、`CallPlacement::default()` を返す。
+    /// - 親を持てば、親の開始の事実（[`Self::parent_start`]）が持つ定義の要素から引く
+    ///   （`ResolvedNodeDefinition::child_placement`）。渡すのは、`start` の定義と、`start` の親参照の
+    ///   Fanout の座標である。
+    ///
+    /// 親の開始の事実、親の定義、`start` の定義、親の定義の、`start` の定義の置き場所の要素のどれかが無いときは、
+    /// `WorkflowError::CorruptStoredState`
+    /// （`placement of <NodeExecution の ID> is unavailable`）で失敗する。
+    fn placement(
+        &self,
+        start: &NodeFactRecord,
+    ) -> Result<crate::domain::workflow::CallPlacement, WorkflowError> {
+        let missing = || {
+            WorkflowError::CorruptStoredState(format!(
+                "placement of {} is unavailable",
+                start.meta.node_execution_id
+            ))
+        };
+        let NodeFact::Started(fact) = &start.fact else {
+            return Err(missing());
+        };
+        let Some(parent) = &fact.parent else {
+            return Ok(Default::default());
+        };
+        self.parent_start(start)
+            .and_then(definition_id)
+            .and_then(|id| self.workflow.node(id))
+            .and_then(|node| {
+                node.child_placement(
+                    self.workflow.node(&fact.definition_id)?,
+                    parent.fanout_slot(),
+                )
+            })
+            .ok_or_else(missing)
     }
 
     /// Fanout の実行 `start` の input の値のうち、子の `each` が指すものを導く。

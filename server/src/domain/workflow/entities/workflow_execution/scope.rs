@@ -8,6 +8,7 @@
 use crate::domain::workflow::NodeExecutionId;
 use std::collections::HashMap;
 
+use crate::domain::workflow::services::transition;
 use crate::domain::workflow::value_objects::RuntimeArtifact;
 use crate::domain::workflow::{
     FanoutExpansion, NodeDefinitionId, NodeExecutionStatus, ResolvedNodeDefinition, RouteDecision,
@@ -175,7 +176,9 @@ impl ExecutionTree {
 
     /// 合成子の終わり方（完了か承認待ちか）と、子の Artifact を集めた Artifact を決める。
     ///
-    /// 定義が `approval: true` で、まだ承認されていなければ、承認待ちにして Artifact を作らない。
+    /// 合成子の呼び出しが、`approval: true` を書いた要素の呼び出し（`RuntimeNodeExecution::placement` の
+    /// `options` の `approval` が真）で、まだ承認されていなければ、承認待ちにして Artifact を作らない。同じ定義でも、
+    /// `approval: true` を書いていない要素の呼び出しは、承認を待たずに完了する。
     /// Sequence の Artifact は、子の名前をキーにして、その子の最新の完了した実行の Artifact を持つ。
     /// Fanout の Artifact は、`FanoutArtifactKeys::assemble` が、slot の座標から作る。
     /// Fanout で、`slot_count` の数の子がまだ展開されていないときは None を返す。
@@ -197,7 +200,11 @@ impl ExecutionTree {
                 return Ok(None);
             }
         }
-        let status = if !approved && node.requires_approval_completion() {
+        let requests_approval = self.node_execution(scope_id).is_some_and(|execution| {
+            transition::decide_completion_disposition(execution.placement)
+                == transition::CompletionDisposition::RequestApproval
+        });
+        let status = if !approved && requests_approval {
             S::WaitingApproval
         } else {
             S::Completed

@@ -20,10 +20,10 @@ fn test_session行_プロセス不在で接続前だけretryできる() {
 
     // Given
     let records = isolated_session_timestamp_facts();
-    let meta = &records[0].meta;
+    let meta = &records[1].meta;
     let mut execution = execution();
     execution.execution_id.clone_from(&meta.tree_id);
-    for (facts, expected) in [(&records[..1], true), (&records[..2], false)] {
+    for (facts, expected) in [(&records[..2], true), (&records[..3], false)] {
         let (_, folded) = ExecutionTreeFold::from_records(&meta.tree_id, facts)
             .unwrap()
             .unwrap();
@@ -187,12 +187,25 @@ pub(crate) mod tests {
         }
     }
 
+    fn under_sequence(mut nodes: Vec<RuntimeNodeExecution>) -> Vec<RuntimeNodeExecution> {
+        let mut parent = node("outer", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
+        parent.node_name = "outer".into();
+        parent.kind = NodeKindName::Sequence;
+        parent.display_command = None;
+        for child in &mut nodes {
+            child.parent = Some(crate::domain::workflow::ExecutionParentRef::sequence_child(
+                parent.id.clone(),
+            ));
+        }
+        nodes.insert(0, parent);
+        nodes
+    }
     fn project_artifact_node(attempts: &[RuntimeNodeExecution]) -> WorkspaceTreeNode {
         let node_execution_id = &attempts[0].id;
         runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &std::collections::HashMap::new(),
             folded: &snapshot(
-                attempts,
+                &under_sequence(attempts.to_vec()),
                 &["agent-session"],
                 &std::collections::HashMap::new(),
                 None,
@@ -640,7 +653,7 @@ pub(crate) mod tests {
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &std::collections::HashMap::new(),
             folded: &snapshot(
-                &runtime_nodes,
+                &under_sequence(runtime_nodes.to_vec()),
                 &[],
                 &std::collections::HashMap::new(),
                 None,
@@ -824,7 +837,7 @@ pub(crate) mod tests {
                 let snapshot = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
                     process_presences: &std::collections::HashMap::new(),
                     folded: &snapshot(
-                        &runtime_nodes,
+                        &under_sequence(runtime_nodes.to_vec()),
                         &["agent-session"],
                         &session_activities,
                         None,

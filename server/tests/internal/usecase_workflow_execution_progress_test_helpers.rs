@@ -93,10 +93,10 @@ nodes:
     sequence:
       children:
         - produce: {{next: empty}}
-        - empty: {{inputs: {{files: produce.files}}, next: {target}}}
+        - empty: {{isolated: true, inputs: {{files: produce.files}}, next: {target}}}
 {child}
   produce: {{session: {{provider: codex}}, artifact: result}}
-  empty: {{input: [files], isolated: true, fanout: {{children: [{{work: {{each: files}}}}]}}}}
+  empty: {{input: [files], fanout: {{children: [{{work: {{each: files}}}}]}}}}
   work: {{session: {{provider: codex}}}}
 {node}
 schemas:
