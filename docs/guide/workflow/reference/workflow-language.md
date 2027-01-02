@@ -177,12 +177,21 @@ Lua では、同じ名前の引数を `r.child{}` に渡します。
 
 | 名前 | 使えない語 |
 | --- | --- |
-| Node 名 | `command`、`session`、`fanout`、`sequence`、`input`、`artifact`、`approval`、`isolated`、`children`、`inputs`、`next`、`loop_guard`、`each`、`exit`、`request`、`worktree` |
+| Node 名 | `exit`、`request`、`item`、`worktree` |
 | input のパラメータ名 | `request`、`item` |
 | Contract 名 | `request` |
 | Artifact の Contract の直下の field | すべての Node で `worktree`。Command ではさらに `ok`、`exit_code`、`stdout`、`stderr`、`duration` |
 
-種類の field の中と、`next`、`loop_guard`、`prompts` の中にだけ書く field の名前（`run`、`env`、`check`、`default`、`system` など）は、Node 名に使えます。
+Node 名に使えない 4 語は、参照の中で Node 名と区別できない語です。
+
+| 語 | 参照の中での意味 |
+| --- | --- |
+| `exit` | 辺の行き先に書くと、Sequence を終える |
+| `request` | 配線の供給元に書くと、起動時の依頼文を指す |
+| `item` | 配線の供給元に書くと、`each` で動かすその回の要素を指す |
+| `worktree` | 隔離した Sequence と Fanout の Artifact で、子の名前と同じ階層にある worktree の情報を指す |
+
+種類の名前（`session` など）と field の名前（`next`、`approval` など）は、Node 名に使えます。
 
 ## 上限
 
