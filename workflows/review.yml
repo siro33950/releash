@@ -45,7 +45,7 @@ nodes:
     input:
     - goal
     session:
-      permission: read-only
+      permission: auto
       prompts:
         user:
         - facets/instructions/builtin-gather.md
@@ -82,7 +82,7 @@ nodes:
     - reports
     - extended
     session:
-      permission: read-only
+      permission: auto
       prompts:
         user:
         - facets/instructions/builtin-merge.md
@@ -92,7 +92,7 @@ nodes:
     input:
     - target
     session:
-      permission: read-only
+      permission: auto
       prompts:
         user:
         - facets/instructions/builtin-correctness.md
@@ -102,7 +102,7 @@ nodes:
     input:
     - target
     session:
-      permission: read-only
+      permission: auto
       prompts:
         user:
         - facets/instructions/builtin-coverage.md
@@ -112,7 +112,7 @@ nodes:
     input:
     - target
     session:
-      permission: read-only
+      permission: auto
       prompts:
         user:
         - facets/instructions/builtin-correctness.md
@@ -122,7 +122,7 @@ nodes:
     input:
     - target
     session:
-      permission: read-only
+      permission: auto
       prompts:
         user:
         - facets/instructions/builtin-coverage.md
@@ -132,7 +132,7 @@ nodes:
     input:
     - target
     session:
-      permission: read-only
+      permission: auto
       prompts:
         user:
         - facets/instructions/builtin-security.md
