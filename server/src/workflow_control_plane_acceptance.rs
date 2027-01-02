@@ -199,7 +199,7 @@ fn acceptance_session_node(name: &str, provider: ProviderKind) -> NodeDefinition
                 model: None,
                 permission: None,
                 prompts: SessionPrompts {
-                    user: vec!["facets/instructions/policy-confirmation.md".to_string()],
+                    user: vec!["prompts/instructions/policy-confirmation.md".to_string()],
                     ..SessionPrompts::default()
                 },
             },
@@ -591,7 +591,7 @@ impl WorkflowControlPlaneAcceptanceHost {
         let workflows = data_dir.join("acceptance-workflows");
         std::fs::create_dir_all(&workflows).map_err(|e| e.to_string())?;
         std::fs::write(workflows.join(format!("{AUTO_CODEX_WORKFLOW}.yml")),
-            "description: Codex session\nnodes:\n  main:\n    session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}\n"
+            "description: Codex session\nnodes:\n  main:\n    session: {provider: codex, prompts: {user: [prompts/instructions/policy-confirmation.md]}}\n"
         ).map_err(|e| e.to_string())?;
         let mut config = ReleashConfig::default();
         config

@@ -44,9 +44,9 @@ impl Workflow {
             )
             .unwrap();
         let workflows = root.join("workflows");
-        fs::create_dir_all(workflows.join("facets/instructions")).unwrap();
+        fs::create_dir_all(workflows.join("prompts/instructions")).unwrap();
         fs::write(
-            workflows.join("facets/instructions/report.md"),
+            workflows.join("prompts/instructions/report.md"),
             "Report the result.",
         )
         .unwrap();
@@ -566,10 +566,10 @@ nodes:
     fanout: {children: [{reporter: {each: labels, inputs: {label: item}}}]}
   reporter:
     input: [label]
-    session: {provider: claude, prompts: {user: [facets/instructions/report.md]}}
+    session: {provider: claude, prompts: {user: [prompts/instructions/report.md]}}
     artifact: report
   finish:
-    session: {provider: claude, prompts: {user: [facets/instructions/report.md]}}
+    session: {provider: claude, prompts: {user: [prompts/instructions/report.md]}}
     artifact: report
 "#,
     )

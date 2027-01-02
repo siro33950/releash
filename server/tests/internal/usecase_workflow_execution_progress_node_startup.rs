@@ -6,9 +6,9 @@ use releashd::test_support::integration::workflow::NodeStart;
 #[tokio::test]
 async fn test_一時失敗の再起動_保存済み実行を読み直しleafと合成子を再構築する() {
     for nodes in [
-        "  main: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
-        "  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {sequence: {children: [{work: {next: exit}}]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
-        "  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {fanout: {children: [work]}}\n  work: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
+        "  main: {session: {provider: codex, prompts: {user: [prompts/instructions/policy-confirmation.md]}}}",
+        "  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {sequence: {children: [{work: {next: exit}}]}}\n  work: {session: {provider: codex, prompts: {user: [prompts/instructions/policy-confirmation.md]}}}",
+        "  main: {sequence: {children: [{stage: {isolated: true, next: exit}}]}}\n  stage: {fanout: {children: [work]}}\n  work: {session: {provider: codex, prompts: {user: [prompts/instructions/policy-confirmation.md]}}}",
     ] {
         // Given
         let fixture = Fixture::new(0);
@@ -63,7 +63,7 @@ async fn test_起動再試行登録_読込の一時失敗をやり直し停止�
         let fixture = Fixture::new(0);
         let started = fixture
             .persist_started(
-                "  main: {session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}}",
+                "  main: {session: {provider: codex, prompts: {user: [prompts/instructions/policy-confirmation.md]}}}",
                 "/repo",
             )
             .await;

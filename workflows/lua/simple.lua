@@ -4,12 +4,12 @@ local report = c.report
 
 local implement = r.session{
   name = 'implement', provider = 'claude', permission = 'auto',
-  prompts = { system = { 'facets/policies/coding.md' }, user = { 'facets/instructions/builtin-implement.md' } },
+  prompts = { system = { 'prompts/policies/coding.md' }, user = { 'prompts/instructions/builtin-implement.md' } },
   input = { r.input('task'), r.input('failures') }, artifact = report
 }
 local verify = r.session{
   name = 'verify', provider = 'claude', permission = 'auto',
-  prompts = { user = { 'facets/instructions/builtin-verify.md' } },
+  prompts = { user = { 'prompts/instructions/builtin-verify.md' } },
   input = { r.input('goal') }, artifact = c.check
 }
 local main = r.sequence{ children = {

@@ -66,7 +66,7 @@ fn test_例のworkflow定義を診断するとエラーが出ない() {
             ][..],
         ),
     ] {
-        let facets = directory.join("facets").join(kind);
+        let facets = directory.join("prompts").join(kind);
         std::fs::create_dir_all(&facets).unwrap();
         for name in names {
             std::fs::write(facets.join(format!("{name}.md")), "Test facet").unwrap();

@@ -9,17 +9,17 @@ local decision = r.schema.object{
 local finish = r.command{ name = 'finish', run = 'true' }
 local decide = r.session{
   name = 'decide', provider = 'claude', permission = 'auto',
-  prompts = { user = { 'facets/instructions/builtin-decide.md' } },
+  prompts = { user = { 'prompts/instructions/builtin-decide.md' } },
   input = { r.input('goal') }, artifact = decision
 }
 local fix = r.session{
   name = 'fix', provider = 'claude', permission = 'auto',
-  prompts = { system = { 'facets/policies/coding.md' }, user = { 'facets/instructions/builtin-fix.md' } },
+  prompts = { system = { 'prompts/policies/coding.md' }, user = { 'prompts/instructions/builtin-fix.md' } },
   input = { r.input('task'), r.input('findings') }, artifact = report
 }
 local verify = r.session{
   name = 'verify', provider = 'claude', permission = 'auto',
-  prompts = { user = { 'facets/instructions/builtin-review-verify.md' } },
+  prompts = { user = { 'prompts/instructions/builtin-review-verify.md' } },
   input = { r.input('criteria') }, artifact = c.check
 }
 local main = r.sequence{ children = {

@@ -78,7 +78,7 @@ pub async fn test_workflowの秘匿_設定取得失敗でも表示とartifactと
             .start(
                 "  main: {sequence: {children: [{review: {approval: true, next: exit}}]}}
   review:
-    session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}
+    session: {provider: codex, prompts: {user: [prompts/instructions/policy-confirmation.md]}}
     artifact: result
 schemas:
   result:

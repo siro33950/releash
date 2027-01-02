@@ -12,7 +12,7 @@ fn test_指示の診断_波括弧を許し同梱情報に種類とファイル�
     let origins = DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into());
     let [user, builtin]: [_; 2] = origins.directories().try_into().unwrap();
     let catalog = WorkflowCatalog::new(vec![user.child("sample.yml").unwrap()]);
-    let path = PromptPath::new("facets/policies/coding.md").unwrap();
+    let path = PromptPath::new("prompts/policies/coding.md").unwrap();
     let file = builtin.prompt(&path);
     let definitions = [WorkflowDefinition::restore(
         catalog.get("sample").unwrap().clone(),
@@ -58,7 +58,7 @@ fn test_指示の診断_波括弧を許し同梱情報に種類とファイル�
     // Then
     let expected = DiagnosticPrompt {
         kind: PromptKind::User,
-        path: "facets/policies/coding.md".into(),
+        path: "prompts/policies/coding.md".into(),
     };
     assert!(!result
         .items

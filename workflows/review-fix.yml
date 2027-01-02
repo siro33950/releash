@@ -84,7 +84,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-decide.md
+        - prompts/instructions/builtin-decide.md
       provider: claude
   fix:
     artifact: report
@@ -95,9 +95,9 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/coding.md
+        - prompts/policies/coding.md
         user:
-        - facets/instructions/builtin-fix.md
+        - prompts/instructions/builtin-fix.md
       provider: claude
   verify:
     artifact: check
@@ -107,7 +107,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-review-verify.md
+        - prompts/instructions/builtin-review-verify.md
       provider: claude
   accept:
     command:

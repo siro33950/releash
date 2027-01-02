@@ -9,7 +9,7 @@ local target = r.schema.object{
 }
 local gather = r.session{
   name = 'gather', provider = 'claude', permission = 'auto',
-  prompts = { user = { 'facets/instructions/builtin-gather.md' } },
+  prompts = { user = { 'prompts/instructions/builtin-gather.md' } },
   input = { r.input('goal') }, artifact = target
 }
 local function reviewers(name, include_security)
@@ -17,7 +17,7 @@ local function reviewers(name, include_security)
   local function reviewer(role)
     local node = r.session{
       name = name .. '-' .. role, provider = 'claude', permission = 'auto',
-      prompts = { user = { 'facets/instructions/builtin-' .. role .. '.md' } },
+      prompts = { user = { 'prompts/instructions/builtin-' .. role .. '.md' } },
       input = { r.input('target') }, artifact = report
     }
     return r.child{ node = node, inputs = { target = target } }
@@ -30,7 +30,7 @@ local reviews = reviewers('reviews', false)
 local extended = reviewers('extended', true)
 local merge = r.session{
   name = 'merge', provider = 'claude', permission = 'auto',
-  prompts = { user = { 'facets/instructions/builtin-merge.md' } },
+  prompts = { user = { 'prompts/instructions/builtin-merge.md' } },
   input = { r.input('target'), r.input('reports'), r.input('extended') }, artifact = report
 }
 local main = r.sequence{ children = {

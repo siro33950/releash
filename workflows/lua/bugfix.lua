@@ -4,7 +4,7 @@ local report = c.report
 
 local reproduce = r.session{
   name = 'reproduce', provider = 'claude', permission = 'auto',
-  prompts = { user = { 'facets/instructions/builtin-reproduce.md' } },
+  prompts = { user = { 'prompts/instructions/builtin-reproduce.md' } },
   input = { r.input('goal'), r.input('observation') }, artifact = report
 }
 local diagnosis = r.schema.object{
@@ -13,17 +13,17 @@ local diagnosis = r.schema.object{
 }
 local regression = r.session{
   name = 'regression', provider = 'claude', permission = 'auto',
-  prompts = { user = { 'facets/instructions/builtin-regression.md' } },
+  prompts = { user = { 'prompts/instructions/builtin-regression.md' } },
   input = { r.input('goal'), r.input('evidence') }, artifact = diagnosis
 }
 local fix = r.session{
   name = 'fix', provider = 'claude', permission = 'auto',
-  prompts = { system = { 'facets/policies/coding.md' }, user = { 'facets/instructions/builtin-bug-fix.md' } },
+  prompts = { system = { 'prompts/policies/coding.md' }, user = { 'prompts/instructions/builtin-bug-fix.md' } },
   input = { r.input('task'), r.input('failures') }, artifact = report
 }
 local verify = r.session{
   name = 'verify', provider = 'claude', permission = 'auto',
-  prompts = { user = { 'facets/instructions/builtin-bug-verify.md' } },
+  prompts = { user = { 'prompts/instructions/builtin-bug-verify.md' } },
   input = { r.input('goal'), r.input('regression'), r.input('hypothesis') }, artifact = c.bug_check
 }
 -- 原因の再調査と同じ方針での再修正に、共通のやり直し回数を適用する。
