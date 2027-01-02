@@ -39,7 +39,7 @@ impl PromptKind {
     }
 }
 
-/// 層のディレクトリを起点とする、Session に渡すファイルの相対パス。`facets/policies/coding.md` が例である。
+/// 層のディレクトリを起点とする、Session に渡すファイルの相対パス。`prompts/policies/coding.md` が例である。
 ///
 /// 定義の `prompts` に書いた指定のうち、書き方に合うものだけがこの型になる。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]

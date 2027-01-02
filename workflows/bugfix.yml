@@ -109,7 +109,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-reproduce.md
+        - prompts/instructions/builtin-reproduce.md
       provider: claude
   regression:
     artifact: diagnosis
@@ -120,7 +120,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-regression.md
+        - prompts/instructions/builtin-regression.md
       provider: claude
   fix:
     artifact: report
@@ -131,9 +131,9 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/coding.md
+        - prompts/policies/coding.md
         user:
-        - facets/instructions/builtin-bug-fix.md
+        - prompts/instructions/builtin-bug-fix.md
       provider: claude
   verify:
     artifact: bug_check
@@ -145,7 +145,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-bug-verify.md
+        - prompts/instructions/builtin-bug-verify.md
       provider: claude
   retry:
     artifact: retry

@@ -48,7 +48,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-gather.md
+        - prompts/instructions/builtin-gather.md
       provider: claude
   reviews:
     fanout:
@@ -85,7 +85,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-merge.md
+        - prompts/instructions/builtin-merge.md
       provider: claude
   reviews-correctness:
     artifact: report
@@ -95,7 +95,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-correctness.md
+        - prompts/instructions/builtin-correctness.md
       provider: claude
   reviews-coverage:
     artifact: report
@@ -105,7 +105,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-coverage.md
+        - prompts/instructions/builtin-coverage.md
       provider: claude
   extended-correctness:
     artifact: report
@@ -115,7 +115,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-correctness.md
+        - prompts/instructions/builtin-correctness.md
       provider: claude
   extended-coverage:
     artifact: report
@@ -125,7 +125,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-coverage.md
+        - prompts/instructions/builtin-coverage.md
       provider: claude
   extended-security:
     artifact: report
@@ -135,5 +135,5 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-security.md
+        - prompts/instructions/builtin-security.md
       provider: claude

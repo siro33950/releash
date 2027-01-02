@@ -23,7 +23,8 @@ Releash は、特定の作業単位や特定の道具を主語にしない。コ
 |---|---|
 | Rust レイヤー規約（domain / usecase / gateway / infrastructure / controller / test） | `docs/architecture/` |
 | ドメイン横断のユビキタス言語、状態所有、使用禁止語 | `docs/glossary/DOMAIN.md` |
-| workflow 定義構文（YAML / Lua / Diagnostic） | `docs/glossary/WORKFLOW.md` |
+| workflow 定義構文（YAML / Lua / Diagnostic） | `docs/guide/workflow/`（field の一覧は `reference/workflow-language.md`、規則は `guides/`） |
+| workflow 定義の言語の設計原則と判断の記録 | `docs/design/WORKFLOW_LANGUAGE.md` |
 | spec | `docs/specs/<name>/{requirements,behavior,design}.md` |
 
 変更内容に応じて、着手前に次を確認する。
@@ -31,7 +32,7 @@ Releash は、特定の作業単位や特定の道具を主語にしない。コ
 - Rust を変更する場合は、対象レイヤーの規約と `docs/architecture/TEST.md` を読む。
 - テストを書く・変える場合は、`docs/architecture/TEST.md` を読む。
 - ドメインの型・規則・状態所有を変更する場合は、`docs/glossary/DOMAIN.md` を読む。
-- workflow 定義構文を変更する場合は、`docs/glossary/WORKFLOW.md` と対象 spec を読む。
+- workflow 定義構文を変更する場合は、`docs/design/WORKFLOW_LANGUAGE.md`、`docs/guide/workflow/` と対象 spec を読む。
 - 振る舞いを変更する場合は、対象 spec の requirements / behavior / design を確認する。
 
 ## アーキテクチャ原則
@@ -74,7 +75,7 @@ Releash は、特定の作業単位や特定の道具を主語にしない。コ
 
 ディレクトリの内訳はコードを見る。コードからは読み取りにくい点だけ挙げる。
 
-- **workflow 定義はリポジトリ直下の `workflows/`** に置く。`*.yml` と `facets/{instructions,policies,knowledge}/*.md`。builtin は、このディレクトリのファイルをそのまま読む。アプリには、開発用のアプリも含めて、ビルドのたびに `Contents/Resources/workflows` として同梱し、アプリの中の daemon はそれを読む。アプリの外で動かす daemon とテストは、リポジトリの `workflows/` を読む。定義と facet は、ファイルを足すだけで builtin になる。
+- **workflow 定義はリポジトリ直下の `workflows/`** に置く。`*.yml` と `prompts/{instructions,policies,knowledge}/*.md`。builtin は、このディレクトリのファイルをそのまま読む。アプリには、開発用のアプリも含めて、ビルドのたびに `Contents/Resources/workflows` として同梱し、アプリの中の daemon はそれを読む。アプリの外で動かす daemon とテストは、リポジトリの `workflows/` を読む。定義と prompts のファイルは、ファイルを足すだけで builtin になる。
 - **Rust の実行ファイルは2つある**。`releashd` は daemon と内部 background worker、`releash`（`clients/cli/`）は独立 CLI。CLI は backend に依存しない。サーバと CLI は `proto/` からそれぞれ型・descriptor・Connect 定義を生成する。発見と同一性確認、protocol 互換性、サーバの起動・停止は CLI が提供し、Swift.app は同梱した CLI を呼ぶ。
 - **画面・CLI・hook は Connect の ClientService を使う**。Git の操作だけは、同じ入口が受ける GitService を使う。契約は `proto/releash/client/v1/client.proto`、入口は `adaptor/controller/api/client*.rs`、処理は `adaptor/controller/client/`。
 - **daemon は 127.0.0.1 のみに bind する**。`client-api.json` に port と client token を書き出す。CLI と画面はこのファイルだけを読む。
@@ -232,7 +233,7 @@ rustup component add llvm-tools-preview
 - 依存の advisory とライセンスは `cargo deny`（`deny.toml` の allow list）で検査する。新しいライセンスの依存を足すときは allow list への追記が要る。
 - hook の token はファイルに書かず、provider の agent を起動する env だけで渡す。terminal 用は別 token を使う。
 - Lua の評価環境は外部 I/O を持たず、メモリ量と命令数に上限がある。この上限を緩めない。
-- command テンプレートの `{{ }}` は shell quoting を行わない。信頼できない値を shell syntax へ直接連結しない。
+- Command の `run` には値を埋め込まない。値は `env` で渡し、信頼できない値を shell syntax へ直接連結しない。
 
 ## 落とし穴
 

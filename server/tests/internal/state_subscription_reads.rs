@@ -651,10 +651,10 @@ pub async fn test_状態読取_対象ごとに振り分けて定義の一覧と�
             StateValue::Workflow(r.workflow.get_workflow(None, "fixture").await.unwrap()),
         ),
         (
-            T::PromptFile(None, PromptKind::System, "facets/policies/coding.md".into()),
+            T::PromptFile(None, PromptKind::System, "prompts/policies/coding.md".into()),
             StateValue::PromptFile(
                 r.workflow
-                    .get_prompt(None, PromptKind::System, "facets/policies/coding.md")
+                    .get_prompt(None, PromptKind::System, "prompts/policies/coding.md")
                     .await
                     .unwrap(),
             ),
@@ -1763,8 +1763,8 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
         format!("\ndescription: user workflow\nnodes:\n  main: {{command: {{run: 'true'}}}}\n"),
     )
     .unwrap();
-    std::fs::create_dir_all(dir.join("facets/policies")).unwrap();
-    std::fs::write(dir.join("facets/policies/coding.md"), "# User coding").unwrap();
+    std::fs::create_dir_all(dir.join("prompts/policies")).unwrap();
+    std::fs::write(dir.join("prompts/policies/coding.md"), "# User coding").unwrap();
     // When
     let workflows = payload(
         &fixture
@@ -1802,13 +1802,13 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
         .items
         .iter()
         .find(|row| {
-            row.path == "facets/policies/coding.md" && row.origin() == wire::DefinitionOrigin::User
+            row.path == "prompts/policies/coding.md" && row.origin() == wire::DefinitionOrigin::User
         })
         .unwrap();
     assert_eq!(row.origin(), wire::DefinitionOrigin::User);
     let builtin = wire::OriginFile {
         origin: wire::DefinitionOrigin::Builtin as i32,
-        path: "facets/policies/coding.md".into(),
+        path: "prompts/policies/coding.md".into(),
     };
     assert_eq!(row.hidden_files.as_slice(), std::slice::from_ref(&builtin));
     let user = wire::OriginFile {

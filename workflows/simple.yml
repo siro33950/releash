@@ -63,9 +63,9 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/coding.md
+        - prompts/policies/coding.md
         user:
-        - facets/instructions/builtin-implement.md
+        - prompts/instructions/builtin-implement.md
       provider: claude
   verify:
     artifact: check
@@ -75,7 +75,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-verify.md
+        - prompts/instructions/builtin-verify.md
       provider: claude
   accept:
     command:

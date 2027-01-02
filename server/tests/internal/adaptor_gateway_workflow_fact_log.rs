@@ -2224,7 +2224,7 @@ async fn test_promptの固定_再接続後も本文は専用の読取だけで�
         .unwrap()
     };
     let store = open();
-    let path = "facets/instructions/policy-confirmation.md";
+    let path = "prompts/instructions/policy-confirmation.md";
     let workflow = wf::parse_workflow_yaml(&format!("name: review\ndescription: test\nnodes:\n  main: {{session: {{provider: codex, prompts: {{user: [{path}]}}}}}}")).unwrap();
     let started = wf::persist_started_workflow(&store, workflow, "/repo", "/repo".into()).await;
     let id = wf::ExecutionTreeId::new(&started.id).unwrap();

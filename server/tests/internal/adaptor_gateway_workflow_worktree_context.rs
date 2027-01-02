@@ -72,7 +72,7 @@ impl Fixture {
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let mut definition: WorkflowDefinitionContent = releashd::test_support::integration::workflow::parse_workflow_yaml(&format!("name: context\ndescription: test\nnodes:\n  main: {{sequence: {{children: [{{dispatch: {{isolated: true, next: exit}}}}]}}}}\n  dispatch: {{sequence: {{children: [{{child: {{isolated: {}, next: exit}}}}]}}}}\n  child: {{session: {{provider: codex, prompts: {{user: [facets/instructions/policy-confirmation.md]}}}}}}", isolated_child)).unwrap();
+        let mut definition: WorkflowDefinitionContent = releashd::test_support::integration::workflow::parse_workflow_yaml(&format!("name: context\ndescription: test\nnodes:\n  main: {{sequence: {{children: [{{dispatch: {{isolated: true, next: exit}}}}]}}}}\n  dispatch: {{sequence: {{children: [{{child: {{isolated: {}, next: exit}}}}]}}}}\n  child: {{session: {{provider: codex, prompts: {{user: [prompts/instructions/policy-confirmation.md]}}}}}}", isolated_child)).unwrap();
         if fanout {
             definition = releashd::test_support::integration::workflow::parse_workflow_yaml(
                 r#"name: context

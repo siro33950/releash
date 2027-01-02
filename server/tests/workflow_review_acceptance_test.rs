@@ -15,7 +15,7 @@ async fn test_sequence配下のレビュー_cwdと開始終了通知を解決し
   main: {sequence: {children: [{impl: {next: exit}}]}}
   impl: {sequence: {children: [{implement: {next: inner_check}}, {inner_check: {inputs: {tasks: implement.tasks}, next: exit}}]}}
   implement:
-    session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}
+    session: {provider: codex, prompts: {user: [prompts/instructions/policy-confirmation.md]}}
     artifact: result
   inner_check: {input: [tasks], sequence: {children: [{inner_review: {inputs: {tasks: tasks}, next: inner_adjudicate}}, {inner_adjudicate: {next: exit}}]}}
   inner_review:
@@ -26,14 +26,14 @@ async fn test_sequence配下のレビュー_cwdと開始終了通知を解決し
         - reviewer_codex: {each: tasks, inputs: {task: item}}
   reviewer_claude:
     input: [task]
-    session: {provider: claude, prompts: {user: [facets/instructions/policy-confirmation.md]}}
+    session: {provider: claude, prompts: {user: [prompts/instructions/policy-confirmation.md]}}
     artifact: result
   reviewer_codex:
     input: [task]
-    session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}
+    session: {provider: codex, prompts: {user: [prompts/instructions/policy-confirmation.md]}}
     artifact: result
   inner_adjudicate:
-    session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}
+    session: {provider: codex, prompts: {user: [prompts/instructions/policy-confirmation.md]}}
     artifact: result
 schemas:
   task: string

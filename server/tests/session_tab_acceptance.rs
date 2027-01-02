@@ -506,9 +506,9 @@ done
 
     async fn named_workflow(&self, name: &str, nodes: &str) -> String {
         let workflows = self.root.path().join(".releash");
-        std::fs::create_dir_all(workflows.join("facets/instructions")).unwrap();
+        std::fs::create_dir_all(workflows.join("prompts/instructions")).unwrap();
         std::fs::write(
-            workflows.join("facets/instructions/tabs.md"),
+            workflows.join("prompts/instructions/tabs.md"),
             "Exercise session tabs.",
         )
         .unwrap();
@@ -686,9 +686,9 @@ async fn test_会話タブ_workflow完了とarchiveで閉じる() {
         let mut host = Host::new().await;
         let archive = action.ends_with("archive");
         let nodes = if archive {
-            "  main: {fanout: {children: [first, second]}}\n  first:\n    session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}\n    artifact: result\n  second:\n    session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}\n    artifact: result\n"
+            "  main: {fanout: {children: [first, second]}}\n  first:\n    session: {provider: claude, prompts: {user: [prompts/instructions/tabs.md]}}\n    artifact: result\n  second:\n    session: {provider: claude, prompts: {user: [prompts/instructions/tabs.md]}}\n    artifact: result\n"
         } else {
-            "  main:\n    session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}\n    artifact: result\n"
+            "  main:\n    session: {provider: claude, prompts: {user: [prompts/instructions/tabs.md]}}\n    artifact: result\n"
         };
         let execution = host.workflow(nodes).await;
         let (node, session) = host
@@ -763,10 +763,10 @@ async fn test_会話タブ_sequenceの辺で再起動したsingletonのsession�
         - done: {next: exit}
   done: {command: {run: "true"}}
   work:
-    session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}
+    session: {provider: claude, prompts: {user: [prompts/instructions/tabs.md]}}
     artifact: result
   check:
-    session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}
+    session: {provider: claude, prompts: {user: [prompts/instructions/tabs.md]}}
     artifact: result
 "#,
         )
@@ -838,7 +838,7 @@ async fn test_会話タブ_pane指定の起動で指定したpaneに開く() {
     host.finish().await;
 }
 
-const SEQUENCE: &str = "  main: {sequence: {children: [{first: {next: second}}, {second: {next: exit}}]}}\n  first:\n    session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}\n    artifact: result\n  second:\n    session: {provider: claude, prompts: {user: [facets/instructions/tabs.md]}}\n    artifact: result\n";
+const SEQUENCE: &str = "  main: {sequence: {children: [{first: {next: second}}, {second: {next: exit}}]}}\n  first:\n    session: {provider: claude, prompts: {user: [prompts/instructions/tabs.md]}}\n    artifact: result\n  second:\n    session: {provider: claude, prompts: {user: [prompts/instructions/tabs.md]}}\n    artifact: result\n";
 
 async fn expect_rows(host: &Host, ids: &[&str], visible: bool) {
     let mut stream = subscribe_workspaces(&host.socket).await;

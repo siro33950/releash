@@ -235,9 +235,9 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/planning.md
+        - prompts/policies/planning.md
         user:
-        - facets/instructions/collect_inputs.md
+        - prompts/instructions/collect_inputs.md
     input:
     - goal
     artifact: collected-inputs
@@ -340,10 +340,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/planning.md
+        - prompts/policies/planning.md
         user:
-        - facets/knowledge/spec-requirements.md
-        - facets/instructions/write_requirements.md
+        - prompts/knowledge/spec-requirements.md
+        - prompts/instructions/write_requirements.md
     input:
     - spec
   write_behavior:
@@ -353,12 +353,12 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/planning.md
+        - prompts/policies/planning.md
         user:
-        - facets/knowledge/spec-requirements.md
-        - facets/knowledge/spec-behavior.md
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/write_behavior.md
+        - prompts/knowledge/spec-requirements.md
+        - prompts/knowledge/spec-behavior.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/write_behavior.md
     input:
     - spec
     artifact: behavior-authoring-result
@@ -369,11 +369,11 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/planning.md
+        - prompts/policies/planning.md
         user:
-        - facets/knowledge/spec-requirements.md
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/refine_requirements.md
+        - prompts/knowledge/spec-requirements.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/refine_requirements.md
     input:
     - spec
   behavior_report:
@@ -383,9 +383,9 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/planning.md
+        - prompts/policies/planning.md
         user:
-        - facets/instructions/behavior_report.md
+        - prompts/instructions/behavior_report.md
     input:
     - spec
     - result
@@ -396,13 +396,13 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/planning.md
+        - prompts/policies/planning.md
         user:
-        - facets/knowledge/spec-requirements.md
-        - facets/knowledge/spec-behavior.md
-        - facets/knowledge/spec-design.md
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/write_design.md
+        - prompts/knowledge/spec-requirements.md
+        - prompts/knowledge/spec-behavior.md
+        - prompts/knowledge/spec-design.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/write_design.md
     input:
     - spec
     - behavior
@@ -414,12 +414,12 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/planning.md
+        - prompts/policies/planning.md
         user:
-        - facets/knowledge/spec-requirements.md
-        - facets/knowledge/spec-behavior.md
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/refine_behavior.md
+        - prompts/knowledge/spec-requirements.md
+        - prompts/knowledge/spec-behavior.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/refine_behavior.md
     input:
     - spec
     - behavior
@@ -430,9 +430,9 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/planning.md
+        - prompts/policies/planning.md
         user:
-        - facets/instructions/design_report.md
+        - prompts/instructions/design_report.md
     input:
     - spec
     - result
@@ -443,13 +443,13 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/planning.md
+        - prompts/policies/planning.md
         user:
-        - facets/knowledge/spec-requirements.md
-        - facets/knowledge/spec-behavior.md
-        - facets/knowledge/spec-design.md
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/spec_confirmation.md
+        - prompts/knowledge/spec-requirements.md
+        - prompts/knowledge/spec-behavior.md
+        - prompts/knowledge/spec-design.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/spec_confirmation.md
     input:
     - spec
   resolve_open_threads:
@@ -502,13 +502,13 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/planning.md
+        - prompts/policies/planning.md
         user:
-        - facets/knowledge/spec-requirements.md
-        - facets/knowledge/spec-behavior.md
-        - facets/knowledge/spec-design.md
-        - facets/knowledge/implement-task.md
-        - facets/instructions/create_detailed_design.md
+        - prompts/knowledge/spec-requirements.md
+        - prompts/knowledge/spec-behavior.md
+        - prompts/knowledge/spec-design.md
+        - prompts/knowledge/implement-task.md
+        - prompts/instructions/create_detailed_design.md
     input:
     - spec
     artifact: implement-tasks
@@ -561,10 +561,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/coding.md
+        - prompts/policies/coding.md
         user:
-        - facets/knowledge/implement-task.md
-        - facets/instructions/implement.md
+        - prompts/knowledge/implement-task.md
+        - prompts/instructions/implement.md
     input:
     - task: implement-task
     - spec
@@ -576,10 +576,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/coding.md
+        - prompts/policies/coding.md
         user:
-        - facets/knowledge/implement-task.md
-        - facets/instructions/check_implementation_task.md
+        - prompts/knowledge/implement-task.md
+        - prompts/instructions/check_implementation_task.md
     input:
     - task
     - spec
@@ -594,9 +594,9 @@ nodes:
       permission: bypass
       prompts:
         system:
-        - facets/policies/coding.md
+        - prompts/policies/coding.md
         user:
-        - facets/instructions/merge_implementations.md
+        - prompts/instructions/merge_implementations.md
     input:
     - spec
     - results
@@ -607,12 +607,12 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/coding.md
+        - prompts/policies/coding.md
         user:
-        - facets/knowledge/spec-requirements.md
-        - facets/knowledge/spec-behavior.md
-        - facets/knowledge/spec-design.md
-        - facets/instructions/check_integration.md
+        - prompts/knowledge/spec-requirements.md
+        - prompts/knowledge/spec-behavior.md
+        - prompts/knowledge/spec-design.md
+        - prompts/instructions/check_integration.md
     input:
     - spec
     - results
@@ -624,9 +624,9 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/coding.md
+        - prompts/policies/coding.md
         user:
-        - facets/instructions/fix_integration.md
+        - prompts/instructions/fix_integration.md
     input:
     - spec
     - check
@@ -637,9 +637,9 @@ nodes:
       permission: manual
       prompts:
         system:
-        - facets/policies/coding.md
+        - prompts/policies/coding.md
         user:
-        - facets/instructions/implementation_report.md
+        - prompts/instructions/implementation_report.md
     input:
     - spec
     - check
@@ -783,10 +783,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/review-acceptance.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/review-acceptance.md
     input:
     - spec
   full_review_acceptance_codex:
@@ -796,10 +796,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/review-acceptance.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/review-acceptance.md
     input:
     - spec
   full_review_structure_opus:
@@ -809,10 +809,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/review-structure.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/review-structure.md
     input:
     - spec
   full_review_structure_codex:
@@ -822,10 +822,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/review-structure.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/review-structure.md
     input:
     - spec
   full_review_quality_opus:
@@ -835,10 +835,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/review-quality.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/review-quality.md
     input:
     - spec
   full_review_quality_codex:
@@ -848,10 +848,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/review-quality.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/review-quality.md
     input:
     - spec
   full_review_test_opus:
@@ -861,10 +861,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/review-test.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/review-test.md
     input:
     - spec
   full_review_test_codex:
@@ -874,10 +874,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/review-test.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/review-test.md
     input:
     - spec
   full_review_security_opus:
@@ -887,10 +887,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/review-security.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/review-security.md
     input:
     - spec
   full_review_security_codex:
@@ -900,10 +900,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/review-security.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/review-security.md
     input:
     - spec
   full_review_architecture_opus:
@@ -913,10 +913,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/review-architecture.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/review-architecture.md
     input:
     - spec
   full_review_architecture_codex:
@@ -926,10 +926,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/review-architecture.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/review-architecture.md
     input:
     - spec
   verify_full_review_fanout:
@@ -950,10 +950,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/full-review-verify-and-classify.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/full-review-verify-and-classify.md
     input:
     - spec
   verify_full_review_codex:
@@ -963,10 +963,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/full-review-verify-and-classify.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/full-review-verify-and-classify.md
     input:
     - spec
   check_full_review_threads:
@@ -991,13 +991,13 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/triage.md
+        - prompts/policies/triage.md
         user:
-        - facets/knowledge/spec-requirements.md
-        - facets/knowledge/spec-behavior.md
-        - facets/knowledge/spec-design.md
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/decide_fix_policy.md
+        - prompts/knowledge/spec-requirements.md
+        - prompts/knowledge/spec-behavior.md
+        - prompts/knowledge/spec-design.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/decide_fix_policy.md
     input:
     - thread: thread-reference
     - spec
@@ -1008,13 +1008,13 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/spec-requirements.md
-        - facets/knowledge/spec-behavior.md
-        - facets/knowledge/spec-design.md
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/check_fix_policy_consistency.md
+        - prompts/knowledge/spec-requirements.md
+        - prompts/knowledge/spec-behavior.md
+        - prompts/knowledge/spec-design.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/check_fix_policy_consistency.md
     input:
     - spec
     artifact: policy-consistency-result
@@ -1036,13 +1036,13 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/triage.md
+        - prompts/policies/triage.md
         user:
-        - facets/knowledge/spec-requirements.md
-        - facets/knowledge/spec-behavior.md
-        - facets/knowledge/spec-design.md
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/correct_fix_policy.md
+        - prompts/knowledge/spec-requirements.md
+        - prompts/knowledge/spec-behavior.md
+        - prompts/knowledge/spec-design.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/correct_fix_policy.md
     input:
     - task: policy-correction-task
     - spec
@@ -1053,13 +1053,13 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/spec-requirements.md
-        - facets/knowledge/spec-behavior.md
-        - facets/knowledge/spec-design.md
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/create_fix_plan.md
+        - prompts/knowledge/spec-requirements.md
+        - prompts/knowledge/spec-behavior.md
+        - prompts/knowledge/spec-design.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/create_fix_plan.md
     input:
     - spec
     - consistency
@@ -1101,10 +1101,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/coding.md
+        - prompts/policies/coding.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/implement_fix_task.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/implement_fix_task.md
     input:
     - task
     - spec
@@ -1115,10 +1115,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reviewing.md
+        - prompts/policies/reviewing.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/verify_fix.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/verify_fix.md
     input:
     - task
     - spec
@@ -1130,9 +1130,9 @@ nodes:
       permission: bypass
       prompts:
         system:
-        - facets/policies/coding.md
+        - prompts/policies/coding.md
         user:
-        - facets/instructions/merge_fixes.md
+        - prompts/instructions/merge_fixes.md
     input:
     - spec
     - results
@@ -1143,10 +1143,10 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/reporting.md
+        - prompts/policies/reporting.md
         user:
-        - facets/knowledge/releash-thread-cli.md
-        - facets/instructions/implementation_confirmation.md
+        - prompts/knowledge/releash-thread-cli.md
+        - prompts/instructions/implementation_confirmation.md
     input:
     - spec
   delete_behavior:

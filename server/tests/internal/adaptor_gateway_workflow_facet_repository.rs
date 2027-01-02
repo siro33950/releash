@@ -8,8 +8,8 @@ async fn test_ファセット検索_同じパスの出所をすべて返し外�
         builtin_directory(),
     );
     let repo = WorkflowPromptFileRepository;
-    let path = PromptPath::new("facets/policies/coding.md").unwrap();
-    std::fs::create_dir_all(dir.path().join("facets/policies")).unwrap();
+    let path = PromptPath::new("prompts/policies/coding.md").unwrap();
+    std::fs::create_dir_all(dir.path().join("prompts/policies")).unwrap();
     std::fs::write(dir.path().join(path.as_str()), "user").unwrap();
     let other = tempfile::NamedTempFile::new().unwrap();
     std::os::unix::fs::symlink(other.path(), dir.path().join("outside")).unwrap();
@@ -58,7 +58,7 @@ async fn test_ファセット検索_同じパスの出所をすべて返し外�
     assert!(repo
         .locate(
             &origins,
-            &PromptPath::new("facets/policies/coding.md/child").unwrap()
+            &PromptPath::new("prompts/policies/coding.md/child").unwrap()
         )
         .await
         .unwrap()
@@ -73,8 +73,8 @@ async fn test_ファセット読取_読めない利用者ファイルを同梱�
         WorkflowDirectory::new(dir.path().into()),
         builtin_directory(),
     );
-    let path = PromptPath::new("facets/policies/coding.md").unwrap();
-    std::fs::create_dir_all(dir.path().join("facets/policies")).unwrap();
+    let path = PromptPath::new("prompts/policies/coding.md").unwrap();
+    std::fs::create_dir_all(dir.path().join("prompts/policies")).unwrap();
     std::fs::write(dir.path().join(path.as_str()), [255]).unwrap();
     let repo = WorkflowPromptFileRepository;
     // When
@@ -96,8 +96,8 @@ async fn test_ファセット検索_利用者のリンクが循環すると同�
         WorkflowDirectory::new(dir.path().into()),
         builtin_directory(),
     );
-    let path = PromptPath::new("facets/policies/coding.md").unwrap();
-    std::fs::create_dir_all(dir.path().join("facets/policies")).unwrap();
+    let path = PromptPath::new("prompts/policies/coding.md").unwrap();
+    std::fs::create_dir_all(dir.path().join("prompts/policies")).unwrap();
     std::os::unix::fs::symlink("coding.md", dir.path().join(path.as_str())).unwrap();
     // When
     let result = WorkflowPromptFileRepository.locate(&origins, &path).await;
@@ -110,7 +110,7 @@ async fn test_ファセット読取_途中のリンクが出所内を指す場�
     // Given
     let dir = tempfile::tempdir().unwrap();
     let external = tempfile::tempdir().unwrap();
-    let prompts = dir.path().join("facets");
+    let prompts = dir.path().join("prompts");
     std::fs::create_dir_all(prompts.join("local")).unwrap();
     std::fs::write(prompts.join("local/a.md"), "internal").unwrap();
     std::fs::write(external.path().join("a.md"), "external").unwrap();
@@ -121,8 +121,8 @@ async fn test_ファセット読取_途中のリンクが出所内を指す場�
         builtin_directory(),
     );
     let [user, _]: [_; 2] = origins.directories().try_into().unwrap();
-    let outside = user.prompt(&PromptPath::new("facets/ext/a.md").unwrap());
-    let inside = user.prompt(&PromptPath::new("facets/int/a.md").unwrap());
+    let outside = user.prompt(&PromptPath::new("prompts/ext/a.md").unwrap());
+    let inside = user.prompt(&PromptPath::new("prompts/int/a.md").unwrap());
     let repo = WorkflowPromptFileRepository;
     // When
     let rejected = repo.get(&outside).await;

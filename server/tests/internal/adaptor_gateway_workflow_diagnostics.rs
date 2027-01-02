@@ -228,7 +228,7 @@ pub(crate) mod tests {
 
     fn setup_prompt(dir: &Path, kind: &str, key: &str, content: &str) {
         let path = if kind == "policies" && key == "coding" {
-            dir.join("facets/policies/coding.md")
+            dir.join("prompts/policies/coding.md")
         } else {
             dir.join(key)
         };
@@ -249,7 +249,7 @@ pub(crate) mod tests {
     fn test_指定ディレクトリ_参照したファイルだけを診断する() {
         // Given
         let tmp = TempDir::new().unwrap();
-        fs::write(tmp.path().join("simple.yml"),"description: custom\nnodes:\n  main: {session: {provider: codex, prompts: {system: [custom], user: [missing, ../bad, facets/policies/coding.md]}}}").unwrap();
+        fs::write(tmp.path().join("simple.yml"),"description: custom\nnodes:\n  main: {session: {provider: codex, prompts: {system: [custom], user: [missing, ../bad, prompts/policies/coding.md]}}}").unwrap();
         fs::write(tmp.path().join("custom"), "{{ bad ref }}").unwrap();
         fs::write(tmp.path().join("unused"), "unused").unwrap();
         // When
@@ -1012,7 +1012,7 @@ nodes:
         let report = diagnose_all(wf_dir).unwrap();
 
         // Then
-        let usages = usage(wf_dir, PromptKind::System, "facets/policies/coding.md");
+        let usages = usage(wf_dir, PromptKind::System, "prompts/policies/coding.md");
         for (workflow, node) in [("simple", "implement"), ("review-fix", "fix")] {
             assert!(usages
                 .iter()
@@ -1587,8 +1587,8 @@ fn usage(dir: &std::path::Path, kind: api::PromptKind, path: &str) -> Vec<api::P
 fn test_出所別診断_指定先の定義と参照だけを診断し隠れた同梱ファイルを示す() {
     // Given
     let dir = tempfile::tempdir().unwrap();
-    let path = "facets/policies/coding.md";
-    std::fs::create_dir_all(dir.path().join("facets/policies")).unwrap();
+    let path = "prompts/policies/coding.md";
+    std::fs::create_dir_all(dir.path().join("prompts/policies")).unwrap();
     std::fs::write(dir.path().join(path), "{{ bad ref }}").unwrap();
     std::fs::write(dir.path().join("simple.yml"),format!("description: user\nnodes:\n  main: {{session: {{provider: codex, prompts: {{user: [{path}]}}}}}}")).unwrap();
     // When

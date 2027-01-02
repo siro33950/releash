@@ -168,7 +168,7 @@ async fn test_スキーマ移行_v8の移行後も既存の実行と識別子を
         })
         .unwrap();
     drop(db);
-    let path = "facets/instructions/policy-confirmation.md";
+    let path = "prompts/instructions/policy-confirmation.md";
     let workflow = wf::parse_workflow_yaml(&format!("name: review\ndescription: test\nnodes:\n  main: {{session: {{provider: codex, prompts: {{user: [{path}]}}}}}}")).unwrap();
 
     // When

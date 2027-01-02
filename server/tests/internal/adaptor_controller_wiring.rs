@@ -267,16 +267,16 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
     let workflows_dir = root.join("workflows");
     let facet_key = "isolated-runtime-facet-2012";
     let instruction = "instruction from isolated workflow directory";
-    std::fs::create_dir_all(workflows_dir.join("facets/instructions")).unwrap();
+    std::fs::create_dir_all(workflows_dir.join("prompts/instructions")).unwrap();
     std::fs::write(
         workflows_dir
-            .join("facets/instructions")
+            .join("prompts/instructions")
             .join(format!("{facet_key}.md")),
         instruction,
     )
     .unwrap();
     std::fs::write(workflows_dir.join("isolated-runtime.yml"), format!(
-        "\ndescription: isolated runtime fixture\nnodes:\n  main:\n    session:\n      provider: claude\n      prompts:\n        user: [facets/instructions/{facet_key}.md]\n"
+        "\ndescription: isolated runtime fixture\nnodes:\n  main:\n    session:\n      provider: claude\n      prompts:\n        user: [prompts/instructions/{facet_key}.md]\n"
     )).unwrap();
     let captured = root.join("initial-instruction");
     let executable = root.join("claude-fixture");

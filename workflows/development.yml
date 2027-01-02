@@ -182,7 +182,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-analyze.md
+        - prompts/instructions/builtin-analyze.md
       provider: claude
   choose-investigate:
     artifact: decision
@@ -200,7 +200,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-investigate.md
+        - prompts/instructions/builtin-investigate.md
       provider: claude
   choose-design:
     artifact: decision
@@ -219,7 +219,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-design.md
+        - prompts/instructions/builtin-design.md
       provider: claude
   choose-implement:
     artifact: decision
@@ -239,7 +239,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-plan.md
+        - prompts/instructions/builtin-plan.md
       provider: claude
   implement:
     artifact: report
@@ -251,9 +251,9 @@ nodes:
       permission: auto
       prompts:
         system:
-        - facets/policies/coding.md
+        - prompts/policies/coding.md
         user:
-        - facets/instructions/builtin-implement.md
+        - prompts/instructions/builtin-implement.md
       provider: claude
   verify:
     artifact: check
@@ -264,7 +264,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-verify.md
+        - prompts/instructions/builtin-verify.md
       provider: claude
   correctness:
     artifact: check
@@ -275,7 +275,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-correctness.md
+        - prompts/instructions/builtin-correctness.md
       provider: claude
   accept:
     command:
@@ -303,7 +303,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-verify.md
+        - prompts/instructions/builtin-verify.md
       provider: claude
   choose-correctness:
     artifact: decision
@@ -321,7 +321,7 @@ nodes:
       permission: auto
       prompts:
         user:
-        - facets/instructions/builtin-correctness.md
+        - prompts/instructions/builtin-correctness.md
       provider: claude
   finish:
     command:
