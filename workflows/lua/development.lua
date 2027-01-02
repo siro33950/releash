@@ -14,7 +14,7 @@ local selection = r.schema.object{
   required = { 'summary', 'question', 'investigate', 'design', 'implement', 'verify', 'correctness' }
 }
 local analyze = r.session{
-  name = 'analyze', provider = 'claude', permission = 'read-only',
+  name = 'analyze', provider = 'claude', permission = 'auto',
   prompts = { user = { 'facets/instructions/builtin-analyze.md' } },
   input = { r.input('goal') }, artifact = selection
 }
@@ -31,13 +31,13 @@ end
 local finish = r.command{ name = 'finish', run = 'true' }
 local choose_investigate = choose('investigate')
 local investigate = r.session{
-  name = 'investigate', provider = 'claude', permission = 'read-only',
+  name = 'investigate', provider = 'claude', permission = 'auto',
   prompts = { user = { 'facets/instructions/builtin-investigate.md' } },
   input = { r.input('question') }, artifact = report
 }
 local choose_design = choose('design')
 local design = r.session{
-  name = 'design', provider = 'claude', permission = 'read-only',
+  name = 'design', provider = 'claude', permission = 'auto',
   prompts = { user = { 'facets/instructions/builtin-design.md' } },
   input = { r.input('goal'), r.input('evidence') }, artifact = report
 }
@@ -50,7 +50,7 @@ local verify_only = r.session{
   input = { r.input('goal') }, artifact = report
 }
 local review_only = r.session{
-  name = 'review-only', provider = 'claude', permission = 'read-only',
+  name = 'review-only', provider = 'claude', permission = 'auto',
   prompts = { user = { 'facets/instructions/builtin-correctness.md' } },
   input = { r.input('goal') }, artifact = report
 }
@@ -59,7 +59,7 @@ local work = r.schema.object{
   required = { 'summary', 'criteria' }
 }
 local plan = r.session{
-  name = 'plan', provider = 'claude', permission = 'read-only',
+  name = 'plan', provider = 'claude', permission = 'auto',
   prompts = { user = { 'facets/instructions/builtin-plan.md' } },
   approval = c.approval,
   input = { r.input('goal'), r.input('evidence'), r.input('design') }, artifact = work
@@ -75,7 +75,7 @@ local verify = r.session{
   input = { r.input('goal'), r.input('criteria') }, artifact = c.check
 }
 local correctness = r.session{
-  name = 'correctness', provider = 'claude', permission = 'read-only',
+  name = 'correctness', provider = 'claude', permission = 'auto',
   prompts = { user = { 'facets/instructions/builtin-correctness.md' } },
   input = { r.input('goal'), r.input('plan') }, artifact = c.check
 }

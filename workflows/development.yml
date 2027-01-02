@@ -176,7 +176,7 @@ nodes:
     input:
     - goal
     session:
-      permission: read-only
+      permission: auto
       prompts:
         user:
         - facets/instructions/builtin-analyze.md
@@ -194,7 +194,7 @@ nodes:
     input:
     - question
     session:
-      permission: read-only
+      permission: auto
       prompts:
         user:
         - facets/instructions/builtin-investigate.md
@@ -213,7 +213,7 @@ nodes:
     - goal
     - evidence
     session:
-      permission: read-only
+      permission: auto
       prompts:
         user:
         - facets/instructions/builtin-design.md
@@ -234,7 +234,7 @@ nodes:
     - evidence
     - design
     session:
-      permission: read-only
+      permission: auto
       prompts:
         user:
         - facets/instructions/builtin-plan.md
@@ -270,7 +270,7 @@ nodes:
     - goal
     - plan
     session:
-      permission: read-only
+      permission: auto
       prompts:
         user:
         - facets/instructions/builtin-correctness.md
@@ -318,7 +318,7 @@ nodes:
     input:
     - goal
     session:
-      permission: read-only
+      permission: auto
       prompts:
         user:
         - facets/instructions/builtin-correctness.md

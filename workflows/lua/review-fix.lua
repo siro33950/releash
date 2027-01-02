@@ -8,7 +8,7 @@ local decision = r.schema.object{
 }
 local finish = r.command{ name = 'finish', run = 'true' }
 local decide = r.session{
-  name = 'decide', provider = 'claude', permission = 'read-only',
+  name = 'decide', provider = 'claude', permission = 'auto',
   prompts = { user = { 'facets/instructions/builtin-decide.md' } },
   approval = c.approval,
   input = { r.input('goal') }, artifact = decision

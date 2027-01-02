@@ -213,46 +213,40 @@ fn test_組み込み定義_レビューのsessionはclaudeを明示する() {
 }
 
 #[test]
-fn test_組み込み定義_レビュー専用のsessionを読み取り専用にする() {
+fn test_組み込み定義_すべてのsessionの権限がautoである() {
     // Given
-    let mut session_count = 0;
-    for name in ["development", "simple", "bugfix", "review", "review-fix"] {
-        let path = builtin_directory().join(format!("{name}.yml"));
-        // When
-        let workflow = parse_workflow_yaml(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        // Then
-        for node in workflow.nodes {
-            let NodeKind::Session { spec: session, .. } = node.kind else {
-                continue;
+    let root = builtin_directory();
+    for (directory, extension) in [(root.join("lua"), "lua"), (root, "yml")] {
+        let mut session_count = 0;
+        for name in ["development", "simple", "bugfix", "review", "review-fix"] {
+            let file = format!("{name}.{extension}");
+            let path = directory.join(&file);
+            let source = std::fs::read_to_string(&path).unwrap();
+            // When
+            let workflow = if extension == "lua" {
+                load_lua_workflow(&file, &source, &directory)
+                    .unwrap()
+                    .workflow
+            } else {
+                parse_workflow_yaml(&source).unwrap()
             };
-            session_count += 1;
-            assert_eq!(
-                session.permission,
-                Some(
-                    if name == "review"
-                        || matches!(
-                            node.name.as_str(),
-                            "correctness"
-                                | "review-only"
-                                | "plan"
-                                | "analyze"
-                                | "investigate"
-                                | "design"
-                                | "decide"
-                        )
-                    {
-                        SessionPermission::ReadOnly
-                    } else {
-                        SessionPermission::Auto
-                    }
-                ),
-                "{}:{}",
-                path.display(),
-                node.name
-            );
+            // Then
+            for node in workflow.nodes {
+                let NodeKind::Session { spec: session, .. } = node.kind else {
+                    continue;
+                };
+                session_count += 1;
+                assert_eq!(
+                    session.permission,
+                    Some(SessionPermission::Auto),
+                    "{}:{}",
+                    path.display(),
+                    node.name
+                );
+            }
         }
+        assert_eq!(session_count, 25, "{extension}");
     }
-    assert_eq!(session_count, 25);
 }
 
 #[test]

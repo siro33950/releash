@@ -79,7 +79,7 @@ nodes:
     input:
     - goal
     session:
-      permission: read-only
+      permission: auto
       prompts:
         user:
         - facets/instructions/builtin-decide.md
