@@ -5619,7 +5619,9 @@ nodes:
                             model: None,
                             permission: None,
                             prompts: SessionPrompts {
-                                user: vec!["prompts/instructions/policy-confirmation.md".to_string()],
+                                user: vec![
+                                    "prompts/instructions/policy-confirmation.md".to_string()
+                                ],
                                 ..SessionPrompts::default()
                             },
                         },
@@ -5854,7 +5856,9 @@ nodes:
                             model: None,
                             permission: None,
                             prompts: SessionPrompts {
-                                user: vec!["prompts/instructions/policy-confirmation.md".to_string()],
+                                user: vec![
+                                    "prompts/instructions/policy-confirmation.md".to_string()
+                                ],
                                 ..SessionPrompts::default()
                             },
                         },

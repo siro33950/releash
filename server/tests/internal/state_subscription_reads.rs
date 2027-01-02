@@ -651,7 +651,11 @@ pub async fn test_状態読取_対象ごとに振り分けて定義の一覧と�
             StateValue::Workflow(r.workflow.get_workflow(None, "fixture").await.unwrap()),
         ),
         (
-            T::PromptFile(None, PromptKind::System, "prompts/policies/coding.md".into()),
+            T::PromptFile(
+                None,
+                PromptKind::System,
+                "prompts/policies/coding.md".into(),
+            ),
             StateValue::PromptFile(
                 r.workflow
                     .get_prompt(None, PromptKind::System, "prompts/policies/coding.md")
