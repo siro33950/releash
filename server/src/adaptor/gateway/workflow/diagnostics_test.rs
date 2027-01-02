@@ -415,14 +415,82 @@ fn test_定義の診断_旧構文と欠けた遷移と不正な参照を区別�
 }
 
 #[test]
-fn test_子の参照_定義した種類名を配線した場合は予約語として報告する() {
+fn test_子の参照_種類名と項目名を行き先と配線の供給元に使える() {
+    use crate::domain::workflow::ResolvedTarget;
+
     // Given
-    let nodes = "  main: {fanout: {children: [{command: {}}]}}\n  command: {command: {run: echo}}";
-    // When
-    let result = yaml(nodes);
-    // Then
-    expect_error(&result, "WFN002");
+    for name in [
+        "command",
+        "session",
+        "fanout",
+        "sequence",
+        "input",
+        "artifact",
+        "approval",
+        "isolated",
+        "children",
+        "inputs",
+        "next",
+        "loop_guard",
+        "each",
+    ] {
+        let nodes = format!(
+            "  main:
+    sequence:
+      children:
+        - start: {{next: {name}}}
+        - {name}: {{next: end}}
+        - end: {{inputs: {{result: {name}.ok}}, next: exit}}
+  start: {{command: {{run: echo}}}}
+  {name}: {{command: {{run: echo}}}}
+  end: {{input: [result], command: {{run: echo}}}}"
+        );
+
+        // When
+        let result = yaml(&nodes);
+
+        // Then
+        assert!(!result.has_errors(), "{name}: {:?}", result.diagnostics);
+        let wf = result
+            .workflow
+            .unwrap()
+            .load(&mut new_definition_id)
+            .unwrap();
+        let children = &wf.entry_node().unwrap().sequence().unwrap().children;
+        assert_eq!(children[1].name, name);
+        assert_eq!(
+            children[0].next.decide(None),
+            &ResolvedTarget::Node(children[1].node.clone())
+        );
+    }
 }
+
+#[test]
+fn test_定義診断_子の名前に予約語を使うとyamlとluaで同じ誤りになる() {
+    // Given
+    for name in ["exit", "request", "item", "worktree"] {
+        let nodes = format!(
+            "  main: {{fanout: {{children: [{name}]}}}}\n  {name}: {{command: {{run: echo}}}}"
+        );
+        let main = format!(
+            "r.fanout{{children={{r.child{{node=r.command{{name='{name}',run='echo'}}}}}}}}"
+        );
+
+        // When
+        let results = [yaml(&nodes), lua(&main)];
+
+        // Then
+        for result in results {
+            expect_error(&result, "WFN002");
+            assert_eq!(result.diagnostics.len(), 1);
+            let item = &result.diagnostics[0];
+            assert_eq!(item.stage(), DiagnosticStage::Name);
+            assert_eq!(item.message, format!("reserved name '{name}'"));
+            assert_eq!(item.node_name.as_deref(), Some(name));
+        }
+    }
+}
+
 #[test]
 fn test_配線_同名でも異なる供給元を受理しない() {
     // Given
@@ -807,14 +875,13 @@ fn test_providerの診断_値に診断の文言を含んでも形式違反を返
 }
 
 #[test]
-fn test_luaの診断_文字列へのハンドルと型の上書きと予約語を拒む() {
+fn test_luaの診断_文字列へのハンドルと型の上書きを拒む() {
     // Given
     for (main,code) in [
         ("r.command{run=r.exit}","WFS004"),
         ("r.session{provider=r.input('claude')}","WFS004"),
         ("r.command{run='x',artifact=r.schema.object{properties={approved=r.schema.boolean{type='string'}}}}","WFS004"),
         ("r.command{run='x',artifact=r.schema.object{type='string',properties={}}}","WFS002"),
-        ("r.sequence{input={r.input('next')},children={r.child{node=r.command{name='next',run='x'},next=r.exit}}}","WFN002"),
     ] {
         // When
         let result=lua(main);

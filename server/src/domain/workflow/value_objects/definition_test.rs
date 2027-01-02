@@ -117,37 +117,28 @@ fn test_名前の規則_宣言位置ごとの予約語を識別子の誤りと�
         for valid in ["1", "1-a_b", "run", "check", "default", "system"] {
             assert_eq!(site.check(valid), Ok(()))
         }
-        assert_eq!(site.check("exit").is_err(), site == NameSite::Node);
-        assert_eq!(
-            site.check("item").is_err(),
-            site == NameSite::InputParameter
-        );
-        assert_eq!(
-            site.check("request").is_err(),
-            matches!(
-                site,
-                NameSite::Node | NameSite::InputParameter | NameSite::Contract
-            )
-        );
-    }
-    for name in [
-        "sequence",
-        "command",
-        "session",
-        "fanout",
-        "artifact",
-        "approval",
-        "isolated",
-        "children",
-        "input",
-        "inputs",
-        "each",
-        "next",
-        "loop_guard",
-        "request",
-        "worktree",
-    ] {
-        assert_eq!(NameSite::Node.check(name), Err(NameViolation::Reserved))
+        for (name, reserved) in [
+            ("exit", site == NameSite::Node),
+            ("worktree", site == NameSite::Node),
+            (
+                "item",
+                matches!(site, NameSite::Node | NameSite::InputParameter),
+            ),
+            (
+                "request",
+                matches!(
+                    site,
+                    NameSite::Node | NameSite::InputParameter | NameSite::Contract
+                ),
+            ),
+        ] {
+            let expected = if reserved {
+                Err(NameViolation::Reserved)
+            } else {
+                Ok(())
+            };
+            assert_eq!(site.check(name), expected, "{site:?}: {name}");
+        }
     }
 }
 

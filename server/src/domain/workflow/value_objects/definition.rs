@@ -42,14 +42,8 @@ impl NameSite {
     ///
     /// どの場所でも、識別子の規則に合わない名前は [`NameViolation::NotIdentifier`] で失敗する。
     /// 規則に合う名前のうち、次の語は [`NameViolation::Reserved`] で失敗する。
-    /// - `Node`: kind の名前（`command`、`session`、`fanout`、`sequence`）、Node の共通 field の名前
-    ///   （`input`、`artifact`）、`children` と children の要素の field の名前
-    ///   （`inputs`、`next`、`loop_guard`、`each`、`approval`、`isolated`）、engine が用意する名前
-    ///   （`exit`、`request`、`worktree`）。
-    ///   `request` は起動時の依頼文を指す供給元の名前で、配線の `request` は常に依頼文を指す。
-    ///   `worktree` は隔離した呼び出しの Artifact の予約キーで、Sequence と Fanout の Artifact では
-    ///   子の名前と同じ階層に入る。kind block の中と、`next`、`loop_guard`、`prompts` の中にだけ書く
-    ///   field の名前（`run`、`env`、`check`、`default`、`system` など）は、予約語ではない。
+    /// - `Node`: 辺の行き先 `exit`、配線の供給元 `request` と `item`、
+    ///   Sequence と Fanout の Artifact で子の名前と同じ階層に入る `worktree`。
     /// - `InputParameter`: `request`、`item`。
     /// - `Contract`: `request`。
     /// - `Workflow`、`ContractProperty`、`FieldPathSegment`: 予約語は無い。
@@ -63,25 +57,7 @@ impl NameSite {
             return Err(NameViolation::NotIdentifier);
         }
         let reserved = match self {
-            Self::Node => matches!(
-                name,
-                "command"
-                    | "session"
-                    | "fanout"
-                    | "sequence"
-                    | "input"
-                    | "artifact"
-                    | "approval"
-                    | "isolated"
-                    | "children"
-                    | "inputs"
-                    | "next"
-                    | "loop_guard"
-                    | "each"
-                    | "exit"
-                    | "request"
-                    | "worktree"
-            ),
+            Self::Node => matches!(name, "exit" | "request" | "item" | "worktree"),
             Self::InputParameter => matches!(name, "request" | "item"),
             Self::Contract => name == "request",
             _ => false,

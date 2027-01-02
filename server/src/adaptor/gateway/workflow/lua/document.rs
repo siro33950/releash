@@ -276,10 +276,7 @@ impl WorkflowGraphBuilder {
                 let label = draft
                     .name
                     .as_deref()
-                    .filter(|name| {
-                        crate::domain::workflow::NameSite::Node.check(name).is_ok()
-                            && *name != "item"
-                    })
+                    .filter(|name| crate::domain::workflow::NameSite::Node.check(name).is_ok())
                     .unwrap_or("node");
                 let mut name = namespace.register_distinct(label);
                 if inputs.contains(name.as_str()) {
