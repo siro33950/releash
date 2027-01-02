@@ -431,14 +431,14 @@ schemas:
 
 ### 予約語
 
-次は Node 名に使えない。
+次の 4 語は、参照の中で Node 名と区別できないため、Node 名に使えない。
 
-```text
-command session fanout sequence input artifact approval isolated
-children inputs next loop_guard each exit request worktree
-```
-
-kind block の中と、`next`、`loop_guard`、`prompts` の中にだけ書く field の名前（`run`、`env`、`check`、`default`、`system` など）は、Node 名に使える。
+| 予約語 | 参照の中での意味 |
+| --- | --- |
+| `exit` | 辺の行き先に書くと、Sequence を終える |
+| `request` | 配線の供給元に書くと、起動時の依頼文を指す |
+| `item` | 配線の供給元に書くと、`each` で処理するその回の要素を指す |
+| `worktree` | 隔離した Sequence と Fanout の Artifact で、子の名前と同じ階層にある隔離 worktree の情報を指す |
 
 `request` と `item` は input 配線の予約供給元名であり、input パラメータ名には使えない。`request` は `schemas` の Contract 名としても使えない。
 

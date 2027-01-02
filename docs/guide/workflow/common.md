@@ -150,8 +150,7 @@ return r.workflow{
 次の語は Node 名に使えません（`WFN002`）。
 
 ```text
-command session fanout sequence input artifact approval isolated
-children inputs next loop_guard each exit request worktree
+exit request item worktree
 ```
 
 - `request` と `item` は input のパラメータ名に使えません（`WFN002`）。`request` は Contract 名にも使えません。
