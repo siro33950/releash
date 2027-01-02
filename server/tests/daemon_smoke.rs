@@ -885,7 +885,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     let workflows = root.join(".releash");
     std::fs::write(
         workflows.join("push-smoke.yml"),
-        format!("\ndescription: push smoke\nnodes:\n  main:\n    command:\n      run: while [ ! -f '{}' ]; do sleep 0.01; done; printf done\n    approval: true\n", root.join("output-ready").to_str().unwrap().replace('\'', "'\\''")),
+        format!("\ndescription: push smoke\nnodes:\n  main:\n    sequence: {{children: [{{job: {{approval: true, next: exit}}}}]}}\n  job:\n    command:\n      run: while [ ! -f '{}' ]; do sleep 0.01; done; printf done\n", root.join("output-ready").to_str().unwrap().replace('\'', "'\\''")),
     )
     .unwrap();
     let diagnosed = request(
@@ -939,7 +939,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
         panic!("workflow start result");
     };
     let execution_id = workflow.execution_id;
-    expect_workspace(&mut states, "workflow start", |value| worktree_state(value, worktree).snapshot.as_ref().unwrap().nodes.as_ref().unwrap().items.iter().any(|item| matches!(&item.variant, Some(wire::workspace_tree_item::Variant::Node(node)) if node.id.as_deref() == Some(&execution_id) && node.title.as_deref() == Some("push-smoke")))).await;
+    expect_workspace(&mut states, "workflow start", |value| worktree_state(value, worktree).snapshot.as_ref().unwrap().nodes.as_ref().unwrap().items.iter().any(|item| matches!(&item.variant, Some(wire::workspace_tree_item::Variant::Sequence(node)) if node.id.as_deref() == Some(&execution_id) && node.title.as_deref() == Some("push-smoke")))).await;
 
     let mut execution =
         subscribe_state(&socket, "workflow-execution", vec![execution_id.clone()]).await;
@@ -947,7 +947,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     let mut output = subscribe_state(
         &socket,
         "workflow-output",
-        vec![execution_id.clone(), "main".into()],
+        vec![execution_id.clone(), "job".into()],
     )
     .await;
     expect_state(&mut output, "unsubmitted output", |value| matches!(value, wire::state_payload::Value::WorkflowOutput(snapshot) if snapshot.value.as_ref().is_some_and(|output| matches!(output.variant, Some(wire::workflow_output_view::Variant::NotSubmitted(_)))))).await;
@@ -1703,7 +1703,7 @@ async fn test_履歴_B007_B020_ArchiveのSessionとWorkflowを時刻順に購読
         sessions.push((created.agent_session_id.unwrap(), node));
     }
     let workflows = root.join(".releash");
-    std::fs::write(workflows.join("development-v4.yml"), "\ndescription: history acceptance\nnodes:\n  main:\n    command:\n      run: printf done\n    approval: true\n").unwrap();
+    std::fs::write(workflows.join("development-v4.yml"), "\ndescription: history acceptance\nnodes:\n  main:\n    sequence: {children: [{job: {approval: true, next: exit}}]}\n  job:\n    command:\n      run: printf done\n").unwrap();
     // Session B の Archive、workflow の更新、Session A の Archive を別々の秒にする。
     let archive = |execution: &str| {
         C::ArchiveWorkspaceWorkflowExecution(wire::ArchiveWorkspaceWorkflowExecutionRequest {

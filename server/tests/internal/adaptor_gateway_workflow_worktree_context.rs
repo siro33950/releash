@@ -72,16 +72,16 @@ impl Fixture {
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let mut definition: WorkflowDefinitionContent = releashd::test_support::integration::workflow::parse_workflow_yaml(&format!("name: context\ndescription: test\nnodes:\n  main: {{isolated: true, sequence: {{children: [{{child: {{next: exit}}}}]}}}}\n  child: {{isolated: {}, session: {{provider: codex, prompts: {{user: [facets/instructions/policy-confirmation.md]}}}}}}", isolated_child)).unwrap();
+        let mut definition: WorkflowDefinitionContent = releashd::test_support::integration::workflow::parse_workflow_yaml(&format!("name: context\ndescription: test\nnodes:\n  main: {{sequence: {{children: [{{dispatch: {{isolated: true, next: exit}}}}]}}}}\n  dispatch: {{sequence: {{children: [{{child: {{isolated: {}, next: exit}}}}]}}}}\n  child: {{session: {{provider: codex, prompts: {{user: [facets/instructions/policy-confirmation.md]}}}}}}", isolated_child)).unwrap();
         if fanout {
             definition = releashd::test_support::integration::workflow::parse_workflow_yaml(
                 r#"name: context
 description: test
 nodes:
-  main: {sequence: {children: [{source: {next: dispatch}}, {dispatch: {inputs: {list: source.values}, next: exit}}]}}
+  main: {sequence: {children: [{source: {next: dispatch}}, {dispatch: {isolated: true, inputs: {list: source.values}, next: exit}}]}}
   source: {session: {provider: codex}}
-  dispatch: {input: [list], isolated: true, fanout: {children: [{child: {each: list}}]}}
-  child: {isolated: true, session: {provider: codex}}"#
+  dispatch: {input: [list], fanout: {children: [{child: {isolated: true, each: list}}]}}
+  child: {session: {provider: codex}}"#
             ).unwrap();
         }
         if contract {
@@ -106,11 +106,7 @@ nodes:
             *artifact = Some("result".into());
         }
         let definition = definition.load(&mut new_definition_id).unwrap();
-        let root_definition = if fanout {
-            definition.ids_by_display_name("dispatch")[0].clone()
-        } else {
-            definition.entry().clone()
-        };
+        let root_definition = definition.ids_by_display_name("dispatch")[0].clone();
         let (child_definition, second_definition, items) = if fanout {
             let (expanded, items) = definition
                 .with_item_definitions(&root_definition, &[Some(2)], &mut new_definition_id)
@@ -151,30 +147,29 @@ nodes:
             definition: Some(definition),
             launched_as: ExecutionTreeLaunch::Workflow,
         };
-        let mut header = Some(Box::new(header));
-        let mut parent = None;
+
+        let outer = NodeFactMeta {
+            node_execution_id: id("outer"),
+            kind: NodeKindName::Sequence,
+            ..root.clone()
+        };
+        append_single_fact(
+            &store,
+            &outer,
+            &NodeFact::Started(StartedFact {
+                definition_id: entry,
+                inheritance: Default::default(),
+                parent: None,
+                root: Some(Box::new(header)),
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+        let parent = Some(ExecutionParentRef::sequence_child(id("outer")));
+        root.parent_id = Some(id("outer"));
+        root.node_name = "dispatch".into();
         if let Some(source_id) = source_id {
-            let outer = NodeFactMeta {
-                node_execution_id: id("outer"),
-                kind: NodeKindName::Sequence,
-                ..root.clone()
-            };
-            append_single_fact(
-                &store,
-                &outer,
-                &NodeFact::Started(StartedFact {
-                    definition_id: entry,
-                    inheritance: Default::default(),
-                    parent: None,
-                    root: header.take(),
-                }),
-                1,
-            )
-            .await
-            .unwrap();
-            parent = Some(ExecutionParentRef::sequence_child(id("outer")));
-            root.parent_id = Some(id("outer"));
-            root.node_name = "dispatch".into();
             let source = NodeFactMeta {
                 node_execution_id: id("source"),
                 node_name: "source".into(),
@@ -218,7 +213,7 @@ nodes:
                     worktree: Some(IsolatedWorktree::for_attempt("/repo", &id(TREE), 1)),
                 },
                 parent,
-                root: header,
+                root: None,
             }),
             1,
         )
@@ -410,7 +405,7 @@ pub async fn test_隔離出力_再構築後もcontractなしsessionと合成子�
     // When
     let read = fixture.read();
     let child = read.get_output(TREE, "child").await.unwrap();
-    let composite = read.get_output(TREE, "main").await.unwrap();
+    let composite = read.get_output(TREE, "dispatch").await.unwrap();
 
     // Then
     let child = json(&child.unwrap().value);
@@ -677,11 +672,12 @@ pub async fn test_隔離context_親の開始事実を接続より先に読み込
         .unwrap();
     let session = repository.find("agent").await.unwrap().unwrap();
     // Then
-    assert_eq!(records[0].meta, fixture.root);
-    assert!(matches!(records[0].fact, NodeFact::Started(_)));
-    assert_eq!(records[1].meta, fixture.child);
+    assert_eq!(records[0].meta.node_execution_id, id("outer"));
+    assert_eq!(records[1].meta, fixture.root);
     assert!(matches!(records[1].fact, NodeFact::Started(_)));
-    assert!(matches!(records[2].fact, NodeFact::SessionAttached(_)));
+    assert_eq!(records[2].meta, fixture.child);
+    assert!(matches!(records[2].fact, NodeFact::Started(_)));
+    assert!(matches!(records[3].fact, NodeFact::SessionAttached(_)));
     assert_eq!(
         session.session().worktree_path(),
         IsolatedWorktree::for_attempt("/repo", &id(TREE), 1).path

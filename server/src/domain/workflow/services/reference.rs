@@ -55,28 +55,39 @@ pub(crate) enum NodeFieldPathError {
     Segment(contract_schema::FieldPathResolutionError),
 }
 
-/// Node `node` の Artifact の中の、field path `field_path` の指す値の型を決める。
+/// Node `node` の呼び出しの Artifact の中の、field path `field_path` の指す値の型を決める。
 ///
+/// `isolated` は、その呼び出しの要素（`node` を置いた Sequence か Fanout の子の要素）の `isolated` である。
+/// 同じ Node でも、置き場所が違えば、Artifact が予約キー `worktree` を持つかが違う。
 /// Session と Command では、Artifact の Contract（Command は `ok` などの予約 field を足したもの）から辿る。
-/// `isolated: true` の Node では、予約キー `worktree`（`branch` と `path`）を足して辿る。
+/// `isolated` が真の呼び出しでは、予約キー `worktree`（`branch` と `path`）を足して辿る。`artifact` を宣言しない
+/// Session は、`isolated` が真のときだけ、`worktree` だけを持つ Artifact として辿れる。
 /// Sequence と Fanout の Artifact は、子の名前をキーにして子の Artifact を持つので、先頭の段を子の名前として
-/// 子の Artifact へ進む。Fanout の `each` を書いた子では、子の名前の次の段を要素の番号（0 から始まる
+/// 子の Artifact へ進む。進んだ先の子の呼び出しの `isolated` は、その Sequence か Fanout の、その子の要素の
+/// `isolated` である。起点の `isolated` は、子には引き継がない。
+/// Artifact を持たない子（[`node_has_artifact`] が偽）は辿れない。
+/// `isolated` が真の Sequence か Fanout では、先頭の段が `worktree` のとき、子の名前として読まずに、
+/// 予約キーとして辿る。
+/// Fanout の `each` を書いた子では、子の名前の次の段を要素の番号（0 から始まる
 /// 10 進の数）として読み、その次の段から、その子の Artifact の中を辿る。番号でない段は辿れない。
 /// 子の途中で終わる field path は、子の Artifact をまとめた map を指す（[`ResolvedNodeField::Map`]）。
+/// 同じ Sequence か Fanout に 2 度進む field path は辿れない。children を辿って自分に戻る定義でも、辿り終わる。
 pub(crate) fn resolve_node_field_path(
     workflow: &WorkflowDefinitionContent,
     node: &NodeDefinition,
+    isolated: bool,
     field_path: &FieldPath,
 ) -> Result<ResolvedNodeField, NodeFieldPathError> {
     use std::collections::HashSet;
     let mut current = node;
+    let mut isolated = isolated;
     let mut position = 0;
     let mut visited = HashSet::from([node.name.as_str()]);
     loop {
         if current.is_session() || current.is_command() {
             break;
         }
-        if current.isolated
+        if isolated
             && field_path
                 .segments()
                 .get(position)
@@ -87,18 +98,16 @@ pub(crate) fn resolve_node_field_path(
         let Some(segment) = field_path.segments().get(position) else {
             return Ok(ResolvedNodeField::Map);
         };
-        let each = match &current.kind {
-            NodeKind::Sequence(s) if s.child(segment).is_some() => false,
-            NodeKind::Fanout(f) => f
-                .child(segment)
-                .ok_or_else(|| missing_node_field(position, segment))?
-                .each
-                .is_some(),
-            _ => return Err(missing_node_field(position, segment)),
-        };
+        let (child_isolated, each) = match &current.kind {
+            NodeKind::Sequence(s) => s.child(segment).map(|c| (c.isolated, false)),
+            NodeKind::Fanout(f) => f.child(segment).map(|c| (c.isolated, c.each.is_some())),
+            _ => None,
+        }
+        .ok_or_else(|| missing_node_field(position, segment))?;
+        isolated = child_isolated;
         let child = workflow
             .node_by_name(segment)
-            .filter(|child| node_has_artifact(child))
+            .filter(|child| node_has_artifact(child, isolated))
             .filter(|child| !child.is_composite() || visited.insert(child.name.as_str()))
             .ok_or_else(|| missing_node_field(position, segment))?;
         current = child;
@@ -113,19 +122,20 @@ pub(crate) fn resolve_node_field_path(
             position += 1;
         }
     }
-    let schema = node_reference_schema(workflow, current).map_err(|error| match error {
-        NodeFieldPathError::NoReferenceableArtifact if position > 0 => {
-            missing_node_field(position - 1, &field_path.segments()[position - 1])
-        }
-        NodeFieldPathError::ArtifactNotObject if position > 0 => {
-            NodeFieldPathError::Segment(contract_schema::FieldPathResolutionError {
-                position: position - 1,
-                segment: field_path.segments()[position - 1].clone(),
-                kind: contract_schema::FieldPathResolutionErrorKind::NonObject,
-            })
-        }
-        _ => error,
-    })?;
+    let schema =
+        node_reference_schema(workflow, current, isolated).map_err(|error| match error {
+            NodeFieldPathError::NoReferenceableArtifact if position > 0 => {
+                missing_node_field(position - 1, &field_path.segments()[position - 1])
+            }
+            NodeFieldPathError::ArtifactNotObject if position > 0 => {
+                NodeFieldPathError::Segment(contract_schema::FieldPathResolutionError {
+                    position: position - 1,
+                    segment: field_path.segments()[position - 1].clone(),
+                    kind: contract_schema::FieldPathResolutionErrorKind::NonObject,
+                })
+            }
+            _ => error,
+        })?;
     let remaining = FieldPath::new(field_path.segments()[position..].iter().cloned());
     let resolved =
         contract_schema::resolve_field_path(&schema, &remaining).map_err(|mut error| {
@@ -156,6 +166,7 @@ fn missing_node_field(position: usize, segment: &str) -> NodeFieldPathError {
 fn node_reference_schema(
     workflow: &WorkflowDefinitionContent,
     node: &NodeDefinition,
+    isolated: bool,
 ) -> Result<SchemaDef, NodeFieldPathError> {
     let artifact_schema = node
         .artifact()
@@ -169,7 +180,7 @@ fn node_reference_schema(
         _ => Err(NodeFieldPathError::NoReferenceableArtifact),
     }
     .or_else(|error| {
-        if node.isolated && error == NodeFieldPathError::NoReferenceableArtifact {
+        if isolated && error == NodeFieldPathError::NoReferenceableArtifact {
             Ok(SchemaDef::Object {
                 properties: Default::default(),
                 required: Default::default(),
@@ -178,7 +189,7 @@ fn node_reference_schema(
             Err(error)
         }
     })?;
-    if node.isolated {
+    if isolated {
         if let SchemaDef::Object {
             properties,
             required,
@@ -326,10 +337,16 @@ pub fn resolve_value_at_path<'a>(
     Some(current)
 }
 
-pub(crate) fn node_has_artifact(node: &NodeDefinition) -> bool {
+/// Node `node` の呼び出しが、Artifact を持つかを返す。
+///
+/// `isolated` は、その呼び出しの要素の `isolated` である。
+/// Command、Sequence、Fanout の呼び出しは、常に持つ。Session の呼び出しは、`artifact` を宣言しているか、
+/// `isolated` が真のときに持つ。`artifact` を宣言しない Session は、`isolated: true` を書いた要素の呼び出しで
+/// だけ、予約キー `worktree` だけの Artifact を持つ。
+pub(crate) fn node_has_artifact(node: &NodeDefinition, isolated: bool) -> bool {
     match node.kind_name() {
         NodeKindName::Command | NodeKindName::Fanout | NodeKindName::Sequence => true,
-        NodeKindName::Session => node.artifact().is_some() || node.isolated,
+        NodeKindName::Session => node.artifact().is_some() || isolated,
     }
 }
 

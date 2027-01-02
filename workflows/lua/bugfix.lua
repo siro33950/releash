@@ -14,7 +14,6 @@ local diagnosis = r.schema.object{
 local regression = r.session{
   name = 'regression', provider = 'claude', permission = 'auto',
   prompts = { user = { 'facets/instructions/builtin-regression.md' } },
-  approval = c.approval,
   input = { r.input('goal'), r.input('evidence') }, artifact = diagnosis
 }
 local fix = r.session{
@@ -38,13 +37,13 @@ local retry = r.command{
 }
 local main = r.sequence{ children = {
   r.child{ node = reproduce, lifetime = 'scoped', inputs = { goal = r.request, observation = verify.observation }, next = regression },
-  r.child{ node = regression, lifetime = 'scoped', inputs = { goal = r.request, evidence = reproduce.summary }, next = fix },
+  r.child{ node = regression, approval = c.approval, lifetime = 'scoped', inputs = { goal = r.request, evidence = reproduce.summary }, next = fix },
   r.child{ node = fix, lifetime = 'scoped', inputs = { task = regression.summary, failures = verify.feedback }, next = verify },
   r.child{ node = verify, inputs = { goal = r.request, regression = regression.test, hypothesis = regression.cause },
     next = c.outcome(verify, retry, retry) },
   r.child{ node = retry, inputs = { result = verify.result }, loop_guard = { max_iterations = 2, on_exhausted = c.unresolved },
     next = { match = retry.result, cases = { investigate = reproduce, fix = fix }, default = c.unresolved } },
   c.acceptance(verify),
-  r.child{ node = c.unresolved, next = r.exit },
+  r.child{ node = c.unresolved, approval = c.approval, next = r.exit },
 } }
 return r.workflow{ description = '不具合を再現し、回帰テストを追加してから修正と検証を行う。', main = main }

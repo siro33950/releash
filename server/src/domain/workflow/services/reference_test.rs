@@ -47,6 +47,8 @@ fn composite_workflow() -> WorkflowDefinitionContent {
                         "main",
                         vec![
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "nested".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -56,6 +58,8 @@ fn composite_workflow() -> WorkflowDefinitionContent {
                                 ),
                             },
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "silent".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -65,6 +69,8 @@ fn composite_workflow() -> WorkflowDefinitionContent {
                                 ),
                             },
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "fan".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -74,6 +80,8 @@ fn composite_workflow() -> WorkflowDefinitionContent {
                                 ),
                             },
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "indexed".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -83,6 +91,8 @@ fn composite_workflow() -> WorkflowDefinitionContent {
                                 ),
                             },
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "command_leaf".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -96,6 +106,8 @@ fn composite_workflow() -> WorkflowDefinitionContent {
                     fixture::sequence(
                         "nested",
                         vec![crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "fan".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -152,6 +164,7 @@ fn test_node参照解決_合成子の名前キーと添字キーを経由してl
         let resolved = resolve_node_field_path(
             &workflow,
             workflow.node_by_name(name).unwrap(),
+            false,
             &FieldPath::new(path.split('.')),
         );
 
@@ -178,7 +191,12 @@ fn test_node参照解決_終端がmapかleafかを区別し合成子の段はreq
     ] {
         // When / Then
         assert_eq!(
-            resolve_node_field_path(&workflow, workflow.node_by_name("main").unwrap(), &path),
+            resolve_node_field_path(
+                &workflow,
+                workflow.node_by_name("main").unwrap(),
+                false,
+                &path
+            ),
             Ok(ResolvedNodeField::Map)
         );
     }
@@ -187,6 +205,7 @@ fn test_node参照解決_終端がmapかleafかを区別し合成子の段はreq
         let resolved = resolve_node_field_path(
             &workflow,
             workflow.node_by_name("fan").unwrap(),
+            false,
             &FieldPath::new(path.split('.')),
         )
         .unwrap();
@@ -200,7 +219,10 @@ fn test_node参照解決_終端がmapかleafかを区別し合成子の段はreq
             }
         ));
     }
-    assert!(node_has_artifact(workflow.node_by_name("fan").unwrap()));
+    assert!(node_has_artifact(
+        workflow.node_by_name("fan").unwrap(),
+        false
+    ));
 }
 
 #[test]
@@ -243,6 +265,7 @@ fn test_node参照解決_未知キーと成果のない子と非objectを絶対�
         let result = resolve_node_field_path(
             &workflow,
             workflow.node_by_name("main").unwrap(),
+            false,
             &FieldPath::new(path.split('.')),
         );
 
@@ -272,6 +295,8 @@ fn test_node参照解決_包含cycleへの再訪をその段で打ち切る() {
                 fixture::sequence(
                     "main",
                     vec![SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "part".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -291,6 +316,7 @@ fn test_node参照解決_包含cycleへの再訪をその段で打ち切る() {
     let result = resolve_node_field_path(
         &workflow,
         workflow.node_by_name("main").unwrap(),
+        false,
         &FieldPath::new(["part", "main", "part"]),
     );
     let errors = crate::domain::workflow::services::validation::validate_all(&workflow);
@@ -334,6 +360,7 @@ fn test_node参照解決_非objectのcommand契約と参照不能な成果を区
         resolve_node_field_path(
             &workflow,
             workflow.node_by_name("main").unwrap(),
+            false,
             &FieldPath::new(["passed"])
         ),
         Err(NodeFieldPathError::ArtifactNotObject)
@@ -343,6 +370,7 @@ fn test_node参照解決_非objectのcommand契約と参照不能な成果を区
             resolve_node_field_path(
                 &workflow,
                 workflow.node_by_name(name).unwrap(),
+                false,
                 &FieldPath::new(["passed"])
             ),
             Err(NodeFieldPathError::NoReferenceableArtifact)
@@ -363,6 +391,8 @@ fn test_node参照解決_合成子経由の非object契約をleafの直前段に
                     fixture::sequence(
                         "main",
                         vec![crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "part".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -375,6 +405,8 @@ fn test_node参照解決_合成子経由の非object契約をleafの直前段に
                     fixture::sequence(
                         "part",
                         vec![crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "bad".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -414,6 +446,7 @@ fn test_node参照解決_合成子経由の非object契約をleafの直前段に
         let result = resolve_node_field_path(
             &workflow,
             workflow.node_by_name(name).unwrap(),
+            false,
             &FieldPath::new(path.split('.')),
         );
 
@@ -433,6 +466,8 @@ fn test_node参照解決_訪問済み集合は要求されたpathごとに閉じ
                     "main",
                     vec![
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "left".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -442,6 +477,8 @@ fn test_node参照解決_訪問済み集合は要求されたpathごとに閉じ
                             ),
                         },
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "right".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -455,6 +492,8 @@ fn test_node参照解決_訪問済み集合は要求されたpathごとに閉じ
                 fixture::sequence(
                     "left",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "shared".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -467,6 +506,8 @@ fn test_node参照解決_訪問済み集合は要求されたpathごとに閉じ
                 fixture::sequence(
                     "right",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "shared".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -485,6 +526,7 @@ fn test_node参照解決_訪問済み集合は要求されたpathごとに閉じ
         let result = resolve_node_field_path(
             &workflow,
             workflow.node_by_name("main").unwrap(),
+            false,
             &FieldPath::new([side, "shared", "ok"]),
         );
 
@@ -517,6 +559,8 @@ fn test_node参照解決_fanout内のsequenceとfanoutを経由してleafへ届�
                 fixture::sequence(
                     "seq",
                     vec![SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "fan".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -542,11 +586,13 @@ fn test_node参照解決_fanout内のsequenceとfanoutを経由してleafへ届�
     let resolved = resolve_node_field_path(
         &workflow,
         node,
+        false,
         &FieldPath::new(["seq", "0", "fan", "leaf", "ok"]),
     );
     let missing = resolve_node_field_path(
         &workflow,
         node,
+        false,
         &FieldPath::new(["seq", "0", "fan", "missing", "passed"]),
     );
 
@@ -649,6 +695,7 @@ pub(crate) mod tests {
     fn test_束縛解決_sequenceは兄弟とrequestを解決する() {
         let producer = new_definition_id();
         let entry = ResolvedSequenceChild {
+            placement: Default::default(),
             node: new_definition_id(),
             name: "consume".to_string(),
             inputs: vec![
@@ -700,6 +747,7 @@ pub(crate) mod tests {
     #[test]
     fn test_束縛解決_fanout子は親パラメータとrequestとitemsを解決する() {
         let entry = crate::domain::workflow::ResolvedFanoutChild {
+            options: Default::default(),
             node: new_definition_id(),
             name: "worker".to_string(),
             inputs: vec![
@@ -764,6 +812,7 @@ pub(crate) mod tests {
     fn test_束縛解決_fanout子は兄弟nodeを直接参照できない() {
         let producer = new_definition_id();
         let entry = crate::domain::workflow::ResolvedFanoutChild {
+            options: Default::default(),
             node: new_definition_id(),
             name: "worker".to_string(),
             inputs: vec![(
@@ -784,6 +833,7 @@ pub(crate) mod tests {
     #[test]
     fn test_束縛解決_解決できない供給元は束縛から除かれる() {
         let entry = ResolvedSequenceChild {
+            placement: Default::default(),
             node: new_definition_id(),
             name: "consume".to_string(),
             inputs: vec![(
@@ -887,6 +937,7 @@ mod reference_path_test {
         // Given
         let producer = new_definition_id();
         let entry = ResolvedSequenceChild {
+            placement: Default::default(),
             node: new_definition_id(),
             name: "consume".to_string(),
             inputs: vec![(
@@ -965,6 +1016,7 @@ mod reference_path_test {
         // Given
         let producer = new_definition_id();
         let entry = ResolvedSequenceChild {
+            placement: Default::default(),
             node: new_definition_id(),
             name: "consume".to_string(),
             inputs: vec![(
@@ -1000,6 +1052,7 @@ mod reference_path_test {
     fn test_実行時path解決_fanout子とtemplateで多段を解決する() {
         // Given
         let entry = crate::domain::workflow::ResolvedFanoutChild {
+            options: Default::default(),
             node: new_definition_id(),
             name: "worker".to_string(),
             inputs: vec![(

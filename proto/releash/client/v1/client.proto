@@ -810,18 +810,14 @@ message WorkflowValueObject {
 message NodeDefinitionDto {
   optional string name = 1 [json_name = "name", (json_required) = true];
   optional NodeKindDto kind = 2 [json_name = "kind", (json_required) = true];
-  reserved 3, 9, 10;
-  reserved "completion", "worktree";
+  reserved 3, 9, 10, 12, 13;
+  reserved "completion", "worktree", "approval", "isolated";
   optional CommandSpecDto command = 11 [json_name = "command", (json_nullable) = true, (json_omit_none) = true];
   optional SessionSpecDto session = 4 [json_name = "session", (json_nullable) = true, (json_omit_none) = true];
   optional FanoutSpecDto fanout = 5 [json_name = "fanout", (json_nullable) = true, (json_omit_none) = true];
   optional SequenceSpecDto sequence = 6 [json_name = "sequence", (json_nullable) = true, (json_omit_none) = true];
   optional string artifact = 7 [json_name = "artifact", (json_nullable) = true, (json_omit_none) = true];
   optional ListInputParamDto input = 8 [json_name = "input", (json_omit_empty) = true];
-  // 本来の完了条件を満たした後に、人の承認を待つか。定義の `approval` の値。
-  bool approval = 12;
-  // 新しい worktree で動くか。定義の `isolated` の値。
-  bool isolated = 13;
 }
 
 // Command の設定。定義の kind block `command` の内容。
@@ -875,8 +871,13 @@ message FanoutSpecDto {
   optional ListChildEntryDto children = 1 [json_name = "children", (json_required) = true];
 }
 
+// Sequence か Fanout の子の要素。子にする Node の名前と、その置き場所の呼び出しの扱いを持つ。
 message ChildEntryDto {
   optional string name = 1 [json_name = "name", (json_required) = true];
+  // この要素の呼び出しが、本来の完了条件を満たした後に、人の承認を待つか。要素の `approval` の値。
+  bool approval = 2;
+  // この要素の呼び出しが、その呼び出しのために作る新しい worktree で動くか。要素の `isolated` の値。
+  bool isolated = 3;
 }
 
 message ListChildEntryDto {

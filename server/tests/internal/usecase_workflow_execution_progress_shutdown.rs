@@ -96,7 +96,7 @@ pub async fn test_command起動_起動済みの記録か登録があれば同じ
 
 #[tokio::test]
 pub async fn test_終了処理_commandの終了結果も次回起動での喪失も記録しない() {
-    for completion in ["", "\n    approval: true"] {
+    for completion in ["", "approval: true, "] {
         for output in [
             Ok(CommandRunOutput {
                 exit_code: 0,
@@ -122,7 +122,7 @@ pub async fn test_終了処理_commandの終了結果も次回起動での喪失
             let fixture = Fixture::new(0);
             let input = started_command(
                 &fixture,
-                &format!("  main:\n    command: {{run: 'true'}}{completion}"),
+                &format!("  main: {{sequence: {{children: [{{job: {{{completion}next: exit}}}}]}}}}\n  job: {{command: {{run: 'true'}}}}"),
             )
             .await;
             let execution_id = input.launch.execution_tree_id.as_str().to_owned();

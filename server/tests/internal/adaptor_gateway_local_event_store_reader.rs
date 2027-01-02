@@ -576,8 +576,6 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
                     artifact: None,
                 },
                 input: Vec::new(),
-                approval: false,
-                isolated: false,
             }],
             entry: "main".to_string(),
         }
@@ -691,7 +689,7 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
                 .unwrap()
                 .iter_mut()
                 .find(|node| node["name"] == "main")
-                .unwrap()["approval"] = serde_json::json!("approval");
+                .unwrap()["input"] = serde_json::json!("unsupported");
             assert!(releashd::test_support::integration::workflow::decode(
                 "started",
                 &detail.to_string()

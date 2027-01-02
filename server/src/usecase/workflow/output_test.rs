@@ -51,7 +51,10 @@ async fn test_出力取得_開始順によらず最後の提出と同じ試行�
     };
     let root = start.root.as_mut().unwrap();
     let mut definition = definition();
-    definition.nodes[0].isolated = true;
+    let crate::domain::workflow::NodeKind::Sequence(seq) = &mut definition.nodes[2].kind else {
+        unreachable!()
+    };
+    seq.children[0].isolated = true;
     let mut index = 0;
     root.definition = Some(
         definition

@@ -23,7 +23,7 @@ Node には4つの種類があります。
 | Fanout | 子の Node を並列に実行する | すべての子が終わったとき | 子の Artifact を集めた object |
 
 - Sequence と Fanout の子には、4種類どれでも置けます。Sequence の中に Fanout を置くように、入れ子にできます。
-- 一つの Node は、一つの Sequence / Fanout の子にしかなれません。
+- 同じ Node を複数の Sequence や Fanout の子にできます。呼び出すたびに、その置き場所の `children` の要素に書いた指定に従って動きます。親ごとに、その親が呼び出した子の Artifact を集めます。
 
 ## Artifact
 
@@ -121,7 +121,7 @@ Node は、受け取るパラメータを input として宣言します。値�
 Sequence は、先頭の子から始まり、子ごとに書いた行き先へ進みます。
 
 - 子ごとに、次にどこへ進むかを必ず書きます。並べた順に次の子へ進む場合も、行き先を書きます。
-- 行き先には、同じ Sequence の子、どの Sequence と Fanout の子でもない Node、Sequence の終了を書きます。子でない Node へ進むと、その Node は今の Sequence の中で動き、完了すると Sequence が終わります。
+- 行き先には、同じ Sequence の子か、Sequence の終了（`exit`）を指定します。
 
 | 指定 | 振る舞い |
 | --- | --- |
@@ -155,7 +155,7 @@ Node の完了条件は種類ごとに決まっています（[Node](#node) の�
 
 ### 承認
 
-承認を要求した Node は、完了条件を満たした後に承認待ちになり、人が承認すると完了します。4種類どの Node にも指定できます。
+Sequence や Fanout の子の要素に `approval: true` を書くと、その呼び出しは完了条件を満たした後に承認を待ち、人が承認すると完了します。4 種類のどの Node を置く場合も指定できます。
 
 ## 起動の失敗と利用者の操作
 
@@ -176,7 +176,7 @@ Submit と provider Stop の片方だけ届いていることは Retry の理由
 
 ## worktree
 
-Node は、起動時に選んだ worktree で動きます。Node ごとに、別の worktree で動かすこともできます。
+実行は起動時に選んだ worktree で始まります。Sequence や Fanout の子の要素に `isolated: true` を書くと、その呼び出し専用の worktree を作れます。
 
 | 指定 | 振る舞い |
 | --- | --- |
@@ -184,7 +184,7 @@ Node は、起動時に選んだ worktree で動きます。Node ごとに、別
 | 隔離する | 実行のたびに、親の worktree の HEAD から新しい branch と worktree を作って動く |
 
 - 隔離した Node の Artifact には、`worktree` として `branch` と `path` が入ります。後続の Node はこれを参照できます。
-- Sequence / Fanout を隔離すると、子はすべてその一つの worktree で動きます。Fanout の子を隔離すると、子ごとに別の worktree になります。
+- Sequence や Fanout の呼び出しを隔離すると、その子も同じ worktree で動きます。子の要素にも `isolated: true` を書くと、その worktree から子の呼び出しごとに新しい worktree を作ります。
 - 隔離した worktree の成果を元の worktree へ統合する処理は、Releash は行いません。worktree と branch も削除しません。統合は人か後続の Node が git で行います。
 
 ## Session に渡すファイルと指示

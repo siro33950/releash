@@ -665,8 +665,6 @@ struct StoredResolvedNodeDefinition {
     source: Option<NodeDefinitionId>,
     kind: ResolvedNodeKind,
     input: Vec<InputParam>,
-    approval: bool,
-    isolated: bool,
 }
 payload_serde!(ResolvedNodeDefinition, StoredResolvedNodeDefinition);
 #[derive(Serialize, Deserialize)]
@@ -681,8 +679,6 @@ enum StoredResolvedNodeKind {
         #[serde(flatten, deserialize_with = "deserialize_stored_session")]
         spec: SessionSpec,
         artifact: Option<String>,
-        #[serde(default, with = "stored_session_lifetime")]
-        conversation_lifetime: crate::domain::workflow::SessionLifetime,
     },
     Fanout(ResolvedFanoutSpec),
     Sequence(ResolvedSequenceSpec),
@@ -709,6 +705,7 @@ struct StoredResolvedFanoutChild {
     name: String,
     inputs: Vec<(String, ResolvedInputSource)>,
     each: Option<InputParameterRef>,
+    options: PlacementOptions,
 }
 payload_serde!(ResolvedFanoutChild, StoredResolvedFanoutChild);
 #[derive(Serialize, Deserialize)]
@@ -725,15 +722,26 @@ struct StoredResolvedSequenceChild {
     inputs: Vec<(String, ResolvedInputSource)>,
     next: ResolvedNext,
     loop_guard: Option<ResolvedLoopGuard>,
+    placement: CallPlacement,
 }
 payload_serde!(ResolvedSequenceChild, StoredResolvedSequenceChild);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "CallPlacement", rename_all = "camelCase")]
+struct StoredCallPlacement {
+    options: PlacementOptions,
+    #[serde(with = "stored_session_lifetime")]
+    lifetime: crate::domain::workflow::SessionLifetime,
+}
+payload_serde!(CallPlacement, StoredCallPlacement);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "PlacementOptions", rename_all = "camelCase")]
+struct StoredPlacementOptions {
+    approval: bool,
+    isolated: bool,
+}
+payload_serde!(PlacementOptions, StoredPlacementOptions);
 
-/// 保存する Session の定義の、会話を引き継ぐ範囲。定義に書く文字列（`SessionLifetime::as_str`）で保存する。
-///
-/// この値を持たない Session の定義は、`Transient` として読む。変更前に始めた実行木が保存した定義のうち、
-/// Session の宣言に `lifetime` を書かなかったものが当たる。
-/// 保存する名前は、変更前の Session の宣言の `lifetime` と別の名前にする。変更前に保存した `lifetime` を、
-/// この値として読まないためである。変更前の形を変更後の形として読み替えない。
+/// 保存する呼び出しの扱いの、会話を引き継ぐ範囲。定義に書く文字列（`SessionLifetime::as_str`）で保存する。
 mod stored_session_lifetime {
     use crate::domain::workflow::SessionLifetime;
 

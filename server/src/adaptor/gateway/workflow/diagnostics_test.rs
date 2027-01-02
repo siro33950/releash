@@ -133,6 +133,8 @@ fn test_completion移行_builtin5本と正本サンプルが診断なしで既�
         let mut required = workflow
             .nodes
             .iter()
+            .filter_map(|n| n.sequence())
+            .flat_map(|seq| &seq.children)
             .filter(|node| node.approval)
             .map(|node| node.name.as_str())
             .collect::<Vec<_>>();
@@ -210,7 +212,7 @@ fn test_定義診断_必須項目と値と名前と参照を分類する() {
     for (nodes, code) in [
         ("  main: {command: {}}", "WFS003"),
         ("  main: {sequence: {children: [step]}}", "WFS003"),
-        ("  main: {command: {run: echo}, approval: manual}", "WFS004"),
+        ("  main: {command: {run: echo}, approval: manual}", "WFS002"),
         ("  main: {session: {provider: other}}", "WFS004"),
         (
             "  main: {sequence: {children: [{step: {next: exit}}]}}",
@@ -279,7 +281,7 @@ fn test_定義診断_同じ誤りをyamlとluaで同じ分類と文言で示す(
         (
             "command: {run: echo}, approval: manual",
             "r.command{run='echo',approval='manual'}",
-            "WFS004",
+            "WFS002",
         ),
         (
             "command: {run: echo}, completion: {}",
@@ -319,13 +321,15 @@ fn test_定義診断_sessionの権限と承認と隔離を両形式で受理す�
     // Given
     for permission in ["manual", "auto", "bypass", "read-only"] {
         // When
-        for result in [yaml(&format!("  main: {{session: {{provider: claude, permission: {permission}}}, approval: true, isolated: true}}")),
-            lua(&format!("r.session{{provider='claude',permission='{permission}',approval=true,isolated=true}}"))]{
+        let nodes = format!("  main: {{fanout: {{children: [{{work: {{approval: true, isolated: true}}}}]}}}}\n  work: {{session: {{provider: claude, permission: {permission}}}}}");
+        let main = format!("r.fanout{{children={{r.child{{node=r.session{{provider='claude',permission='{permission}'}},approval=true,isolated=true}}}}}}");
+        for result in [yaml(&nodes), lua(&main)] {
             // Then
-            assert!(result.diagnostics.is_empty(),"{:?}",result.diagnostics);
-            let wf=result.workflow.unwrap();
-            let main=wf.node_by_name("main").unwrap();
-            assert!(main.approval && main.isolated);
+            assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+            let wf = result.workflow.unwrap();
+            let main = wf.node_by_name("main").unwrap();
+            let child = &main.fanout().unwrap().children[0];
+            assert!(child.approval && child.isolated);
         }
     }
 }
@@ -666,12 +670,12 @@ fn test_分岐_nextの必須項目の欠落と未知の項目を両形式で同�
 }
 
 #[test]
-fn test_行き先の診断_子でない行き先とloop_guardのないループを許し別の親の子と未配線の入力を拒む() {
+fn test_行き先の診断_子でない行き先を拒みloop_guardのないループを許す() {
     let cases = [
         ("  main: {sequence: {children: [{step: {next: cleanup}}]}}\n  step: {command: {run: echo}}\n  cleanup: {command: {run: echo}}",
-        "r.sequence{children={r.child{node=step,next=cleanup}}}",None),
+        "r.sequence{children={r.child{node=step,next=cleanup}}}",Some("WFR001")),
         ("  main: {sequence: {children: [{step: {next: cleanup}}]}}\n  step: {command: {run: echo}}\n  cleanup: {input: [data], command: {run: echo}}",
-        "r.sequence{children={r.child{node=step,next=r.command{name='cleanup',input={r.input('data')},run='echo'}}}}",Some("WFR002")),
+        "r.sequence{children={r.child{node=step,next=r.command{name='cleanup',input={r.input('data')},run='echo'}}}}",Some("WFR001")),
         ("  main: {sequence: {children: [{step: {next: step}}, {cleanup: {next: exit}}]}}\n  step: {command: {run: echo}}\n  cleanup: {command: {run: echo}}",
         "r.sequence{children={r.child{node=step,next=step},r.child{node=cleanup,next=r.exit}}}",None),
         ("  main: {sequence: {children: [{group: {next: step}}]}}\n  group: {fanout: {children: [step]}}\n  step: {command: {run: echo}}",
@@ -688,12 +692,6 @@ fn test_行き先の診断_子でない行き先とloop_guardのないループ�
             // Then
             if let Some(code) = code {
                 expect_error(&result, code);
-                if code == "WFR002" {
-                    assert!(result
-                        .diagnostics
-                        .iter()
-                        .any(|d| d.code() == code && d.node_name.as_deref() == Some("cleanup")));
-                }
             } else {
                 assert!(!result.has_errors(), "{:?}", result.diagnostics);
             }
@@ -751,13 +749,13 @@ fn test_定義診断_luaの参照と入力と合成子の成果をyamlと同じ�
 }
 
 #[test]
-fn test_行き先の診断_分岐で自分自身を行き先にできる() {
+fn test_行き先の診断_分岐で親を行き先にすると拒否する() {
     // Given
     let source="description: recursive\nschemas: {result: {type: object, properties: {done: {type: boolean}}}}\nnodes:\n  main: {sequence: {children: [{a: {next: {check: a.done, pass: exit, fail: main}}}]}}\n  a: {command: {run: echo}, artifact: result}";
     // When
     let result = diagnose_workflow_source(source, Some("example"));
     // Then
-    assert!(!result.has_errors(), "{:?}", result.diagnostics);
+    expect_error(&result, "WFR001");
 }
 
 #[test]
@@ -868,7 +866,7 @@ return r.workflow{description='example',main=main}"#;
 }
 
 #[test]
-fn test_luaの分岐_条件と場合分けと上限の行き先だけに現れるノードを読み込む() {
+fn test_luaの分岐_条件と場合分けと上限の行き先だけに現れるノードを拒否する() {
     // Given
     let source = r#"local r=require('releash')
 local function task(name) return r.command{name=name,run='echo'} end
@@ -882,7 +880,14 @@ return r.workflow{description='example',main=main}"#;
     // When
     let result = diagnose_lua("example.lua", source, Some("example"));
     // Then
-    assert!(!result.has_errors(), "{:?}", result.diagnostics);
+    assert_eq!(
+        result
+            .diagnostics
+            .iter()
+            .filter(|d| d.code() == "WFR001")
+            .count(),
+        5
+    );
 }
 
 #[test]
@@ -1034,10 +1039,9 @@ fn test_会話の範囲_sequenceの要素の値と対象を両形式で検査す
                     .load(&mut new_definition_id)
                     .unwrap();
                 assert_eq!(
-                    resolved
-                        .node(&resolved.ids_by_display_name("step")[0])
-                        .unwrap()
-                        .conversation_lifetime(),
+                    resolved.entry_node().unwrap().sequence().unwrap().children[0]
+                        .placement
+                        .lifetime,
                     crate::domain::workflow::SessionLifetime::Scoped
                 );
             }
@@ -1049,4 +1053,183 @@ fn test_会話の範囲_sequenceの要素の値と対象を両形式で検査す
             assert_eq!((a.stage(), &a.message), (b.stage(), &b.message));
         }
     }
+}
+
+#[test]
+fn test_定義診断_子の真偽値と宣言の未知項目は両形式で同じ誤りになる() {
+    for field in ["approval", "isolated"] {
+        // Given
+        let declaration = format!("  main: {{command: {{run: echo}}, {field}: true}}");
+        let builder = format!("r.command{{run='echo',{field}=true}}");
+        let placement = format!("  main: {{fanout: {{children: [{{task: {{{field}: bad}}}}]}}}}\n  task: {{command: {{run: echo}}}}");
+        let child = format!("r.fanout{{children={{r.child{{node=r.command{{name='task',run='echo'}},{field}='bad'}}}}}}");
+        for (nodes, main, code) in [
+            (declaration, builder, "WFS002"),
+            (placement, child, "WFS004"),
+        ] {
+            // When
+            let a = yaml(&nodes);
+            let b = lua(&main);
+            // Then
+            expect_error(&a, code);
+            expect_error(&b, code);
+            assert_eq!(a.diagnostics[0].message, b.diagnostics[0].message);
+            assert_eq!(a.diagnostics[0].stage(), b.diagnostics[0].stage());
+        }
+    }
+}
+
+#[test]
+fn test_luaの参照_名前が衝突した共有の子を両方の親で解決する() {
+    // Given
+    let source = r#"local r=require('releash')
+local unused=r.command{name='unused',run='echo'}
+local first=r.command{name='task',run='echo'}
+local task=r.command{name='task',run='echo'}
+local function parent(name) return r.sequence{name=name,children={r.child{node=task,next=r.exit}}} end
+local a,b=parent('a'),parent('b')
+return r.workflow{description='example',main=r.sequence{children={
+r.child{node=first,next=a},
+r.child{node=a,next={check=a.task.ok,pass=b,fail=r.exit}},
+r.child{node=b,next={check=b.task.ok,pass=r.exit,fail=r.exit}}
+}}}"#;
+    // When
+    let result = diagnose_lua("example.lua", source, Some("example"));
+    // Then
+    assert!(!result.has_errors(), "{:?}", result.diagnostics);
+    let wf = result.workflow.unwrap();
+    assert_eq!(wf.nodes.len(), 5);
+    for name in ["a", "b"] {
+        assert_eq!(
+            wf.node_by_name(name).unwrap().sequence().unwrap().children[0].name,
+            "task-2"
+        );
+    }
+}
+
+#[test]
+fn test_配線_同じ子のworktreeを隔離しない親でだけ拒否する() {
+    // Given
+    let nodes = r#"  main: {fanout: {children: [first, second]}}
+  first: {sequence: {children: [{build: {isolated: true, next: read}}, {read: {inputs: {path: build.worktree.path}, next: exit}}]}}
+  second: {sequence: {children: [{build: {next: read}}, {read: {inputs: {path: build.worktree.path}, next: exit}}]}}
+  build: {command: {run: echo}}
+  read: {input: [path], command: {run: echo}}"#;
+    // When
+    let result = yaml(nodes);
+    // Then
+    expect_error(&result, "WFR001");
+    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(result.diagnostics[0].node_name.as_deref(), Some("second"));
+}
+
+#[test]
+fn test_luaの行き先_子にない名前を別の入力名で変更しない() {
+    // Given
+    for (edge, table) in [
+        ("next: finish", "next=finish"),
+        (
+            "next: {check: step.ok, pass: finish, fail: exit}",
+            "next={check=step.ok,pass=finish,fail=r.exit}",
+        ),
+        (
+            "next: {check: step.ok, pass: exit, fail: finish}",
+            "next={check=step.ok,pass=r.exit,fail=finish}",
+        ),
+        (
+            "next: {match: step.choice, cases: {go: finish}, default: exit}",
+            "next={match=step.choice,cases={go=finish},default=r.exit}",
+        ),
+        (
+            "next: {match: step.choice, cases: {go: exit}, default: finish}",
+            "next={match=step.choice,cases={go=r.exit},default=finish}",
+        ),
+        (
+            "next: exit, loop_guard: {max_iterations: 1, on_exhausted: finish}",
+            "next=r.exit,loop_guard={max_iterations=1,on_exhausted=finish}",
+        ),
+    ] {
+        let source = r#"local r=require('releash')
+local finish=r.command{name='finish',run='echo'}
+local step=r.command{name='step',run='echo',artifact=r.schema.object{properties={choice=r.schema.string{enum={'go'}}}}}
+local other=r.command{name='other',run='echo',input={r.input('finish')}}
+return r.workflow{description='example',main=r.sequence{children={
+r.child{node=step,EDGE},
+r.child{node=other,inputs={finish=r.request},next=r.exit}
+}}}"#.replace("EDGE",table);
+        let nodes = r#"  main: {sequence: {children: [{step: {EDGE}}, {other: {inputs: {finish: request}, next: exit}}]}}
+  step: {command: {run: echo}, artifact: data}
+  finish: {command: {run: echo}}
+  other: {input: [finish], command: {run: echo}}
+schemas: {data: {type: object, properties: {choice: {type: string, enum: [go]}}}}"#.replace("EDGE",edge);
+        // When
+        let a = diagnose_lua("example.lua", &source, Some("example"));
+        let b = yaml(&nodes);
+        // Then
+        expect_error(&a, "WFR001");
+        expect_error(&b, "WFR001");
+        assert_eq!(a.diagnostics.len(), 1, "{edge}: {:?}", a.diagnostics);
+        assert_eq!(b.diagnostics.len(), 1, "{edge}: {:?}", b.diagnostics);
+        assert_eq!(a.diagnostics[0].stage(), b.diagnostics[0].stage(), "{edge}");
+        assert_eq!(a.diagnostics[0].message, b.diagnostics[0].message, "{edge}");
+    }
+}
+
+#[test]
+fn test_luaの共有する子_後から辿る親の入力名も避けて配線する() {
+    // Given
+    let source = r#"local r=require('releash')
+local original=r.command{name='task',run='echo'}
+local task=r.command{name='task',run='echo'}
+local first=r.sequence{name='first',children={r.child{node=task,next=r.exit}}}
+local consume=r.command{name='consume',input={r.input('text')},run='echo'}
+local second=r.sequence{name='second',input={r.input('task-2')},children={
+r.child{node=task,next=consume},r.child{node=consume,inputs={text=task.stdout},next=r.exit}}}
+return r.workflow{description='example',main=r.sequence{children={
+r.child{node=original,next=first},r.child{node=first,next=second},
+r.child{node=second,inputs={['task-2']=r.request},next=r.exit}
+}}}"#;
+    // When
+    let result = diagnose_lua("example.lua", source, Some("example"));
+    // Then
+    assert!(!result.has_errors(), "{:?}", result.diagnostics);
+    let wf = result.workflow.unwrap();
+    for name in ["first", "second"] {
+        assert_eq!(
+            wf.node_by_name(name).unwrap().sequence().unwrap().children[0].name,
+            "task-3"
+        );
+    }
+    assert_eq!(
+        wf.node_by_name("second")
+            .unwrap()
+            .sequence()
+            .unwrap()
+            .children[1]
+            .inputs[0]
+            .1
+            .raw(),
+        "task-3.stdout"
+    );
+}
+
+#[test]
+fn test_luaの共有する子_別の親の入力名を避けても同じ親での重複を拒否する() {
+    // Given
+    let source = r#"local r=require('releash')
+local task=r.command{name='task',run='echo'}
+local duplicate=r.child{node=task,next=r.exit}
+local first=r.sequence{name='first',children={duplicate,duplicate}}
+local second=r.sequence{name='second',input={r.input('task'),r.input('task-2')},
+  children={r.child{node=task,next=r.exit}}}
+return r.workflow{description='example',main=r.sequence{children={
+  r.child{node=first,next=second},
+  r.child{node=second,inputs={task=r.request,['task-2']=r.request},next=r.exit}
+}}}"#;
+    // When
+    let result = diagnose_lua("example.lua", source, Some("example"));
+    // Then
+    expect_error(&result, "WFN003");
+    assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+    assert_eq!(result.diagnostics[0].message, "duplicate child 'task-3'");
 }

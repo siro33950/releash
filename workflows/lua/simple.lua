@@ -18,6 +18,6 @@ local main = r.sequence{ children = {
   r.child{ node = verify, inputs = { goal = r.request },
     next = c.outcome(verify, implement) },
   c.acceptance(verify),
-  r.child{ node = c.unresolved, next = r.exit },
+  r.child{ node = c.unresolved, approval = c.approval, next = r.exit },
 } }
 return r.workflow{ description = '小規模な変更を実装して検証する。', main = main }

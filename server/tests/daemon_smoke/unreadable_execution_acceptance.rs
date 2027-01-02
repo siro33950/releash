@@ -84,7 +84,7 @@ fn second_node(value: &wire::WorkspaceListSnapshot, path: &str, execution: &str)
 
 fn has_node(tree: &wire::WorkspaceWorktreeList, id: &str) -> bool {
     tree.snapshot.iter().flat_map(|s| &s.nodes).flat_map(|n| &n.items).any(|item|
-        matches!(&item.variant, Some(wire::workspace_tree_item::Variant::Node(n)) if n.id.as_deref() == Some(id)))
+        matches!(&item.variant, Some(wire::workspace_tree_item::Variant::Sequence(n)) if n.id.as_deref() == Some(id)))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -119,7 +119,7 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
     .await;
     let path = create_worktree(&mut socket, repo).await;
     let workflows = ".releash";
-    std::fs::write(root.join(workflows).join("unreadable-acceptance.yml"), "\ndescription: acceptance\nnodes:\n  main:\n    command:\n      run: printf done\n    approval: true\n").unwrap();
+    std::fs::write(root.join(workflows).join("unreadable-acceptance.yml"), "\ndescription: acceptance\nnodes:\n  main:\n    sequence: {children: [{job: {approval: true, next: exit}}]}\n  job:\n    command:\n      run: printf done\n").unwrap();
     let archived = begin(&mut socket, &path, "unreadable-acceptance").await;
     archive(&mut socket, &path, &archived).await;
     let healthy = begin(&mut socket, &path, "unreadable-acceptance").await;
@@ -132,7 +132,7 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
         })
     })
     .await;
-    std::fs::write(root.join(workflows).join("recovery.yml"), "\ndescription: recovery\nnodes:\n  main:\n    sequence:\n      children: [{first: {next: second}}, {second: {next: exit}}]\n  first:\n    command:\n      run: printf first\n  second:\n    command:\n      run: printf second\n    approval: true\n").unwrap();
+    std::fs::write(root.join(workflows).join("recovery.yml"), "\ndescription: recovery\nnodes:\n  main:\n    sequence:\n      children: [{first: {next: second}}, {second: {approval: true, next: exit}}]\n  first:\n    command:\n      run: printf first\n  second:\n    command:\n      run: printf second\n").unwrap();
     let recovery = begin(&mut socket, repo, "recovery").await;
     expect_workspace(&mut states, "second node before interruption", |v| {
         second_node(v, repo, &recovery)
@@ -154,7 +154,13 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
     for id in [UNKNOWN, DELETE_UNKNOWN, SHAPE, DEFINITION, UNOWNED, STATE] {
         assert_eq!(db.execute("INSERT INTO node_events SELECT ?2,seq,?2,NULL,node_name,kind,attempt,event_type,session_id,detail,timestamp FROM node_events WHERE tree_id=?1 AND seq=1", [&healthy[..],id]).unwrap(),1);
     }
-    db.execute("INSERT INTO node_events SELECT ?2,seq,?2,parent_id,node_name,kind,attempt,event_type,session_id,detail,timestamp FROM node_events WHERE tree_id=?1 AND seq>1",[healthy.as_str(),UNKNOWN]).unwrap();
+    let job_id = uuid::Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO node_events
+         SELECT ?2,seq,?3,?2,node_name,kind,attempt,event_type,session_id,replace(detail,parent_id,?2),timestamp
+         FROM node_events WHERE tree_id=?1 AND node_name='job'",
+        [healthy.as_str(), UNKNOWN, job_id.as_str()],
+    ).unwrap();
     db.execute(
         "UPDATE node_events SET detail=json_set(detail,'$.root.definition',0) WHERE tree_id=?1",
         [DEFINITION],
@@ -206,7 +212,7 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
         .flat_map(|s| &s.nodes)
         .flat_map(|n| &n.items)
         .any(|item| {
-            let Some(wire::workspace_tree_item::Variant::Node(node)) = &item.variant else {
+            let Some(wire::workspace_tree_item::Variant::Sequence(node)) = &item.variant else {
                 return false;
             };
             node.id.as_ref() == Some(&healthy)

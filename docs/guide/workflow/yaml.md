@@ -100,11 +100,9 @@ nodes:
 | --- | --- | --- | --- |
 | `input` | list | すべて | 受け取るパラメータ。[input](#input) を参照 |
 | `artifact` | string | Session / Command | Artifact の Contract 名 |
-| `approval` | boolean | すべて | 承認。[approval](#approval) を参照 |
-| `isolated` | boolean | すべて | 別の worktree で動かす指定。[isolated](#isolated) を参照 |
 
 - 種類を決める field が無い、または2つ以上あると `WFS004` になります。
-- Node の直下に、種類を決める field と上の表の field のほかを書くと `WFS002` になります。`inputs` / `next` / `loop_guard` / `each` は Sequence / Fanout の children のエントリに書きます。
+- Node の直下に、種類を決める field と上の表の field のほかを書くと `WFS002` になります。`inputs` / `next` / `loop_guard` / `each` / `approval` / `isolated` は Sequence / Fanout の children のエントリに書きます。
 - Sequence / Fanout に `artifact` を書くと `WFS002` です。
 
 ## session
@@ -119,7 +117,7 @@ Sequence の `children` で Session を呼ぶエントリに、会話を引き�
 Fanout の `each` を指定した子から届く場合や、同じ Fanout の複数の子から届く場合に `singleton` を指定すると、`WFR001` になります。
 
 会話を引き継ぐときも、Session は今回の呼び出しの作業場所で動きます。
-`isolated: true` なら新しい専用 worktree を作り、それ以外は今回の親の worktree を使います。
+子の要素に `isolated: true` を書くと新しい専用 worktree を作り、それ以外は今回の親の worktree を使います。
 
 次の例では、計画担当、実装担当、レビュー担当の順に進み、レビューから計画に戻ります。Sequence の辺で戻っても、各担当は自分の前回の会話を引き継ぎます。例を使うには、利用者の層の `facets/instructions/` に、各担当の指示を `plan.md`、`implement.md`、`review.md` として用意してください。
 
@@ -344,10 +342,12 @@ Node は `nodes` の直下に書きます。エントリには、次の field �
 | `next` | string / map | Sequence の子（必須） | 次に進む先。[next](#next) を参照 |
 | `loop_guard` | map | Sequence の子 | このエントリを始められる回数の上限。[next](#next) を参照 |
 | `each` | string | Fanout の子 | 要素ごとに子を動かす配列の参照。[fanout](#fanout) を参照 |
+| `approval` | boolean | すべて | 承認。[approval](#approval) を参照 |
+| `isolated` | boolean | すべて | 別の worktree で動かす指定。[isolated](#isolated) を参照 |
 
 - Sequence の子に `next` が無いと `WFS003` になります。
-- 同じ Node を2つの Sequence / Fanout の子にすると `WFR001`、同じ Sequence / Fanout に2回置くと `WFN003` になります。
-- `main` は子にできません。
+- 同じ Node を複数の Sequence や Fanout の子にできます。同じ `children` に同じ名前を 2 回書くと `WFN003` になります。
+- `children` を辿って自分に戻る Node があると `WFR001` になります。`main` から届く Node の子に `main` を書くと循環します。`main` から届かない Node の子に `main` を書いても、循環しなければ誤りになりません。
 
 ## input
 
@@ -401,25 +401,32 @@ input:
 - `check` と `match` の field は、Contract の `required` に無くてもかまいません。
 - `check` と `match` は、そのエントリの Node の Artifact だけを参照できます（`WFR001`）。
 - 前のエントリへ戻るループを回数で止めるには、ループの中のエントリに `loop_guard` を書きます。`loop_guard` は任意です。`max_iterations` は1以上です（`WFS004`）。
-- 行き先（`next` / `pass` / `fail` / `cases` の値 / `default` / `on_exhausted`）には、同じ Sequence の子、どの Sequence と Fanout の子でもない Node、`exit` を書きます。`nodes` に無い名前と、別の Sequence か Fanout の子は `WFR001` です。
-- どの Sequence と Fanout の子でもない Node へ進むと、その Node は今の Sequence の中で動き、完了すると Sequence が終わります。この Node には `inputs` を書く場所が無いので、`input` を宣言すると `WFR002` です。
-- 行き先に、その Sequence 自身（`main` の中の `main` など）を書くと、今の Sequence の中で、同じ Sequence がもう一度始まります。`loop_guard` の回数は Sequence の実行ごとに数えるので、この繰り返しは `loop_guard` では止まりません。`exit` へ進む分岐で止めます。
-- `each` を書いた子しか無く、どの配列も空の Fanout は、Session も Command も動かさずに完了します。Session も Command も始まらないまま、この完了が 1,000 回続くと、次の 1 回で実行は失敗します。Session か Command が 1 つ始まると、回数は 0 に戻ります。`approval: true` の Fanout は、承認を待って完了するので、この回数に数えません。
-- すべての Node は、`main` から children と行き先を辿って到達できなければなりません（`WFR001`）。
+- 行き先（`next` / `pass` / `fail` / `cases` の値 / `default` / `on_exhausted`）には、同じ `children` にある Node の名前か `exit` を書きます。その Sequence 自身やそれを含む Sequence など、同じ `children` に無い名前は `WFR001` になります。
+- `each` を書いた子しか無く、どの配列も空の Fanout は、Session も Command も動かさずに完了します。Session も Command も始まらないまま、この完了が 1,000 回続くと、次の 1 回で実行は失敗します。Session か Command が 1 つ始まると、回数は 0 に戻ります。子の要素に `approval: true` を書いた Fanout の呼び出しは、承認を待って完了するので、この回数に数えません。
+- `main` から届かない Node は実行されません。届かないこと自体は誤りになりませんが、宣言は届く Node と同じ検査を受けます。
 
 ## approval
 
+Sequence や Fanout の子のエントリに `approval` を書きます。この例では、`report` の呼び出しが承認を待ちます。`prompts` には[共通リファレンス](./common.md)の例のファイルを使います。
+
 ```yaml
-report:
-  session:
-    provider: claude
-    prompts:
-      user:
-        - facets/instructions/write-report.md
-  approval: true
+description: 報告を承認する
+nodes:
+  main:
+    sequence:
+      children:
+        - report:
+            approval: true
+            next: exit
+  report:
+    session:
+      provider: claude
+      prompts:
+        user:
+          - facets/instructions/write-report.md
 ```
 
-| 値 | 振る舞い |
+| エントリの値 | 呼び出しの振る舞い |
 | --- | --- |
 | 省略 / `false` | 完了条件を満たした時点で完了する |
 | `true` | 完了条件を満たした後に承認待ちにする |
@@ -428,14 +435,16 @@ report:
 
 ## isolated
 
-| 値 | 振る舞い |
+Sequence や Fanout の子のエントリに `isolated` を書きます。親が隔離されていれば、その親の専用 worktree が分岐元です。
+
+| エントリの値 | 呼び出しの振る舞い |
 | --- | --- |
 | 省略 / `false` | 親の worktree で動く |
 | `true` | 親の worktree の HEAD から新しい branch と worktree を作って動く |
 
 - boolean 以外の値は `WFS004` です。
 
-隔離した Node の Artifact は、Node 名が `implement` なら `implement.worktree.branch` / `implement.worktree.path` のように参照できます。
+`seq` の子 `implement` のエントリに `isolated: true` を書いた場合だけ、`seq.implement.worktree.branch` と `seq.implement.worktree.path` を参照できます。隔離しない呼び出しの `worktree` を参照すると `WFR001` になります。
 
 ## schemas
 

@@ -44,6 +44,8 @@ pub async fn seed_workflow_session_facts(
                 name: "main".to_string(),
                 kind: NodeKind::Sequence(SequenceSpec {
                     children: vec![SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "impl".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -52,8 +54,6 @@ pub async fn seed_workflow_session_facts(
                     }],
                 }),
                 input: Vec::new(),
-                approval: false,
-                isolated: false,
             },
             NodeDefinition {
                 name: "impl".to_string(),
@@ -67,8 +67,6 @@ pub async fn seed_workflow_session_facts(
                     artifact: None,
                 },
                 input: Vec::new(),
-                approval: false,
-                isolated: false,
             },
         ],
         entry: "main".to_string(),
@@ -295,7 +293,7 @@ pub async fn seed_unavailable_definition(
         .iter_mut()
         .find(|node| node["id"] == unavailable_id.as_str())
         .unwrap();
-    node["approval"] = serde_json::json!("unsupported");
+    node["input"] = serde_json::json!("unsupported");
     store
         .append_node_event(
             NewNodeEventRow {

@@ -71,34 +71,92 @@ fn ensure_prompts_fixed(
     Ok(())
 }
 
-/// 定義 `nodes` の中に、Sequence の子の要素から呼ばれないのに、会話を引き継ぐ範囲を持つ Session の定義が
-/// あれば拒否する。
+macro_rules! visit_sequence_targets {
+    ($child:expr, $visit:expr) => {{
+        let ResolvedSequenceChild {
+            next, loop_guard, ..
+        } = $child;
+        match next {
+            ResolvedNext::To(target) => $visit(target)?,
+            ResolvedNext::Check { pass, fail, .. } => {
+                $visit(pass)?;
+                $visit(fail)?;
+            }
+            ResolvedNext::Match { cases, default, .. } => {
+                for (_, target) in cases {
+                    $visit(target)?;
+                }
+                $visit(default)?;
+            }
+        }
+        if let Some(ResolvedLoopGuard { on_exhausted, .. }) = loop_guard {
+            $visit(on_exhausted)?;
+        }
+    }};
+}
+
+/// 定義 `nodes` の中に、自分の子でない定義を辺の行き先にする Sequence があれば拒否する。
 ///
-/// 見るのは、`conversation_lifetime` が `Transient` でない Session の定義である。その定義を指す子の要素を
-/// 持つ Sequence の定義が `nodes` に無いとき、`WorkflowError::Validation`
-/// （`conversation lifetime on a session outside a sequence: <定義の ID>`）で失敗する。ほかは成功する。
-/// Fanout の子の Session、どの Sequence と Fanout の子でもない行き先の Session、実行を始める Session が、
-/// 範囲を持つときに失敗する。これらの Session は、呼ばれるたびに新しい会話で始まる。
-/// `conversation_lifetime` が `Transient` の Session と、Session でない定義は見ない。
-/// 定義に書く側では、`lifetime` を書けるのが Sequence の子の要素だけであることを、定義の型が決めている。
-/// 解決済みの定義では、範囲を Session の定義が持つので、同じことを、ここで確かめる。確かめるのは、ここだけである。
-/// workflow 定義に Node の定義を入れる操作は、入れる定義をここに通す。読み込みと作り直し
-/// （`ResolvedWorkflowDefinition::restore`）は全部の定義を、item ごとの定義を加える操作
-/// （`ResolvedWorkflowDefinition::with_restored_item_definitions`）は加える定義を渡す。
-/// item ごとの定義は、Sequence とその子を一緒に作るので、加える定義の中だけで確かめられる。
-fn ensure_inheriting_sessions_in_sequences(
-    nodes: &[ResolvedNodeDefinition],
-) -> Result<(), WorkflowError> {
-    let children: BTreeSet<_> = nodes
+/// 見るのは、Sequence の子の要素の `next` の行き先（決まった行き先、`pass`、`fail`、`cases` の値、`default`）と、
+/// `loop_guard` の `on_exhausted` のうち、定義を指すもの（[`ResolvedTarget::Node`]）である。
+/// 行き先が指す定義が、その Sequence の children のどの要素の定義でもないとき、`WorkflowError::Validation`
+/// （`target <行き先の定義の ID> is not a child of sequence <Sequence の定義の ID>`）で失敗する。ほかは成功する。
+/// 行き先が同じ Sequence の子であることを確かめるのは、ここだけである。読み込みと作り直し
+/// （`ResolvedWorkflowDefinition::restore`）が、全部の定義をここに通す。
+/// item ごとの定義は、ここを通った定義の写しで、children と行き先を、同じ item のために作った定義に
+/// そろえて置き換えるので、通さない。
+fn ensure_targets_in_children(nodes: &[ResolvedNodeDefinition]) -> Result<(), WorkflowError> {
+    for node in nodes {
+        let Some(sequence) = node.sequence() else {
+            continue;
+        };
+        let children: BTreeSet<_> = sequence.children.iter().map(|c| &c.node).collect();
+        let check = |target: &ResolvedTarget| {
+            let ResolvedTarget::Node(id) = target else {
+                return Ok(());
+            };
+            if !children.contains(id) {
+                return Err(WorkflowError::validation(format!(
+                    "target {id} is not a child of sequence {}",
+                    node.id
+                )));
+            }
+            Ok(())
+        };
+        for child in &sequence.children {
+            visit_sequence_targets!(child, check);
+        }
+    }
+    Ok(())
+}
+
+/// 定義 `nodes` の中に、Session でない定義を指すのに、会話を引き継ぐ範囲を持つ Sequence の子の要素があれば
+/// 拒否する。
+///
+/// 見るのは、扱い（[`ResolvedSequenceChild::placement`]）の `lifetime` が `Transient` でない Sequence の子の
+/// 要素である。その要素が指す定義が `nodes` の Session の定義でないとき、`WorkflowError::Validation`
+/// （`conversation lifetime on a child that is not a session: <要素が指す定義の ID>`）で失敗する。ほかは成功する。
+/// 会話を持つのは Session だけである。Command、Sequence、Fanout の呼び出しは、会話を引き継ぐ範囲を持たない。
+/// 範囲を持てる要素が Sequence の子の要素だけであることは、解決済みの定義の型が決めている。Fanout の子の
+/// 要素（[`ResolvedFanoutChild`]）は、範囲を持たない。Sequence の子の要素が Session を指すことを、ここで
+/// 確かめる。確かめるのは、ここだけである。読み込みと作り直し（`ResolvedWorkflowDefinition::restore`）が、
+/// 全部の定義をここに通す。
+/// item ごとの定義は、ここを通った定義の写しで、種類も要素の扱いも変えないので、通さない。
+fn ensure_lifetimes_on_sessions(nodes: &[ResolvedNodeDefinition]) -> Result<(), WorkflowError> {
+    let sessions: BTreeSet<_> = nodes
+        .iter()
+        .filter(|n| n.session().is_some())
+        .map(|n| &n.id)
+        .collect();
+    for child in nodes
         .iter()
         .filter_map(ResolvedNodeDefinition::sequence)
-        .flat_map(|seq| seq.children.iter().map(|child| &child.node))
-        .collect();
-    for node in nodes {
-        if node.conversation_lifetime().reuses_conversation() && !children.contains(&node.id) {
+        .flat_map(|seq| &seq.children)
+    {
+        if child.placement.lifetime.reuses_conversation() && !sessions.contains(&child.node) {
             return Err(WorkflowError::validation(format!(
-                "conversation lifetime on a session outside a sequence: {}",
-                node.id
+                "conversation lifetime on a child that is not a session: {}",
+                child.node
             )));
         }
     }
@@ -116,23 +174,26 @@ impl WorkflowDefinitionContent {
     /// 名前で書いた workflow 定義を読み込む。
     ///
     /// Node の定義ごとに `new_id` で ID を振り、名前の参照をすべて ID に解決する。
-    /// 表示名は、定義に付いている名前である。
+    /// 表示名は、定義に付いている名前である。1 つの Node の宣言は、置き場所がいくつあっても、1 つの定義になる。
+    /// 複数の Sequence と Fanout の子の要素が、同じ定義の ID を指す。
     /// - children の要素の Node と、辺の行き先（`next`、`pass`、`fail`、`cases` の値、`default`、
-    ///   `loop_guard` の `on_exhausted`）の Node は、定義の ID にする。行き先の Node は、同じ Sequence の
-    ///   子でも、どの Sequence と Fanout の子でもない Node でも、同じく定義の ID にする。
-    ///   `exit` は `ResolvedTarget::Exit` にする。
+    ///   `loop_guard` の `on_exhausted`）の Node は、定義の ID にする。`exit` は `ResolvedTarget::Exit` にする。
     /// - `check` と `match` の参照は、その子の Node の Artifact からの field path にする。
     /// - `inputs` の供給元は、先頭の名前で分ける。`request` は request、`item` は Fanout の item、
     ///   親の Node が宣言した input の名前は親のパラメータ、それ以外は同じ Sequence の Node の Artifact である。
     /// - `each` の参照は、Fanout 自身の input のパラメータ参照にする。
     /// - Session と Command の `artifact` は、解決済みの種類（`ResolvedNodeKind`）の同じ variant に写す。
-    /// - Session の呼び出しが会話を引き継ぐ範囲は、その Session を呼ぶ要素の `lifetime` から引いて、
-    ///   解決済みの Session の定義に持たせる。範囲を引く表（[`Self::call_lifetimes`]）は 1 度だけ作り、
-    ///   Session の定義ごとに名前で引く。表に無い名前の Session の範囲は `Transient` である。
-    ///   解決済みの Sequence の子の要素は、`lifetime` を持たない。Session でない Node を指す要素に書いた
-    ///   `lifetime` は、どこにも写さない。その誤りは、定義の検査（`validate_all`）が報告する。
+    /// - 要素の `approval` と `isolated` は、解決済みの同じ要素の指定（[`PlacementOptions`]）に、そのまま写す。
+    ///   Sequence の子の要素では [`ResolvedSequenceChild::placement`] の `options`、Fanout の子の要素では
+    ///   [`ResolvedFanoutChild::options`] である。Node の定義には写さない。
+    /// - Sequence の子の要素の `lifetime` は、解決済みの同じ要素の扱い（[`ResolvedSequenceChild::placement`]）に
+    ///   写す。書いていない要素は `Transient` にする。Session でない Node を指す要素に書いた `lifetime` は
+    ///   写さず、その要素は `Transient` にする。その誤りは、定義の検査（`validate_all`）が報告する。
     ///
+    /// `main` から届かない Node の宣言も、届く Node と同じく定義にする。進行は、届かない定義を始めない。
     /// 検査を通っていない定義を渡して、解決できない参照が残っていたら失敗する。
+    /// 作った定義は、作り直しと同じ検査（`ResolvedWorkflowDefinition::restore`）に通す。同じ Sequence の子でない
+    /// 行き先が残っていたときも、そこで失敗する。
     /// 作る定義は、開始時に `prompts` のファイルの本文を固定した実行の定義である（`prompts_fixed` が true）。
     /// 本文は、実行木を始める `ExecutionTree::start` が固定する。
     pub fn load(
@@ -160,19 +221,19 @@ impl WorkflowDefinitionContent {
                 WorkflowError::validation(format!("invalid reference '{}'", r.raw()))
             })
         };
-        let lifetimes = self.call_lifetimes();
+        let sessions: BTreeSet<_> = self
+            .nodes
+            .iter()
+            .filter(|n| n.is_session())
+            .map(|n| n.name.as_str())
+            .collect();
         let mut nodes = Vec::new();
         for node in &self.nodes {
             let inputs = |entries: &[(String, ValueRef)]| {
                 entries
                     .iter()
                     .map(|(name, source)| {
-                        let field_path = source.field_path().ok_or_else(|| {
-                            WorkflowError::validation(format!(
-                                "invalid reference '{}'",
-                                source.raw()
-                            ))
-                        })?;
+                        let field_path = field(source)?;
                         let resolved = match source.root() {
                             "request" => ResolvedInputSource::Request { field_path },
                             "item" => ResolvedInputSource::Item { field_path },
@@ -199,10 +260,6 @@ impl WorkflowDefinitionContent {
                 NodeKind::Session { spec, artifact } => ResolvedNodeKind::Session {
                     spec: spec.clone(),
                     artifact: artifact.clone(),
-                    conversation_lifetime: lifetimes
-                        .get(node.name.as_str())
-                        .copied()
-                        .unwrap_or_default(),
                 },
                 NodeKind::Fanout(spec) => ResolvedNodeKind::Fanout(ResolvedFanoutSpec {
                     children: spec
@@ -210,6 +267,10 @@ impl WorkflowDefinitionContent {
                         .iter()
                         .map(|child| {
                             Ok(ResolvedFanoutChild {
+                                options: PlacementOptions {
+                                    approval: child.approval,
+                                    isolated: child.isolated,
+                                },
                                 node: id(&child.name)?,
                                 name: child.name.clone(),
                                 inputs: inputs(&child.inputs)?,
@@ -251,6 +312,16 @@ impl WorkflowDefinitionContent {
                                 },
                             };
                             Ok(ResolvedSequenceChild {
+                                placement: CallPlacement {
+                                    options: PlacementOptions {
+                                        approval: child.approval,
+                                        isolated: child.isolated,
+                                    },
+                                    lifetime: child
+                                        .lifetime
+                                        .filter(|_| sessions.contains(child.name.as_str()))
+                                        .unwrap_or_default(),
+                                },
                                 node: id(&child.name)?,
                                 name: child.name.clone(),
                                 inputs: inputs(&child.inputs)?,
@@ -276,8 +347,6 @@ impl WorkflowDefinitionContent {
                 kind,
                 source: None,
                 input: node.input.clone(),
-                approval: node.approval,
-                isolated: node.isolated,
             });
         }
         ResolvedWorkflowDefinition::restore(
@@ -291,41 +360,16 @@ impl WorkflowDefinitionContent {
     }
 }
 
-impl WorkflowDefinitionContent {
-    /// Sequence の子の要素が指す Node の名前から、その Node の呼び出しが前の呼び出しの会話を引き継ぐ範囲を
-    /// 引く表を返す。
-    ///
-    /// 表は、どれかの Sequence の子の要素が指す Node の名前を全部持つ。値は、その要素に書いた `lifetime` で
-    /// ある。書いていない要素の値は `Transient` である。
-    /// 表に無い名前は、Sequence の子の要素が指さない Node の名前である。Fanout の子、どの Sequence と Fanout の
-    /// 子でもない行き先の Node、`main` が当たる。
-    /// 検査を通った定義では、1 つの Node を子に持つ Sequence は 1 つだけなので、範囲は 1 つに決まる。
-    /// 検査を通っていない定義で、複数の要素が同じ名前を指すときは、`nodes` の順、children の順で最初の
-    /// 要素の値を持つ。
-    /// 表は、定義の Sequence の子の要素を 1 度ずつ読んで作る。
-    /// 定義に書いた要素の `lifetime` を読むのは、定義の検査とここだけである。
-    fn call_lifetimes(&self) -> BTreeMap<&str, crate::domain::workflow::SessionLifetime> {
-        let mut lifetimes = BTreeMap::new();
-        for sequence in self.nodes.iter().filter_map(|node| node.sequence()) {
-            for child in &sequence.children {
-                lifetimes
-                    .entry(child.name.as_str())
-                    .or_insert(child.lifetime.unwrap_or_default());
-            }
-        }
-        lifetimes
-    }
-}
-
 impl ResolvedWorkflowDefinition {
     /// 記録した内容から workflow 定義を作り直す。
     ///
     /// ID が重複するとき、`entry`、定義どうしの参照、`source` が指す定義が無いときは失敗する。
     /// `source` をたどった先が、`source` を持たない定義で終わらないときも失敗する。
-    /// Sequence の子の要素から呼ばれない Session の定義が、会話を引き継ぐ範囲を持つときも失敗する
-    /// （[`ensure_inheriting_sessions_in_sequences`]）。Sequence を持つ workflow 定義は、ここを通って作られる。
-    /// item ごとの定義を加える操作（[`Self::with_restored_item_definitions`]）も、加える定義を同じ検査に通す。
-    /// そのため、呼ばれるたびに新しい会話で始まる Session が範囲を持つ workflow 定義は存在しない。
+    /// Sequence の辺の行き先が、その Sequence の子でない定義を指すときも失敗する
+    /// （[`ensure_targets_in_children`]）。
+    /// Session でない定義を指す Sequence の子の要素が、会話を引き継ぐ範囲を持つときも失敗する
+    /// （[`ensure_lifetimes_on_sessions`]）。Sequence を持つ workflow 定義は、ここを通って作られる。
+    /// そのため、会話を持たない Node の呼び出しが範囲を持つ workflow 定義は存在しない。
     ///
     /// `prompts_fixed` は、記録が、開始時に `prompts` のファイルの本文を固定した実行のものかである。
     /// 本文を固定せずに始めた実行の記録は、この値を持たない。その記録からは false を渡す。
@@ -372,7 +416,8 @@ impl ResolvedWorkflowDefinition {
                 current = index[source];
             }
         }
-        ensure_inheriting_sessions_in_sequences(&nodes)?;
+        ensure_targets_in_children(&nodes)?;
+        ensure_lifetimes_on_sessions(&nodes)?;
         ensure_prompts_fixed(&nodes, prompts_fixed)?;
         Ok(Self {
             loaded: Arc::new(LoadedDefinitions {
@@ -390,6 +435,8 @@ impl ResolvedWorkflowDefinition {
     /// Session の定義が使う provider を、どれも起動できることを確かめる。
     ///
     /// 起動できない provider があれば、その provider と Session の表示名を示して失敗する。
+    /// 確かめるのは、読み込みで作った Session の定義の全部である。`main` から届かない Session の定義も、
+    /// 届く定義と同じに確かめる。届かない宣言が届く宣言と違うのは、実行されないことだけだからである。
     pub fn ensure_providers_available(
         &self,
         is_available: &dyn Fn(ProviderKind) -> bool,
@@ -424,11 +471,8 @@ impl ResolvedWorkflowDefinition {
                     prompts: Default::default(),
                 },
                 artifact: None,
-                conversation_lifetime: crate::domain::workflow::SessionLifetime::Transient,
             },
             input: Vec::new(),
-            approval: false,
-            isolated: false,
         };
         Self {
             loaded: Arc::new(LoadedDefinitions {
@@ -575,7 +619,9 @@ impl ResolvedWorkflowDefinition {
     /// Sequence の children と辺の行き先、入れ子の Fanout とその children を含む。
     /// `each` を書かない子の定義は作らず、読み込みで作った定義をそのまま使う。
     /// 定義は、`each` を書いた子ごと、item ごとに作る。`each` を書いた 2 つの子が、下に同じ定義
-    /// （どの Sequence と Fanout の子でもない行き先の Node）を持つときは、子ごとに別の定義を作る。
+    /// （両方の子の下に置いた Node）を持つときは、子ごとに別の定義を作る。
+    /// 1 つの子の下で、同じ定義が複数の Sequence と Fanout の子であるときは、item ごとに定義を 1 つだけ作る。
+    /// その定義を、item ごとに作った複数の親の要素が指す。
     /// item ごとの定義は、新しい ID と、表示名 `<元の定義の表示名>#<item の位置>` と、
     /// 元にした定義を指す `source` を持つ。
     /// item ごとの定義の中の参照は、同じ子の同じ item のために作った定義の ID を指す。
@@ -641,10 +687,7 @@ impl ResolvedWorkflowDefinition {
     /// 作り直した定義は、`with_item_definitions` が作ったものと同じである。
     /// 記録が指す元の定義が無いときは失敗する。作った定義の ID が重なるとき、子の位置と item の位置と
     /// 元の定義の組が重なるときは、`duplicate item definition` で失敗する。
-    /// 作った定義の中に、同じ記録から作った Sequence の子の要素から呼ばれないのに、会話を引き継ぐ範囲を持つ
-    /// Session の定義があるときも失敗する（[`ensure_inheriting_sessions_in_sequences`]）。Sequence の子の
-    /// Session の記録だけがあり、その Sequence の記録が無い、壊れた記録が当たる。
-    /// [`Self::with_item_definitions`] が作る記録は、Sequence とその子を一緒に含むので、当たらない。
+    /// 作った定義は、元の定義と同じ種類で、要素の指定（[`PlacementOptions`]）と会話を引き継ぐ範囲も同じである。
     /// この値は変わらない。
     pub fn with_restored_item_definitions(
         &self,
@@ -691,7 +734,6 @@ impl ResolvedWorkflowDefinition {
             })?;
             definitions.push(node);
         }
-        ensure_inheriting_sessions_in_sequences(&definitions)?;
         Ok(Self {
             items: Some(Arc::new(ItemDefinitionLayer {
                 definitions,
@@ -718,6 +760,9 @@ pub struct ItemDefinitionRecord {
 /// ID を持つ Node の定義。
 ///
 /// 実行に使う。実行木・事実・配線はこの定義を ID で指し、名前で書いた `NodeDefinition` を指さない。
+/// 1 つの定義を、複数の Sequence と Fanout の子の要素が指せる。定義が持つのは、置き場所によらない内容
+/// （表示名、種類ごとの設定、`input`）だけである。承認を待つか、新しい worktree で動くか、会話を引き継ぐ範囲は、
+/// 定義を指す要素が持つ（[`CallPlacement`]）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedNodeDefinition {
     pub id: NodeDefinitionId,
@@ -729,10 +774,6 @@ pub struct ResolvedNodeDefinition {
     pub source: Option<NodeDefinitionId>,
     pub kind: ResolvedNodeKind,
     pub input: Vec<InputParam>,
-    /// 本来の完了条件を満たした後に、人の承認を待つか。
-    pub approval: bool,
-    /// 親の worktree の HEAD から作った新しい worktree で動くか。
-    pub isolated: bool,
 }
 
 impl ResolvedNodeDefinition {
@@ -765,22 +806,7 @@ impl ResolvedNodeDefinition {
                 for child in &mut spec.children {
                     visit(&mut child.node, true)?;
                     visit_inputs(&mut child.inputs, &mut visit)?;
-                    match &mut child.next {
-                        ResolvedNext::To(target) => visit_target(target, &mut visit)?,
-                        ResolvedNext::Check { pass, fail, .. } => {
-                            visit_target(pass, &mut visit)?;
-                            visit_target(fail, &mut visit)?;
-                        }
-                        ResolvedNext::Match { cases, default, .. } => {
-                            for target in cases.values_mut() {
-                                visit_target(target, &mut visit)?;
-                            }
-                            visit_target(default, &mut visit)?;
-                        }
-                    }
-                    if let Some(guard) = &mut child.loop_guard {
-                        visit_target(&mut guard.on_exhausted, &mut visit)?;
-                    }
+                    visit_sequence_targets!(child, |target| visit_target(target, &mut visit));
                 }
             }
             ResolvedNodeKind::Fanout(spec) => {
@@ -813,9 +839,36 @@ impl ResolvedNodeDefinition {
         }
     }
 
-    /// Node が新しい worktree で動くか。定義の `isolated` の値である。
-    pub fn is_isolated(&self) -> bool {
-        self.isolated
+    /// この定義（Sequence か Fanout）の下で始める、定義 `child` の呼び出しの、置き場所が決める扱いを返す。
+    ///
+    /// `slot` は、Fanout の子の呼び出しの座標である。
+    /// - Sequence: `child` の ID を指す子の要素（[`ResolvedSequenceSpec::child`]）の扱い
+    ///   （[`ResolvedSequenceChild::placement`]）を返す。`slot` は見ない。
+    /// - Fanout: children の `slot` の子の位置の要素が `child` の置き場所のときに、その要素の指定
+    ///   （[`ResolvedFanoutChild::options`]）と、`lifetime` の `Transient` を組にして返す。Fanout の子の呼び出しは、
+    ///   会話を引き継がない。要素が `child` の置き場所であるのは、要素が指す定義が、`child` か、`child` の
+    ///   元にした定義（`child` の `source`）のときである。`each` を書いた子の呼び出しは、item ごとの定義を持ち、
+    ///   その `source` が、要素が指す定義である。
+    ///
+    /// Session と Command の定義、`child` を指す要素が無い Sequence、`slot` が無いか children に無い位置を指す
+    /// Fanout、`slot` の位置の要素が `child` の置き場所でない Fanout は None を返す。
+    /// 子の位置と定義が食い違う呼び出しに、別の子の要素の扱いを返すことは無い。
+    /// 要素が持つ値は、変えずに返す。
+    pub fn child_placement(
+        &self,
+        child: &ResolvedNodeDefinition,
+        slot: Option<super::FanoutSlot>,
+    ) -> Option<CallPlacement> {
+        if let Some(seq) = self.sequence() {
+            return seq.child(&child.id).map(|c| c.placement);
+        }
+        let entry = self.fanout()?.children.get(slot?.child_index)?;
+        (entry.node == child.id || child.source.as_ref() == Some(&entry.node)).then_some(
+            CallPlacement {
+                options: entry.options,
+                ..Default::default()
+            },
+        )
     }
 
     /// 合成子か。規則は `NodeKindName::is_composite_kind` にある。
@@ -827,30 +880,10 @@ impl ResolvedNodeDefinition {
         matches!(self.kind, ResolvedNodeKind::Session { .. })
     }
 
-    /// 完了に承認を要するか。定義の `approval` の値である。
-    pub fn requires_approval_completion(&self) -> bool {
-        self.approval
-    }
-
     /// 動かす回数が実行のたびに決まる子を持つ Fanout か。`each` を書いた子が 1 つでもあれば真である。
     pub fn is_dynamic_fanout(&self) -> bool {
         self.fanout()
             .is_some_and(|fanout| fanout.children.iter().any(|child| child.each.is_some()))
-    }
-
-    /// この定義の Node の呼び出しが、前の呼び出しの会話を引き継ぐ範囲を返す。
-    ///
-    /// Session の定義は、定義が持つ範囲（`ResolvedNodeKind::Session` の `conversation_lifetime`）を返す。
-    /// Session でない定義は、会話を持たないので `Transient` を返す。
-    /// NodeExecution を始めるときも、開始の事実を再生するときも、範囲はここから読む。
-    pub fn conversation_lifetime(&self) -> crate::domain::workflow::SessionLifetime {
-        match &self.kind {
-            ResolvedNodeKind::Session {
-                conversation_lifetime,
-                ..
-            } => *conversation_lifetime,
-            _ => crate::domain::workflow::SessionLifetime::Transient,
-        }
     }
 
     pub fn command_spec(&self) -> Option<&CommandSpec> {
@@ -901,15 +934,6 @@ pub enum ResolvedNodeKind {
         spec: SessionSpec,
         /// Submit に添付する Artifact の Contract 名。
         artifact: Option<String>,
-        /// この Session の呼び出しが、前の呼び出しの会話を引き継ぐ範囲。
-        ///
-        /// 定義では、Session を呼ぶ Sequence の子の要素に `lifetime` として書く。解決済みの定義では、
-        /// 呼ばれる Session の定義が持つ。1 つの Session を呼ぶ要素は 1 つだけだからである。
-        /// 会話を持つのは Session だけなので、ほかの種類の定義は、この値を持たない。
-        /// Sequence の子の要素から呼ばれない Session（Fanout の子、どの Sequence と Fanout の子でもない行き先の
-        /// Node、単独の Session）は、`Transient` である。workflow 定義を作るとき
-        /// （`ResolvedWorkflowDefinition::restore`）に確かめる。item ごとの定義は、元の定義の値をそのまま持つ。
-        conversation_lifetime: crate::domain::workflow::SessionLifetime,
     },
     Fanout(ResolvedFanoutSpec),
     Sequence(ResolvedSequenceSpec),
@@ -950,7 +974,9 @@ impl ResolvedFanoutSpec {
     }
 }
 
-/// Fanout の子。
+/// Fanout の子の要素。Node の定義の置き場所である。
+///
+/// 複数の要素が、同じ定義を指せる。1 つの Fanout の children の中では、同じ定義を指す要素は 1 つである。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedFanoutChild {
     /// この子が指す Node の定義。
@@ -962,6 +988,40 @@ pub struct ResolvedFanoutChild {
     /// 要素ごとに動かす配列。Fanout 自身の input か、その field を指す。
     /// 書いた子は配列の要素の数だけ動き、書かない子は 1 回動く。
     pub each: Option<InputParameterRef>,
+    /// この要素に書いた、承認と隔離の指定。Fanout の子の要素は、会話を引き継ぐ範囲を持たない。
+    pub options: PlacementOptions,
+}
+
+/// 子の要素に書く、承認と隔離の指定。置く Node の種類によらない。
+///
+/// Sequence の子の要素と Fanout の子の要素の、どちらにも書ける。[`Default`] の値は、どちらも書いていない
+/// 要素の値（承認を待たず、新しい worktree を作らない）である。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PlacementOptions {
+    /// 本来の完了条件を満たした後に、人の承認を待つか。
+    pub approval: bool,
+    /// その呼び出しのために作る新しい worktree で動くか。新しい worktree は、親の実行の worktree の HEAD から
+    /// 作る。
+    pub isolated: bool,
+}
+
+/// 呼び出しの置き場所が決める、呼び出しの扱い。
+///
+/// 置き場所は、Node の定義を指す Sequence か Fanout の子の要素である。同じ定義の呼び出しでも、置き場所が
+/// 違えば、扱いが違う。
+/// 要素を持たない呼び出しの扱いは、[`Default`] の値（承認を待たず、新しい worktree を作らず、会話を
+/// 引き継がない）である。実行を始める Node（`main`、単独の Session）の呼び出しが当たる。
+/// Sequence の子の要素は、呼び出しの扱いをそのまま持つ（[`ResolvedSequenceChild::placement`]）。Fanout の子の
+/// 要素は、承認と隔離の指定だけを持つ（[`ResolvedFanoutChild::options`]）。Fanout の子の呼び出しの `lifetime` は
+/// `Transient` である。呼び出しを始めるときは、親の定義から引く
+/// （[`ResolvedNodeDefinition::child_placement`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CallPlacement {
+    /// 要素に書いた、承認と隔離の指定。
+    pub options: PlacementOptions,
+    /// 前の呼び出しの会話を引き継ぐ範囲。Session でない定義の呼び出しと、Fanout の子の呼び出しは `Transient` で
+    /// ある。
+    pub lifetime: crate::domain::workflow::SessionLifetime,
 }
 
 /// Sequence の定義。常に children の先頭の子から始まる。
@@ -991,10 +1051,10 @@ impl ResolvedSequenceSpec {
     ///    2 を繰り返す。
     /// 3. 行き先が `exit` なら [`RouteDecision::Completed`]、Node なら [`RouteDecision::TransitionTo`] を返す。
     ///
-    /// `from_child` がこの Sequence の子でないときは、[`RouteDecision::Completed`] を返す。子でない行き先として
-    /// 始めた Node は辺を持たず、完了すると Sequence を終えるからである。
-    /// 行き先がこの Sequence の子でない Node のときは、`loop_guard` を持たないので、そのまま
-    /// [`RouteDecision::TransitionTo`] を返す。
+    /// 行き先の Node は、どれもこの Sequence の子である。workflow 定義を作るときに確かめてある
+    /// （`ResolvedWorkflowDefinition::restore`）。
+    /// `from_child` が、この Sequence の子でないときは、`WorkflowError::InvalidState`
+    /// （`definition <定義の ID> is not a child of the sequence`）で失敗する。
     /// `on_exhausted` を辿って同じ子に戻ったときは、`WorkflowError::Validation`
     /// （`loop_guard on_exhausted chain depth exceeded`）で失敗する。
     pub fn route(
@@ -1004,7 +1064,9 @@ impl ResolvedSequenceSpec {
         started: &std::collections::HashMap<NodeDefinitionId, u32>,
     ) -> Result<RouteDecision, WorkflowError> {
         let Some(child) = self.child(from_child) else {
-            return Ok(RouteDecision::Completed);
+            return Err(WorkflowError::invalid_state(format!(
+                "definition {from_child} is not a child of the sequence"
+            )));
         };
         let mut target = child.next.decide(artifact);
         let mut seen = BTreeSet::new();
@@ -1032,11 +1094,13 @@ impl ResolvedSequenceSpec {
 pub enum RouteDecision {
     /// Sequence を終える。その Sequence の Node は、本来の完了条件を満たす。
     Completed,
-    /// この定義の Node を始める。同じ Sequence の子か、どの Sequence と Fanout の子でもない Node である。
+    /// この定義の Node を始める。同じ Sequence の子である。
     TransitionTo(NodeDefinitionId),
 }
 
-/// Sequence の子。
+/// Sequence の子の要素。Node の定義の置き場所である。
+///
+/// 複数の要素が、同じ定義を指せる。1 つの Sequence の children の中では、同じ定義を指す要素は 1 つである。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedSequenceChild {
     /// この子が指す Node の定義。
@@ -1049,12 +1113,16 @@ pub struct ResolvedSequenceChild {
     pub next: ResolvedNext,
     /// この子を始められる回数の上限。
     pub loop_guard: Option<ResolvedLoopGuard>,
+    /// この要素の呼び出しの扱い。Session を指す要素だけが、`Transient` でない `lifetime` を持てる
+    /// （`ResolvedWorkflowDefinition::restore` が確かめる）。
+    pub placement: CallPlacement,
 }
 
 /// 辺の行き先。定義の ID か、Sequence の終わりである。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedTarget {
-    /// 同じ Sequence の子の定義か、どの Sequence と Fanout の子でもない Node の定義。
+    /// 同じ Sequence の子の定義。子であることは、workflow 定義を作るときに確かめる
+    /// （`ResolvedWorkflowDefinition::restore`）。
     Node(NodeDefinitionId),
     /// Sequence を終え、その Sequence の Node を完了させる。
     Exit,

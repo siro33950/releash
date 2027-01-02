@@ -143,7 +143,7 @@ impl AbnormalExitRestartCount {
 /// 新しい NodeExecution を始めるときに、会話を引き継ぐ範囲の中の前の NodeExecution の会話を引き継ぐか、捨てるか。
 ///
 /// NodeExecution を始めるときにだけ使い、記録しない。会話を引き継ぐ範囲は、呼ぶ側の要素の `lifetime` が
-/// 決める（`ResolvedNodeDefinition::conversation_lifetime`）。この指定は、定義が決めないことだけを表す。
+/// 決める（`CallPlacement::lifetime`）。この指定は、定義が決めないことだけを表す。
 /// `lifetime` が `Transient` の呼び出しの NodeExecution では、どちらの指定でも、会話を引き継がない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConversationInheritanceRequest {
@@ -158,8 +158,8 @@ pub enum ConversationInheritanceRequest {
 /// NodeExecution の始まり方。同じ定義の前の NodeExecution の会話の後を継ぐかと、専用の worktree を作るか。
 ///
 /// NodeExecution を始めるときに決めて、開始の事実に記録する。記録した後は変わらず、定義を参照せずに読める。
-/// 会話の後を継ぐかと、worktree は、互いに独立に決まる。どの始まり方でも、専用の worktree を持つ定義の
-/// NodeExecution は、自分のために作る worktree を持つ。後を継ぐ NodeExecution も、相手の worktree を
+/// 会話の後を継ぐかと、worktree は、互いに独立に決まる。どの始まり方でも、`isolated: true` を書いた要素の
+/// 呼び出しの NodeExecution は、自分のために作る worktree を持つ。後を継ぐ NodeExecution も、相手の worktree を
 /// 引き継がない。会話を引き継ぐ呼び出しは、引き継がない呼び出しと同じ決め方の作業場所で動く。
 /// 会話を実際に引き継いだかは、この値では表さない。接続の事実が表す。相手の Session を引き継いだ
 /// NodeExecution は `SessionInherited` を、新しい Session を起動した NodeExecution は `SessionAttached` を持つ。
@@ -168,14 +168,14 @@ pub enum ConversationInheritanceRequest {
 pub enum ConversationInheritance {
     /// 会話を引き継がない呼び出し（`SessionLifetime::Transient`）の NodeExecution。
     Never {
-        /// この NodeExecution のために作る、専用の worktree。専用の worktree を持たない定義では None。
+        /// この NodeExecution のために作る、専用の worktree。`isolated: true` を書いていない要素の呼び出しでは None。
         worktree: Option<super::IsolatedWorktree>,
     },
     /// 会話を引き継ぐ呼び出し（`SessionLifetime::Scoped`、`SessionLifetime::Singleton`）の NodeExecution で、
     /// 新しい会話で始めた。範囲の中に引き継ぐ相手が無かった呼び出しか、前の会話を捨てた attempt である。
     /// 後の NodeExecution は、この NodeExecution より前の会話を引き継がない。
     Fresh {
-        /// この NodeExecution のために作る、専用の worktree。専用の worktree を持たない定義では None。
+        /// この NodeExecution のために作る、専用の worktree。`isolated: true` を書いていない要素の呼び出しでは None。
         worktree: Option<super::IsolatedWorktree>,
     },
     /// 会話を引き継ぐ呼び出しの NodeExecution で、同じ定義の前の NodeExecution `source` の会話の後を継いで始めた。
@@ -185,7 +185,7 @@ pub enum ConversationInheritance {
     Successor {
         /// 後を継ぐ相手。
         source: NodeExecutionId,
-        /// この NodeExecution のために作る、専用の worktree。専用の worktree を持たない定義では None。
+        /// この NodeExecution のために作る、専用の worktree。`isolated: true` を書いていない要素の呼び出しでは None。
         worktree: Option<super::IsolatedWorktree>,
     },
 }
@@ -248,13 +248,13 @@ impl Default for ConversationInheritance {
 }
 
 impl ConversationInheritance {
-    /// この値が、会話を引き継ぐ範囲が `lifetime`（`ResolvedNodeDefinition::conversation_lifetime`）の呼び出しの
-    /// NodeExecution が持てる値かを返す。
+    /// この値が、会話を引き継ぐ範囲が `lifetime` で、要素の `isolated` が `isolated` の呼び出し
+    /// （`CallPlacement`）の NodeExecution が持てる値かを返す。
     ///
     /// 会話を引き継がない `lifetime`（`Transient`）の呼び出しでは `Never` だけ、会話を引き継ぐ `lifetime`
     /// （`Scoped`、`Singleton`）の呼び出しでは `Fresh` と `Successor` だけが持てる。
-    /// `isolated` は、定義が専用の worktree を持つかである。どの始まり方でも、専用の worktree を持つ定義の
-    /// NodeExecution は作る worktree を持ち、持たない定義の NodeExecution は持たない。
+    /// `isolated` は、呼び出しが専用の worktree を持つかである。どの始まり方でも、`isolated` が真の呼び出しの
+    /// NodeExecution は作る worktree を持ち、偽の呼び出しの NodeExecution は持たない。
     /// 後を継ぐ相手が、範囲の中の NodeExecution かは、ここでは確かめない。相手を読める
     /// `ExecutionTree::push_started_node` が決めた値の記録である。
     pub fn conforms_to(&self, lifetime: super::SessionLifetime, isolated: bool) -> bool {
@@ -270,7 +270,7 @@ impl ConversationInheritance {
         }
     }
 
-    /// この NodeExecution のために作る、専用の worktree。専用の worktree を持たない定義では None。
+    /// この NodeExecution のために作る、専用の worktree。`isolated: true` を書いていない要素の呼び出しでは None。
     ///
     /// 起動の準備で作る worktree であり、NodeExecution が自分の worktree として見せる worktree でもある。
     /// Artifact と Node の表の行には、この worktree を載せる。どの始まり方でも、自分が持つ値を返す。

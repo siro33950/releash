@@ -100,14 +100,12 @@ nodes:
 
 ### Node の Interface と children の配線
 
-Node の Interface（`input`、`artifact`）と Node の扱い（`approval`、`isolated`）の field は、kind block の外に書く。kind ごとの設定は、kind block の中に書く。
+Node の Interface（`input`、`artifact`）の field は、kind block の外に書く。kind ごとの設定は、kind block の中に書く。
 
 | field | 意味 |
 | --- | --- |
 | `input` | Node が受け取るパラメータのリスト。文字列は型なし、`- name: Contract` は型あり |
 | `artifact` | Node が産出する Artifact の Contract 名。Session と Command に書く。Sequence / Fanout に書くと `WFS002` になる |
-| `approval` | `true` / `false`。`true` の Node は、本来の完了条件を満たした後に承認を待つ。省略時は `false`。[approval](#approval) を参照 |
-| `isolated` | `true` / `false`。`true` の Node は、新しい worktree で動く。省略時は `false` で、親の実行worktreeを継承する。[isolated](#isolated) を参照 |
 
 `input` と `artifact` は Node の Interface であり、`inputs` は children エントリに置く配線である。本文はパラメータ名を参照し、供給元 Node 名は配線にだけ現れる。
 
@@ -142,7 +140,7 @@ children の `inputs` は `<パラメータ名>: <供給元>` の map である�
 - `item` は本文の特殊名ではない。child の input パラメータへ配線し、そのパラメータ名を本文で参照する。
 - 配線先は child が宣言した input パラメータでなければならない。供給元は `<name>` または `<name>.<field>...` で、参照先の Node と各 field が存在し、Node 供給元は Artifact を産出する必要がある。Sequence は宣言なしに統合 map を産出し、`<sequence>.<child>.<field>...` で child の値を参照できる。
 - child が宣言した input は、すべて `inputs` で配線する。配線の無い input があると `WFR002` になる。input が 1 つだけの child にも、`each` を書いた child にも、例外は無い。
-- Fanout は宣言なしに、child の名前をキーにした Artifact の map を産出し、`<fanout>.<child>.<field>...` で child の値を参照できる。`each` を書いた child の値は、`<fanout>.<child>.<要素の番号>.<field>...` で参照する。合成子の内側にある場合も、`<合成子>.<fanout>.<child>.<field>...` で参照できる。例えば Sequence `outer_seq` の child に Fanout `parallel_checks` があり、その child `check_a` が `passed` field を持つ Artifact を産出する場合、`outer_seq.parallel_checks.check_a.passed` で参照できる。合成子経由で辿る各段の child は Artifact を産出する Node に限る。Command / Fanout / Sequence は常に Artifact を持つが、Session は `artifact` 宣言があるか `isolated: true` の場合に Artifact を持ち、参照の供給元と段にできる。配線 `inputs` と、辺の `check` / `match` は、同じ map を辿る。Fanout 全体を渡す場合は field path なしで配線する（例: `results: full_review_fanout`）。
+- Fanout は宣言なしに、child の名前をキーにした Artifact の map を産出し、`<fanout>.<child>.<field>...` で child の値を参照できる。`each` を書いた child の値は、`<fanout>.<child>.<要素の番号>.<field>...` で参照する。合成子の内側にある場合も、`<合成子>.<fanout>.<child>.<field>...` で参照できる。例えば Sequence `outer_seq` の child に Fanout `parallel_checks` があり、その child `check_a` が `passed` field を持つ Artifact を産出する場合、`outer_seq.parallel_checks.check_a.passed` で参照できる。合成子経由で辿る各段の child は Artifact を産出する Node に限る。Command / Fanout / Sequence は常に Artifact を持つが、Session は `artifact` 宣言があるか、子の要素に `isolated: true` を書いた場合に Artifact を持ち、参照の供給元と段にできる。配線 `inputs` と、辺の `check` / `match` は、同じ map を辿る。Fanout 全体を渡す場合は field path なしで配線する（例: `results: full_review_fanout`）。
 - 同じ名前が Sequence の兄弟 Node と Sequence 自身の input パラメータの両方に一致する配線は曖昧なので拒否される。その child 自身の Artifact を供給元にした配線も拒否される。`request` と `item` は予約供給元名であり、Node の input パラメータ名には使えない。`request` に field は無い。`item` は、`each` を書いた Fanout の child の `inputs` でだけ使え、`item.<field>...` で要素の field を参照できる。
 
 配線 `inputs`、Command の `env`、`each`、辺の `check` / `match` の field path は `.` で区切り、各段は先頭が ASCII 英数字、以降が ASCII 英数字・`-`・`_` である。書く場所によらず、同じ規則に従う。規則に合わない段は `WFN001` になる。参照文字列の前後に空白を含めることはできない。段数に上限はない。起点に Contract がある参照は、各段を Object の `properties` に沿って load 時に解決する。存在しない field と、Object でない値から field を引く段は、Error Diagnostic `WFR001` になる。中間 Object の field は `required` でなくてもよく、array の要素 Contract を経由して次の段を解決しない。型なし input パラメータを起点とする field path は、load 時に Contract 検査を行わず、実行時の Object 値を各段に沿って引く。末端の型は、`check`、`match`、`each` と、`item` を受ける型付き input で確かめる。配線の供給元の型が配線先の input の Contract と合うかは、`item` のほかは確かめない。
@@ -172,10 +170,16 @@ Node は `nodes` の直下に書く。エントリの map に書けるのは、�
 | `next` | 必須 | 書けない | 辺。[辺](#辺) を参照 |
 | `loop_guard` | 書ける | 書けない | エントリを始められる回数の上限。[辺](#辺) を参照 |
 | `each` | 書けない | 書ける | 要素ごとに child を動かす配列の参照。[Fanout](#fanout) を参照 |
+| `approval` | 書ける | 書ける | `true` なら呼び出しの完了に承認を求める。[approval](#approval) を参照 |
+| `isolated` | 書ける | 書ける | `true` なら専用の worktree で動かす。[isolated](#isolated) を参照 |
 
 表に無い field と、その合成子の子に書けない field は `WFS002` になる。`next` の無い Sequence の子は `WFS003` になる。Sequence の子は `next` が必須なので、map の形で書く。
 
-合成子の `children` は非空でなければならず、カタログ参照は存在する Node を指す必要がある。同じ Node を同じ合成子から複数回参照すると `WFN003`、複数の合成子の child として共有すると `WFR001` になる。root の `main` は別の合成子の child にできない。
+`approval` と `isolated` は `true` か `false` で指定する。省略は `false` と同じである。boolean 以外の値は `WFS004`、Node の宣言や Lua の Node builder に指定すると `WFS002` になる。
+
+合成子の `children` は非空でなければならず、カタログ参照は存在する Node を指す必要がある。同じ Node を複数の Sequence や Fanout の子にできる。呼び出すたびにその置き場所の要素の指定に従い、親ごとに子の Artifact を集める。同じ `children` に同じ名前を 2 回書くと `WFN003` になる。
+
+`children` を辿って自分に戻る Node があると `WFR001` になる。`main` から届く Node の子に `main` を書くと循環する。届かない Node の子に `main` を書いても、循環しなければ誤りにならない。
 
 ### Sequence
 
@@ -287,7 +291,7 @@ materialize_requirements:
     - context
 ```
 
-Command は kind block `command` の中に、コマンドの文字列を `run`、環境変数を `env` として書く。`input`、`artifact`、`approval`、`isolated` は kind block の外に書く。
+Command は kind block `command` の中に、コマンドの文字列を `run`、環境変数を `env` として書く。`input`、`artifact` は kind block の外に書く。
 
 `artifact` を宣言する Command は、stdout 全体に対応する JSON を出力する。
 
@@ -321,7 +325,6 @@ review:
         - facets/knowledge/releash-review.md
         - facets/instructions/review-diff.md
   artifact: review_verdict
-  approval: true
 ```
 
 - `provider`: 必須。`claude` または `codex`。
@@ -344,11 +347,11 @@ review:
 
 `read-only` では provider CLI の判定方式が異なる。claude の `plan` は完了時の `releash workflow output submit` を拒否するため、Session Node は自動では完了しない。完了させる場合は人間が provider 側で権限を変更する。codex の `read-only` は同じ完了提出を拒否しない。
 
-`approval` が `false`（省略時を含む）の Session は、同一 Node attempt の Submit と provider Stop の二信号が揃ったときに完了する。順序は問わず、一方だけでは完了しない。`approval: true` を書くと二信号が揃った後に WaitingApproval となり、人間の Approve で完了する。
+Session の呼び出しは、子の要素の `approval` が `false`（省略時を含む）なら、同一 Node attempt の Submit と provider Stop の二信号が揃ったときに完了する。順序は問わず、一方だけでは完了しない。子の要素に `approval: true` を書くと二信号が揃った後に WaitingApproval となり、人間の Approve で完了する。
 
 ### approval
 
-`approval` は全4種の Node に書ける boolean である。`true` の Node は、本来の完了条件を満たした後に WaitingApproval となり、人間が承認するまで完了を保留する。`false`（省略時を含む）の Node は、本来の完了条件を満たした時点で完了する。boolean 以外の値は `WFS004` になる。
+Sequence と Fanout の子の要素に `approval` を書く。どの種類の Node でも、`true` を指定した呼び出しは本来の完了条件を満たした後に WaitingApproval となり、人の承認を待つ。同じ Node でも、`false` を指定したか省略した呼び出しは、本来の完了条件を満たした時点で完了する。
 
 | Node | `approval: false`（省略時を含む） | `approval: true` |
 | --- | --- | --- |
@@ -389,9 +392,7 @@ children:
       next: exit
 ```
 
-- 行き先を書く所（`next`、`pass`、`fail`、`cases` の値、`default`、`loop_guard` の `on_exhausted`）には、同じ Sequence の child の Node、どの Sequence と Fanout の child でもない Node、`exit` を書ける。`nodes` に無い名前と、別の Sequence か Fanout の child の Node は `WFR001` になる。`exit` は `request` と同じく engine が用意する名前で、Node 名には使えない。
-- どの Sequence と Fanout の child でもない Node を行き先にすると、進行はその Node を、その Sequence の中で動かす。その Node が完了すると Sequence は終わる。その Node は children のエントリを持たないので、`inputs`、`next`、`loop_guard` を持たない。その Node が `input` を宣言すると `WFR002` になる。同じ Node を、複数の Sequence から行き先にできる。
-- 行き先が、その Sequence 自身か、その Sequence を含む Sequence のときは、その Sequence の中で、行き先の Sequence がもう一度始まる。`loop_guard` の回数は Sequence の実行ごとに数えるので、中で始まった実行は 0 から数える。この繰り返しを止めるのは、`exit` へ進む分岐である。
+- 行き先を書く所（`next`、`pass`、`fail`、`cases` の値、`default`、`loop_guard` の `on_exhausted`）には、同じ `children` に名前がある Node か `exit` を書く。その Sequence 自身やそれを含む Sequence など、同じ `children` に無い名前は `WFR001` になる。`exit` は `request` と同じく engine が用意する名前で、Node 名には使えない。
 - `check` と `match` は、配線と同じ `<Node>.<field>...` の形で書き、そのエントリの Node の Artifact だけを指せる。ほかの Node の Artifact を指す参照は `WFR001` になる。
 - `check` に書けるのは、boolean の field を 1 つ指す参照だけである。参照でない値は `WFS004`、boolean でない field を指す参照は `WFR001` になる。
 - `match` の指す field は、string の enum でなければならない。`cases` のキーには enum の値だけを使う。enum でない field を指す参照と、enum の値に無いキーは `WFR001` になる。
@@ -399,9 +400,8 @@ children:
 - `check` と `match` の指す field は、`required` でなくてよい。値が無いときの行き先は、`fail` と `default` が決める。
 - Artifact を宣言しない Session child の field では分岐できない。Command の予約結果 `ok` は宣言なしで使える。Sequence を child とするエントリでは、統合 map の `<sequence>.<child>.<field>...` で分岐できる（例: `review_scan.check_full_review_threads.has_open_threads`）。Fanout を child とするエントリでは、`<fanout>.<child>.<field>...` で分岐できる。
 - `loop_guard` は辺ではなく、エントリの field として `max_iterations` と `on_exhausted` を書く。エントリの開始の回数が `max_iterations` に達していると、進行はそのエントリの代わりに `on_exhausted` へ進む。`max_iterations` は1以上で、1未満は `WFS004` になる。`loop_guard` は任意で、辺が cycle を作る Sequence でも書かなくてよい。
-- 動かす child が 0 件の Fanout（`each` を書いた child しか無く、どの配列も空の Fanout）は、Session も Command も待たずに完了する。Session も Command も始まらないまま、この完了が 1,000 回続いた後に、動かす child が 0 件の Fanout がもう 1 つ完了しようとすると、進行は失敗する。Session か Command が 1 つ始まると、回数は 0 に戻る。`approval: true` の Fanout は、承認を待って完了するので、この回数に数えない。これは定義の検査ではなく、定義は Error にならない。
-- children を通じて自分自身を含む Sequence か Fanout は、`WFR001` になる。
-- 全 Node は `main` から children と行き先を辿って到達可能でなければならない。到達できない Node は `WFR001` になる。Sequence の先頭のエントリから `next` と `on_exhausted` を辿って到達できない child は、誤りにしない。
+- 動かす child が 0 件の Fanout（`each` を書いた child しか無く、どの配列も空の Fanout）は、Session も Command も待たずに完了する。Session も Command も始まらないまま、この完了が 1,000 回続いた後に、動かす child が 0 件の Fanout がもう 1 つ完了しようとすると、進行は失敗する。Session か Command が 1 つ始まると、回数は 0 に戻る。子の要素に `approval: true` を書いた Fanout の呼び出しは、承認を待って完了するので、この回数に数えない。これは定義の検査ではなく、定義は Error にならない。
+- YAML で `main` から届かない Node は実行されない。届かないこと自体は誤りにならないが、宣言は届く Node と同じ検査を受ける。Sequence の先頭のエントリから `next` と `on_exhausted` を辿って到達できない child は、誤りにしない。
 - 比較・計算・配列集約の式言語はない。Command または Session が routing 用 boolean / enum を Artifact にする。
 
 ### Contract / schemas
@@ -446,16 +446,16 @@ kind block の中と、`next`、`loop_guard`、`prompts` の中にだけ書く f
 
 ### isolated
 
-`isolated` は全4種の Node に書ける boolean である。`false`（省略時を含む）の Node は、その Node を子として扱う実行の worktree を継承する。boolean 以外の値は `WFS004` になる。
+Sequence と Fanout の子の要素に `isolated` を書く。`false` を指定するか省略すると、その呼び出しは親の実行の worktree で動く。
 
-`isolated: true` を書くと、サーバは NodeExecution の attempt ごとに、親 worktree の HEAD から新しい branch と worktree を作る。
-会話を引き継ぐ Session も、`isolated: true` なら今回の呼び出しのために作る新しい worktree で動き、それ以外は今回の親の worktree で動く。
+子の要素に `isolated: true` を書くと、サーバは NodeExecution の attempt ごとに、親 worktree の HEAD から新しい branch と worktree を作る。
+会話を引き継ぐ Session も、今回の呼び出しの要素の指定に従う。
 
-Sequence / Fanout に `isolated: true` を書くと children 全員がその1つの worktreeで動き、Fanout の child Node に書くと実行ごとに独立する。入れ子の `isolated: true` は直近の隔離 worktreeから分岐する。
+Sequence や Fanout の呼び出しを隔離すると、子はその worktree を引き継ぐ。子の要素にも `isolated: true` を書くと、直近の隔離 worktree からその子の呼び出しごとに新しい worktree を作る。
 
-engine は隔離 Node の Artifact に `worktree: { branch, path }` を合成する。`artifact` 宣言のない隔離 Session もこのキーだけを持つ Artifact を産出するため、Sequence の map に現れ、Fanout の map の値は `null` にならない。合成子自身の `worktree` は children の map と同じ階層に入る。配線と辺の参照は `worktree.branch` / `worktree.path` を string として解決できる。たとえば `seq.work.worktree.path` で隔離 child の pathを参照できる。
+engine は隔離した呼び出しの Artifact に `worktree: { branch, path }` を合成する。`artifact` 宣言のない Session も、隔離した場合はこのキーだけを持つ Artifact を産出するため、Sequence の map に現れ、Fanout の map の値は `null` にならない。合成子自身の `worktree` は children の map と同じ階層に入る。配線と辺の参照は `worktree.branch` / `worktree.path` を string として解決できる。例えば `seq.work.worktree.path` は、`seq` の子 `work` の要素に `isolated: true` を書いたときだけ解決できる。書いていない場合は `WFR001` になる。
 
-`worktree` は Artifact の予約キーでもあり、全 Node で Artifact Contract の直下への再宣言を拒否する。Node の `isolated` の値によらない。branch/path は Artifact 産出前から Node の詳細、API、CLI に表示され、失敗後にも保持される。生成失敗は事実として記録し、Node の状態は Running のまま保つ。Session / Command の起動失敗には上記の自動再起動を適用する。engine は成果の統合や worktree・branch の削除を行わない。
+`worktree` は Artifact の予約キーでもあり、全 Node で Artifact Contract の直下への再宣言を拒否する。子の要素の `isolated` の値によらない。branch/path は Artifact 産出前から Node の詳細、API、CLI に表示され、失敗後にも保持される。生成失敗は事実として記録し、Node の状態は Running のまま保つ。Session / Command の起動失敗には上記の自動再起動を適用する。engine は成果の統合や worktree・branch の削除を行わない。
 
 ## Lua
 
@@ -472,12 +472,11 @@ local implement = r.session{
     properties = { approved = r.schema.boolean() },
     required = { "approved" },
   },
-  approval = true,
 }
 
 local main = r.sequence{
   children = {
-    r.child{ node = implement, next = r.exit },
+    r.child{ node = implement, approval = true, next = r.exit },
   },
 }
 
@@ -491,11 +490,11 @@ return r.workflow{
 
 | API | 戻り値 |
 | --- | --- |
-| `r.command{ name?, run, env?, artifact?, input?, approval?, isolated? }` | Node |
-| `r.session{ name?, provider, model?, permission?, prompts?, artifact?, input?, approval?, isolated? }` | Node |
-| `r.fanout{ name?, children, input?, approval?, isolated? }` | Node |
-| `r.sequence{ name?, children, input?, approval?, isolated? }` | Node |
-| `r.child{ node, inputs?, lifetime?, each?, next?, loop_guard? }` | Child |
+| `r.command{ name?, run, env?, artifact?, input? }` | Node |
+| `r.session{ name?, provider, model?, permission?, prompts?, artifact?, input? }` | Node |
+| `r.fanout{ name?, children, input? }` | Node |
+| `r.sequence{ name?, children, input? }` | Node |
+| `r.child{ node, inputs?, lifetime?, each?, next?, loop_guard?, approval?, isolated? }` | Child |
 | `r.input(name, contract?)` | Input |
 | `r.request` / `r.item` | Source |
 | `r.exit` | Exit（行き先に指定する。Sequence を終える） |
@@ -504,11 +503,13 @@ return r.workflow{
 | `r.schema.string{ enum? }` / `boolean()` / `integer()` / `number()` | Schema |
 | `r.workflow{ description, main }` | Workflow |
 
-Lua は、YAML と同じものを同じ名前で書く。handle は参照にだけ使い、決まった候補から選ぶ値は YAML と同じ値で書く。`provider` は文字列 `"claude"` / `"codex"`、`approval` と `isolated` は `true` / `false` である。
+Lua は、YAML と同じものを同じ名前で書く。handle は参照にだけ使い、決まった候補から選ぶ値は YAML と同じ値で書く。`provider` は文字列 `"claude"` / `"codex"`、`r.child` の `approval` と `isolated` は `true` / `false` である。
+
+`main` から `r.child` を辿って届く Node だけを定義に含める。同じ Node の値を複数の親の `r.child` に渡しても、宣言は 1 つである。
 
 `prompts` は `system` / `user` を持つ table である。どちらにも、[ファイルのパス](#session-に渡すファイルの参照) の文字列のリストを渡す。
 
-辺は、`r.child` の `next` に、YAML と同じ名前の table で書く。行き先には Node か `r.exit` を渡す。`check` と `match` には、その child の Node から辿った Artifact field を渡す。`loop_guard` も `r.child` に書く。`next` と `loop_guard` を書けるのは Sequence の child だけで、Sequence の child では `next` が必須である。
+辺は、`r.child` の `next` に、YAML と同じ名前の table で書く。行き先には同じ `children` の Node か `r.exit` を渡す。`check` と `match` には、その child の Node から辿った Artifact field を渡す。`loop_guard` も `r.child` に書く。`next` と `loop_guard` を書けるのは Sequence の child だけで、Sequence の child では `next` が必須である。
 
 ```lua
 r.child{ node = tested, next = { check = tested.clean, pass = reporter, fail = conductor } }

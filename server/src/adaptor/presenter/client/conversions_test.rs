@@ -493,29 +493,30 @@ mod workflow_definition {
     use crate::domain::workflow as domain;
 
     #[test]
-    fn test_完了要求の転送_承認を往復し指定がなければ省略する() {
+    fn test_定義の転送_子ごとに承認と隔離を往復する() {
         // Given
-        let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml("name: test\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, approval: true}").unwrap();
-        let approval = serde_json::json!(true);
-        for (node, expected) in [
-            (domain::NodeDefinition::default(), None),
-            (
-                domain::NodeDefinition {
-                    approval: true,
-                    ..Default::default()
-                },
-                Some(&approval),
-            ),
-            (
-                workflow.node_by_name("main").unwrap().clone(),
-                Some(&approval),
-            ),
-        ] {
+        let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+            r#"name: test
+description: test
+nodes:
+  main: {sequence: {children: [{a: {approval: true, next: b}}, {b: {isolated: true, next: exit}}]}}
+  parallel: {fanout: {children: [{a: {approval: true}}, {b: {isolated: true}}]}}
+  a: {command: {run: echo}}
+  b: {session: {provider: codex}}"#,
+        )
+        .unwrap();
+        for (name, kind) in [("main", "sequence"), ("parallel", "fanout")] {
+            let node = workflow.node_by_name(name).unwrap().clone();
             // When
             let dto = wire::NodeDefinitionDto::try_from(node).unwrap();
             let value = wire::from_message("releash.client.v1.NodeDefinitionDto", &dto).unwrap();
             // Then
-            assert_eq!(value.get("approval"), expected);
+            assert_eq!(value.get("approval"), None);
+            assert_eq!(value.get("isolated"), None);
+            assert_eq!(
+                value[kind]["children"],
+                serde_json::json!([{"name":"a","approval":true},{"name":"b","isolated":true}])
+            );
             assert_eq!(
                 wire::from_message(
                     "releash.client.v1.NodeDefinitionDto",
@@ -653,6 +654,8 @@ nodes:
         // Given
         let literal = domain::FanoutSpec {
             children: vec![domain::FanoutChild {
+                approval: false,
+                isolated: false,
                 name: "review".into(),
                 inputs: vec![],
                 each: None,
@@ -674,6 +677,8 @@ nodes:
             children: ["review-opus", "review-gpt"]
                 .into_iter()
                 .map(|name| domain::FanoutChild {
+                    approval: false,
+                    isolated: false,
                     name: name.into(),
                     inputs: vec![],
                     each: Some(domain::ValueRef::new("threads")),

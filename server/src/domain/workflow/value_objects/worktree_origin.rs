@@ -42,7 +42,8 @@ impl IsolatedWorktree {
     }
 }
 
-/// Node が、親の worktree を使うか、新しい worktree で動くか。定義の `isolated` の値から作る。
+/// 呼び出しが、親の実行の worktree を使うか、新しい worktree で動くか。呼び出しの要素の `isolated` の値
+/// （`CallPlacement::isolated`）から作る。
 #[derive(Debug, Clone, Copy)]
 pub struct WorktreeInheritance {
     isolated: bool,

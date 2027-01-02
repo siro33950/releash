@@ -144,7 +144,11 @@ fn fanout_node(name: &str, children: Vec<SequenceChild>) -> NodeDefinition {
         kind: NodeKind::Fanout(FanoutSpec {
             children: children
                 .into_iter()
-                .map(|c| crate::domain::workflow::FanoutChild::reference(c.name))
+                .map(|c| crate::domain::workflow::FanoutChild {
+                    approval: c.approval,
+                    isolated: c.isolated,
+                    ..crate::domain::workflow::FanoutChild::reference(c.name)
+                })
                 .collect(),
         }),
         ..NodeDefinition::default()
@@ -279,6 +283,8 @@ fn test_完了済みsession_nodeはworkflowと単独の両方で後続stopをact
                     "root",
                     vec![
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "main".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -288,6 +294,8 @@ fn test_完了済みsession_nodeはworkflowと単独の両方で後続stopをact
                             ),
                         },
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "pending".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -599,8 +607,19 @@ impl FactLog {
         let mode = self
             .definition
             .as_ref()
-            .and_then(|workflow| workflow.node(&definition_id))
-            .is_some_and(|node| node.isolated);
+            .and_then(|workflow| {
+                let record = self
+                    .records
+                    .iter()
+                    .find(|r| r.meta.node_execution_id == parent.parent_id)?;
+                let NodeFact::Started(start) = &record.fact else {
+                    return None;
+                };
+                workflow
+                    .node(&start.definition_id)?
+                    .child_placement(workflow.node(&definition_id)?, parent.fanout_slot())
+            })
+            .is_some_and(|placement| placement.options.isolated);
         let repository_root = self.records.first().and_then(|record| match &record.fact {
             NodeFact::Started(start) => start.root.as_ref()?.repository_root.as_deref(),
             _ => None,
@@ -1185,6 +1204,8 @@ mod sequence_tests {
                     "main",
                     vec![
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "a".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -1194,6 +1215,8 @@ mod sequence_tests {
                             ),
                         },
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "b".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -1285,6 +1308,8 @@ mod sequence_tests {
         let main = sequence_node(
             "main",
             vec![crate::domain::workflow::SequenceChild {
+                approval: false,
+                isolated: false,
                 name: "make_plan".into(),
                 inputs: vec![],
                 lifetime: None,
@@ -1369,6 +1394,8 @@ mod sequence_tests {
             "main",
             vec![
                 crate::domain::workflow::SequenceChild {
+                    approval: false,
+                    isolated: false,
                     name: "make_plan".into(),
                     inputs: vec![],
                     lifetime: None,
@@ -1378,6 +1405,8 @@ mod sequence_tests {
                     )),
                 },
                 SequenceChild {
+                    approval: false,
+                    isolated: false,
                     name: "judge".to_string(),
                     inputs: vec![(
                         "plan".to_string(),
@@ -1610,6 +1639,8 @@ mod fanout_tests {
                 "fan",
                 vec![
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "first".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -1619,6 +1650,8 @@ mod fanout_tests {
                         ),
                     },
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "second".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -1629,7 +1662,7 @@ mod fanout_tests {
                     },
                 ],
             );
-            fan.isolated = true;
+
             if let NodeKind::Fanout(spec) = &mut fan.kind {
                 for child in &mut spec.children {
                     child.each = items
@@ -1644,6 +1677,8 @@ mod fanout_tests {
                     fanout_node(
                         "main",
                         vec![crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: true,
                             name: "fan".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -1661,6 +1696,9 @@ mod fanout_tests {
             };
             if items.is_some() {
                 definition.nodes[0]=crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture::seeded_sequence("fan");
+                if let NodeKind::Sequence(seq) = &mut definition.nodes[0].kind {
+                    seq.children[1].isolated = true;
+                }
                 definition.nodes[1]
                     .input
                     .push(crate::domain::workflow::InputParam {
@@ -1799,6 +1837,8 @@ mod fanout_tests {
                     "fan",
                     vec![
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "x".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -1808,6 +1848,8 @@ mod fanout_tests {
                             ),
                         },
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "y".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -1821,6 +1863,8 @@ mod fanout_tests {
                 sequence_node(
                     "main",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "fan".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -1892,6 +1936,8 @@ mod fanout_tests {
                     "fan",
                     vec![
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "worker".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -1901,6 +1947,8 @@ mod fanout_tests {
                             ),
                         },
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "worker".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -1914,6 +1962,8 @@ mod fanout_tests {
                 sequence_node(
                     "main",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "fan".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -1986,6 +2036,8 @@ mod fanout_tests {
                     "fan",
                     vec![
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "x".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -1995,6 +2047,8 @@ mod fanout_tests {
                             ),
                         },
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "y".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -2008,6 +2062,8 @@ mod fanout_tests {
                 sequence_node(
                     "main",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "fan".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -2084,16 +2140,17 @@ mod approval_tests {
     #[test]
     fn test_承認付きcommand_正常終了を承認待ちへ再生し承認事実で完了する() {
         // Given
-        let mut command = command_leaf("reviewed");
-        command.approval = true;
+        let mut definition = approval_definition();
+        definition.nodes[0] = command_leaf("reviewed");
         let mut log = FactLog::new();
-        let node = meta(TREE, None, "reviewed", NodeKindName::Command, 1);
         log.push(
+            meta("parent", None, "main", NodeKindName::Sequence, 1),
+            started_root(workflow_root(definition)),
+        );
+        let node = meta(TREE, Some("parent"), "reviewed", NodeKindName::Command, 1);
+        log.push_child(
             node.clone(),
-            started_root(workflow_root(workflow_definition(
-                vec![command],
-                "reviewed",
-            ))),
+            ExecutionParentRef::sequence_child(test_execution_id("parent")),
         );
         log.push(node.clone(), exited(0));
 
@@ -2130,14 +2187,15 @@ mod approval_tests {
     }
 
     fn approval_definition() -> WorkflowDefinitionContent {
-        let mut reviewed = session_leaf("reviewed");
-        reviewed.approval = true;
+        let reviewed = session_leaf("reviewed");
         workflow_definition(
             vec![
                 reviewed,
                 sequence_node(
                     "main",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: true,
+                        isolated: false,
                         name: "reviewed".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -2274,6 +2332,8 @@ mod failure_tests {
                 sequence_node(
                     "main",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "c".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -2682,11 +2742,12 @@ mod input_validation_tests {
 #[test]
 fn test_隔離成果選択_同名slotは開始順と完了順によらず最後に提出した成果を選ぶ() {
     // Given
-    let mut work = codex_session("work");
-    work.isolated = true;
+    let work = codex_session("work");
     let mut main = fanout_node(
         "main",
         vec![crate::domain::workflow::SequenceChild {
+            approval: false,
+            isolated: true,
             name: "work".into(),
             inputs: vec![],
             lifetime: None,
@@ -2979,6 +3040,8 @@ fn test_終端復元_読める定義では終端前に完了した葉の状態�
                         "main",
                         vec![
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "command".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -2988,6 +3051,8 @@ fn test_終端復元_読める定義では終端前に完了した葉の状態�
                                 ),
                             },
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "session".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -2997,6 +3062,8 @@ fn test_終端復元_読める定義では終端前に完了した葉の状態�
                                 ),
                             },
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "pending".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -3300,8 +3367,7 @@ fn test_事実復元_定義なしでも承認事実の完了時刻と提出属�
 
     let mut log = FactLog::new();
     let root = meta("root", None, "main", NodeKindName::Session, 1);
-    let mut definition = session_leaf("main");
-    definition.approval = true;
+    let definition = session_leaf("main");
     log.push(
         root.clone(),
         started_root(workflow_root(workflow_definition(vec![definition], "main"))),
@@ -3411,10 +3477,7 @@ fn test_事実復元_承認待ちからのretry事実で旧attemptを終了す�
 fn test_終端復元_読める定義の承認条件と全node公開情報を維持する() {
     // Given
     for approval in [false, true] {
-        let mut work = session_leaf("work");
-        if approval {
-            work.approval = true;
-        }
+        let work = session_leaf("work");
         let mut log = FactLog::new();
         let root = meta("root", None, "main", NodeKindName::Fanout, 1);
         let child = meta("child", Some("root"), "work", NodeKindName::Session, 1);
@@ -3425,6 +3488,8 @@ fn test_終端復元_読める定義の承認条件と全node公開情報を維�
                     fanout_node(
                         "main",
                         vec![crate::domain::workflow::SequenceChild {
+                            approval,
+                            isolated: false,
                             name: "work".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -3506,6 +3571,8 @@ fn test_実行木archive_rootの事実で子sessionもarchiveされrestoreでは
                 sequence_node(
                     "root",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "child".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3603,6 +3670,8 @@ fn plan_sequence_log(explicit_terminal: bool) -> FactLog {
         "main",
         vec![
             crate::domain::workflow::SequenceChild {
+                approval: false,
+                isolated: false,
                 name: "make_plan".into(),
                 inputs: vec![],
                 lifetime: None,
@@ -3612,6 +3681,8 @@ fn plan_sequence_log(explicit_terminal: bool) -> FactLog {
                 )),
             },
             crate::domain::workflow::SequenceChild {
+                approval: false,
+                isolated: false,
                 name: "review".into(),
                 inputs: vec![],
                 lifetime: None,
@@ -3913,6 +3984,8 @@ fn test_異常終了の復元_各attemptの再起動回数に応じて待機し�
                 sequence_node(
                     "main",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "work".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3999,6 +4072,8 @@ fn test_異常終了_sessionを引き継いだnodeもアーカイブ後は復元
                 sequence_node(
                     "main",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "work".into(),
                         inputs: vec![],
                         lifetime: Some(SessionLifetime::Singleton),

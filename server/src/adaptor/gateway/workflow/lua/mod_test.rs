@@ -860,12 +860,11 @@ local inspect = r.command{
   run = "echo inspect",
   artifact = result,
   input = { r.input("request_text") },
-  approval=true,
 }
 return r.workflow{
   description = "Review",
   main = r.sequence{ children = {
-    r.child{ node = inspect,next=r.exit, inputs = { request_text = r.request } },
+    r.child{ node = inspect,approval=true,next=r.exit, inputs = { request_text = r.request } },
   } },
 }
 "#,
@@ -888,13 +887,13 @@ nodes:
     sequence:
       children:
         - inspect:
+            approval: true
             next: exit
             inputs: {request_text: request}
   inspect:
     command: {run: echo inspect}
     artifact: result
     input: [request_text]
-    approval: true
 "#,
         )
         .unwrap();

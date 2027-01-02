@@ -91,6 +91,7 @@ fn tree_with_session_root() -> ExecutionTree {
         None,
         NodeExecutionId::new("root".into()).unwrap(),
         Default::default(),
+        Some(Default::default()),
         1.0,
     )
     .unwrap();
@@ -142,6 +143,7 @@ fn test_単独session_node完了事実は子nodeで拒否される() {
         None,
         NodeExecutionId::new("root".into()).unwrap(),
         Default::default(),
+        Some(Default::default()),
         1.0,
     )
     .unwrap();
@@ -159,6 +161,7 @@ fn test_単独session_node完了事実は子nodeで拒否される() {
         ))),
         NodeExecutionId::new("child".into()).unwrap(),
         Default::default(),
+        Some(Default::default()),
         1.0,
     )
     .unwrap();
@@ -411,6 +414,8 @@ fn test_sequenceの成果_通って成果を産出した子だけをmapに統合
                     "main",
                     vec![
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "part".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -420,6 +425,8 @@ fn test_sequenceの成果_通って成果を産出した子だけをmapに統合
                             ),
                         },
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "report".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -435,12 +442,16 @@ fn test_sequenceの成果_通って成果を産出した子だけをmapに統合
                     kind: NodeKind::Sequence(SequenceSpec {
                         children: vec![
                             SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 next: crate::domain::workflow::Next::To(
                                     crate::domain::workflow::Target::Node("z".into()),
                                 ),
                                 lifetime: None,
                                 loop_guard: None,
                                 ..crate::domain::workflow::SequenceChild {
+                                    approval: false,
+                                    isolated: false,
                                     name: "a".into(),
                                     inputs: vec![],
                                     lifetime: None,
@@ -451,12 +462,16 @@ fn test_sequenceの成果_通って成果を産出した子だけをmapに統合
                                 }
                             },
                             SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 next: Next::Check {
                                     check: ValueRef::new("z.visit_skipped"),
                                     pass: Target::Node("skipped".into()),
                                     fail: Target::Node("silent".into()),
                                 },
                                 ..crate::domain::workflow::SequenceChild {
+                                    approval: false,
+                                    isolated: false,
                                     name: "z".into(),
                                     inputs: vec![],
                                     lifetime: None,
@@ -467,6 +482,8 @@ fn test_sequenceの成果_通って成果を産出した子だけをmapに統合
                                 }
                             },
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "skipped".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -476,6 +493,8 @@ fn test_sequenceの成果_通って成果を産出した子だけをmapに統合
                                 ),
                             },
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "silent".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -589,6 +608,8 @@ fn test_sequenceの成果_成果を持たない子だけなら空mapで完了す
                 fixture::sequence(
                     "main",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "silent".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -641,6 +662,8 @@ fn test_sequenceの成果_後方辺で再訪した子は最後の成果だけを
                     "main",
                     vec![
                         SequenceChild {
+                            approval: false,
+                            isolated: false,
                             loop_guard: Some(crate::domain::workflow::LoopGuard {
                                 max_iterations: 2.try_into().unwrap(),
                                 on_exhausted: crate::domain::workflow::Target::Node(
@@ -651,6 +674,8 @@ fn test_sequenceの成果_後方辺で再訪した子は最後の成果だけを
                                 crate::domain::workflow::Target::Node("repeat".into()),
                             ),
                             ..crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "repeat".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -661,6 +686,8 @@ fn test_sequenceの成果_後方辺で再訪した子は最後の成果だけを
                             }
                         },
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "silent".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -1001,6 +1028,7 @@ fn test_fanoutの成果_replayのpush順が異なっても展開座標から同�
                     child_index,
                 )),
                 Default::default(),
+                None,
                 2.0,
             )
             .unwrap();
@@ -1116,7 +1144,7 @@ fn test_承認対象検証_承認要求未宣言ならapprovalの不足を示す
     assert_eq!(
         error,
         crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-            "node does not declare approval: true".to_string()
+            "child does not declare approval: true".to_string()
         )
     );
 }
@@ -1137,6 +1165,8 @@ fn test_completion要求_全node種別で本来の完了条件後に承認を待
         }),
         NodeKind::Sequence(SequenceSpec {
             children: vec![crate::domain::workflow::SequenceChild {
+                approval: false,
+                isolated: false,
                 name: "leaf".into(),
                 inputs: vec![],
                 lifetime: None,
@@ -1146,13 +1176,16 @@ fn test_completion要求_全node種別で本来の完了条件後に承認を待
         }),
     ] {
         for require_approval in [false, true] {
-            let mut root = named_node("main", kind.clone());
-            root.approval = require_approval;
+            let root = named_node("main", kind.clone());
             let mut nodes = vec![root];
             if kind.name().is_composite_kind() {
                 nodes.push(named_node("leaf", test_command("true")));
             }
-            let mut execution = execution(test_workflow("completion", nodes));
+            let mut execution = execution(fixture::placed(
+                test_workflow("completion", nodes),
+                require_approval,
+                false,
+            ));
             let mut new_id = id_source();
             // When
             let leaf = next_leaf(
@@ -1172,7 +1205,10 @@ fn test_completion要求_全node種別で本来の完了条件後に承認を待
                     NodeCompletionHandshakeDecision::AwaitingSignal
                 );
                 assert_eq!(
-                    execution.node_executions()[0].status,
+                    execution
+                        .node_execution(&leaf.node_execution_id)
+                        .unwrap()
+                        .status,
                     RuntimeNodeExecutionStatus::Running
                 );
                 execution.record_node_completion_signal(
@@ -1201,7 +1237,10 @@ fn test_completion要求_全node種別で本来の完了条件後に承認を待
                 applied.facts
             } else if leaf.node_name == "main" {
                 let disposition = workflow_transition::decide_completion_disposition(
-                    execution.workflow.as_ref().unwrap().entry_node().unwrap(),
+                    execution
+                        .node_execution(&leaf.node_execution_id)
+                        .unwrap()
+                        .placement,
                 );
                 if require_approval {
                     assert_eq!(
@@ -1460,9 +1499,12 @@ fn test_session再開_動いているnodeは会話が残れば再開し無けれ
         ),
         Err(SessionResumeRejection::Unrecoverable)
     );
-    let mut node = fixture::codex_session("main");
-    node.isolated = true;
-    let mut tree = execution(fixture::workflow("isolated", vec![node]));
+    let node = fixture::codex_session("main");
+    let mut tree = execution(fixture::placed(
+        fixture::workflow("isolated", vec![node]),
+        false,
+        true,
+    ));
     tree.runtime.repository_root = Some("/repo".into());
     tree.runtime.worktree_path = "/repo".into();
     let leaf = next_leaf(
@@ -1628,6 +1670,7 @@ pub(crate) mod tests {
         // Given
         use crate::domain::workflow::*;
         let child = |name: &str, each: Option<&str>| ResolvedFanoutChild {
+            options: Default::default(),
             node: new_definition_id(),
             name: name.into(),
             inputs: vec![],
@@ -1746,6 +1789,7 @@ pub(crate) mod tests {
                         None,
                         NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
                         Default::default(),
+                        Some(Default::default()),
                         10.0,
                     )
                     .unwrap();
@@ -1835,6 +1879,7 @@ pub(crate) mod tests {
                     None,
                     NodeExecutionId::new(id.to_string()).unwrap(),
                     Default::default(),
+                    Some(Default::default()),
                     10.0,
                 )
                 .unwrap();
@@ -1884,6 +1929,7 @@ pub(crate) mod tests {
                 None,
                 NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
                 Default::default(),
+                Some(Default::default()),
                 10.0,
             )
             .unwrap();
@@ -1918,6 +1964,7 @@ pub(crate) mod tests {
                 None,
                 NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
                 Default::default(),
+                Some(Default::default()),
                 10.0,
             )
             .unwrap();
@@ -2005,6 +2052,7 @@ pub(crate) mod tests {
                 None,
                 NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
                 Default::default(),
+                Some(Default::default()),
                 10.0,
             )
             .unwrap();
@@ -2065,12 +2113,16 @@ pub(crate) mod tests {
                         "main",
                         vec![
                             SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 next: Next::Match {
                                     on: ValueRef::new("implement.verdict"),
                                     cases: [("ready".into(), Target::Node("done".into()))].into(),
                                     default: Target::Exit,
                                 },
                                 ..crate::domain::workflow::SequenceChild {
+                                    approval: false,
+                                    isolated: false,
                                     name: "implement".into(),
                                     inputs: vec![],
                                     lifetime: None,
@@ -2081,6 +2133,8 @@ pub(crate) mod tests {
                                 }
                             },
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "done".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -2108,6 +2162,7 @@ pub(crate) mod tests {
                 1,
                 None,
                 Default::default(),
+                None,
                 9.0,
             )
             .unwrap();
@@ -2125,6 +2180,7 @@ pub(crate) mod tests {
                     "main-1",
                 ))),
                 Default::default(),
+                None,
                 10.0,
             )
             .unwrap();
@@ -2171,6 +2227,7 @@ pub(crate) mod tests {
                 None,
                 NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
                 Default::default(),
+                Some(Default::default()),
                 10.0,
             )
             .unwrap();
@@ -2272,7 +2329,6 @@ pub(crate) mod tests {
                                 )],
                             },
                         ),
-                        approval: true,
                         ..Default::default()
                     },
                     crate::domain::workflow::NodeDefinition {
@@ -2297,6 +2353,13 @@ pub(crate) mod tests {
                 1,
                 None,
                 Default::default(),
+                Some(crate::domain::workflow::CallPlacement {
+                    options: crate::domain::workflow::PlacementOptions {
+                        approval: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
                 10.0,
             )
             .unwrap();
@@ -2316,6 +2379,7 @@ pub(crate) mod tests {
                     0,
                 )),
                 Default::default(),
+                None,
                 10.0,
             )
             .unwrap();
@@ -2379,6 +2443,8 @@ pub(crate) mod tests {
                         "main",
                         vec![
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "implement".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -2388,6 +2454,8 @@ pub(crate) mod tests {
                                 ),
                             },
                             crate::domain::workflow::SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "verify".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -2415,6 +2483,7 @@ pub(crate) mod tests {
                 1,
                 None,
                 Default::default(),
+                None,
                 9.0,
             )
             .unwrap();
@@ -2432,6 +2501,7 @@ pub(crate) mod tests {
                     "main-1",
                 ))),
                 Default::default(),
+                None,
                 10.0,
             )
             .unwrap();
@@ -2486,7 +2556,6 @@ pub(crate) mod tests {
     fn approval_target_requires_an_exact_attempt_when_fanout_names_are_ambiguous() {
         let mut execution = tree_execution(vec![NodeDefinition {
             name: "main".into(),
-            approval: true,
             ..Default::default()
         }]);
         for (id, child_index) in [("child-1", 0), ("child-2", 1)] {
@@ -2508,6 +2577,13 @@ pub(crate) mod tests {
                     )),
                     NodeExecutionId::new(id.to_string()).unwrap(),
                     Default::default(),
+                    Some(crate::domain::workflow::CallPlacement {
+                        options: crate::domain::workflow::PlacementOptions {
+                            approval: true,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
                     10.0,
                 )
                 .unwrap();
@@ -2547,6 +2623,7 @@ pub(crate) mod tests {
                 None,
                 NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
                 Default::default(),
+                Some(Default::default()),
                 10.0,
             )
             .unwrap();
@@ -2665,6 +2742,7 @@ pub(crate) mod tests {
                 None,
                 NodeExecutionId::new("session-root".to_string()).unwrap(),
                 Default::default(),
+                Some(Default::default()),
                 10.0,
             )
             .unwrap();
@@ -2718,6 +2796,7 @@ pub(crate) mod tests {
                 None,
                 NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
                 Default::default(),
+                Some(Default::default()),
                 10.0,
             )
             .unwrap();
@@ -2767,6 +2846,7 @@ pub(crate) mod tests {
                 None,
                 NodeExecutionId::new("node-execution-2".to_string()).unwrap(),
                 Default::default(),
+                Some(Default::default()),
                 16.0,
             )
             .unwrap();
@@ -2848,6 +2928,7 @@ pub(crate) mod tests {
                 1,
                 None,
                 Default::default(),
+                None,
                 10.0,
             )
             .unwrap();
@@ -2868,6 +2949,7 @@ pub(crate) mod tests {
                         child_index,
                     )),
                     Default::default(),
+                    None,
                     10.5,
                 )
                 .unwrap();
@@ -2974,6 +3056,7 @@ pub(crate) mod tests {
                 1,
                 None,
                 Default::default(),
+                None,
                 10.0,
             )
             .unwrap();
@@ -2993,6 +3076,7 @@ pub(crate) mod tests {
                     0,
                 )),
                 Default::default(),
+                None,
                 10.5,
             )
             .unwrap();
@@ -3156,6 +3240,8 @@ pub(crate) mod tests {
         .into_iter()
         .collect();
         let mut entry = crate::domain::workflow::SequenceChild {
+            approval: false,
+            isolated: false,
             name: "run".into(),
             inputs: vec![],
             lifetime: None,
@@ -3241,6 +3327,8 @@ pub(crate) mod tests {
                 "main",
                 vec![
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "fan".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3250,6 +3338,8 @@ pub(crate) mod tests {
                         ),
                     },
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "after".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3274,6 +3364,8 @@ pub(crate) mod tests {
                 "part",
                 vec![
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "s1".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3283,6 +3375,8 @@ pub(crate) mod tests {
                         ),
                     },
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "s2".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3384,6 +3478,8 @@ pub(crate) mod tests {
                 "main",
                 vec![
                     crate::domain::workflow::SequenceChild {
+                        approval: true,
+                        isolated: false,
                         name: "part".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3393,6 +3489,8 @@ pub(crate) mod tests {
                         ),
                     },
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "report".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3404,10 +3502,11 @@ pub(crate) mod tests {
                 ],
             ),
             NodeDefinition {
-                approval: true,
                 ..tree_sequence_node(
                     "part",
                     vec![crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "inner".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3481,6 +3580,8 @@ pub(crate) mod tests {
                 "main",
                 vec![
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "part".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3490,6 +3591,8 @@ pub(crate) mod tests {
                         ),
                     },
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "report".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3504,6 +3607,8 @@ pub(crate) mod tests {
                 "part",
                 vec![
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "inner-a".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3513,6 +3618,8 @@ pub(crate) mod tests {
                         ),
                     },
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "inner-b".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3617,6 +3724,8 @@ pub(crate) mod tests {
                 "part",
                 vec![
                     SequenceChild {
+                        approval: false,
+                        isolated: false,
                         lifetime: None,
                         name: "fix".to_string(),
                         inputs: Vec::new(),
@@ -3629,6 +3738,8 @@ pub(crate) mod tests {
                         ),
                     },
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "exit".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3745,6 +3856,8 @@ pub(crate) mod tests {
                 "main",
                 vec![
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "prepare".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3754,6 +3867,8 @@ pub(crate) mod tests {
                         ),
                     },
                     SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "part".to_string(),
                         inputs: vec![(
                             "target".to_string(),
@@ -3775,6 +3890,8 @@ pub(crate) mod tests {
                 ..tree_sequence_node(
                     "part",
                     vec![SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "worker".to_string(),
                         inputs: vec![(
                             "data".to_string(),
@@ -3922,6 +4039,8 @@ pub(crate) mod tests {
                 "main",
                 vec![
                     SequenceChild {
+                        approval: false,
+                        isolated: false,
                         lifetime: None,
                         name: "part".to_string(),
                         inputs: Vec::new(),
@@ -3934,6 +4053,8 @@ pub(crate) mod tests {
                         ),
                     },
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "finish".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -3948,6 +4069,8 @@ pub(crate) mod tests {
                 "part",
                 vec![
                     SequenceChild {
+                        approval: false,
+                        isolated: false,
                         lifetime: None,
                         name: "fix".to_string(),
                         inputs: Vec::new(),
@@ -3960,6 +4083,8 @@ pub(crate) mod tests {
                         ),
                     },
                     crate::domain::workflow::SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "exit".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -4025,6 +4150,7 @@ fn test_command準備_実行環境を記録し終了済みattemptには上書き
         None,
         NodeExecutionId::new("root".into()).unwrap(),
         Default::default(),
+        Some(Default::default()),
         1.0,
     )
     .unwrap();
@@ -4081,7 +4207,7 @@ fn test_command準備_実行環境を記録し終了済みattemptには上書き
 }
 
 #[test]
-fn test_順序合成の成果_子ではない行き先を実行して完了する() {
+fn test_順序合成の成果_同じ親の行き先を実行して完了する() {
     // Given
     let source = {
         use crate::domain::workflow::*;
@@ -4092,6 +4218,8 @@ fn test_順序合成の成果_子ではない行き先を実行して完了す�
                     "main",
                     vec![
                         SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "first".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -4099,7 +4227,9 @@ fn test_順序合成の成果_子ではない行き先を実行して完了す�
                             next: Next::To(Target::Node("target_only".into())),
                         },
                         SequenceChild {
-                            name: "b".into(),
+                            approval: false,
+                            isolated: false,
+                            name: "target_only".into(),
                             inputs: vec![],
                             lifetime: None,
                             loop_guard: None,
@@ -4131,13 +4261,15 @@ fn test_順序合成の成果_子ではない行き先を実行して完了す�
 }
 
 #[test]
-fn test_順序合成_自身への辺で新しい実行を始め内側から順に終了する() {
+fn test_順序合成_共有する子を別の親で始め内側から順に終了する() {
     use crate::domain::workflow::{Next, SequenceChild, Target, ValueRef};
     // Given
     for approval in [false, true] {
         let mut main = fixture::sequence(
             "main",
             vec![SequenceChild {
+                approval: false,
+                isolated: false,
                 name: "a".into(),
                 inputs: vec![],
                 lifetime: None,
@@ -4145,14 +4277,25 @@ fn test_順序合成_自身への辺で新しい実行を始め内側から順�
                 next: Next::Check {
                     check: ValueRef::new("a.done"),
                     pass: Target::Exit,
-                    fail: Target::Node("main".into()),
+                    fail: Target::Node("inner".into()),
                 },
             }],
         );
-        main.approval = approval;
-        let mut tree = execution(fixture::workflow(
-            "recursive",
-            vec![main, fixture::codex_session("a")],
+        let crate::domain::workflow::NodeKind::Sequence(seq) = &mut main.kind else {
+            unreachable!()
+        };
+        let mut leaf = seq.children[0].clone();
+        leaf.next = Next::To(Target::Exit);
+        seq.children.push(SequenceChild {
+            name: "inner".into(),
+            approval,
+            ..leaf.clone()
+        });
+        let inner = fixture::sequence("inner", vec![leaf]);
+        let mut tree = execution(fixture::placed(
+            fixture::workflow("shared", vec![main, inner, fixture::codex_session("a")]),
+            approval,
+            false,
         ));
         let mut ids = id_source();
         let first = next_leaf(
@@ -4232,7 +4375,7 @@ fn test_順序合成_自身への辺で新しい実行を始め内側から順�
         assert_eq!(
             tree.node_executions()
                 .iter()
-                .filter(|n| n.node_name == "main")
+                .filter(|n| n.node_name == "a")
                 .count(),
             2
         );
@@ -4323,14 +4466,17 @@ fn test_再実行_作業場所が無いときは専用の作業場所を作る�
     use crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent;
 
     // Given
-    let mut isolated = fixture::codex_session("main");
-    isolated.isolated = true;
+    let isolated = fixture::codex_session("main");
     for (node, allowed) in [
         (isolated, true),
         (fixture::codex_session("main"), false),
         (fixture::command("main", "true"), false),
     ] {
-        let mut tree = execution(fixture::workflow("retry", vec![node]));
+        let mut tree = execution(fixture::placed(
+            fixture::workflow("retry", vec![node]),
+            false,
+            allowed,
+        ));
         tree.runtime.repository_root = Some("/repo".into());
         tree.runtime.worktree_path = "/repo".into();
         let leaf = next_leaf(
@@ -4349,17 +4495,19 @@ fn test_再実行_作業場所が無いときは専用の作業場所を作る�
 }
 
 #[test]
-fn test_会話の引き継ぎ_同じ親の呼び直しと親の再実行と再帰を区別する() {
+fn test_会話の引き継ぎ_同じ親の呼び直しと親の再実行を区別する() {
     use crate::domain::workflow::{Next, SequenceChild, SessionLifetime::*, Target};
     for (lifetime, expected) in [
-        (None, [false, false, false]),
-        (Some(Transient), [false, false, false]),
-        (Some(Scoped), [true, false, false]),
-        (Some(Singleton), [true, true, true]),
+        (None, [false, false]),
+        (Some(Transient), [false, false]),
+        (Some(Scoped), [true, false]),
+        (Some(Singleton), [true, true]),
     ] {
-        for (route, inherit) in ["agent", "exit", "main"].into_iter().zip(expected) {
+        for (route, inherit) in ["agent", "exit"].into_iter().zip(expected) {
             // Given
             let child = |name: &str, next, lifetime| SequenceChild {
+                approval: false,
+                isolated: false,
                 name: name.into(),
                 next: Next::To(next),
                 inputs: vec![],
@@ -4420,11 +4568,12 @@ fn test_会話の引き継ぎ_同じ親の呼び直しと親の再実行と再�
 fn isolated_successor() -> (ExecutionTree, ExecutionTree, LeafStart, LeafStart) {
     use crate::domain::workflow::value_objects::SessionLifetime;
     use crate::domain::workflow::{Next, SequenceChild, Target};
-    let mut node = fixture::codex_session("agent");
-    node.isolated = true;
+    let node = fixture::codex_session("agent");
     let main = fixture::sequence(
         "main",
         vec![SequenceChild {
+            approval: false,
+            isolated: true,
             name: "agent".into(),
             inputs: vec![],
             next: Next::To(Target::Node("agent".into())),
@@ -4791,8 +4940,8 @@ fn test_隔離した並列実行_呼び出しをまたいでも事実を再生�
         unreachable!()
     };
     seq.children[1].next = Next::To(Target::Node("review_files".into()));
-    let mut fan = each_fanout(&["work"]);
-    fan.isolated = true;
+    let fan = each_fanout(&["work"]);
+    seq.children[1].isolated = true;
     let mut live = execution(fixture::workflow(
         "empty",
         vec![
@@ -4882,6 +5031,8 @@ fn test_空の並列実行_コマンドかセッションが始まると連続�
         after.next = Next::To(Target::Exit);
         after.loop_guard = None;
         seq.children.push(crate::domain::workflow::SequenceChild {
+            approval: false,
+            isolated: false,
             name: "reset".into(),
             inputs: vec![],
             next: Next::To(Target::Node("after".into())),
@@ -5016,13 +5167,26 @@ fn test_並列実行_共有する行き先を各子の実行の中で一度ず�
     let seq = |name, child: &str| {
         fixture::sequence(
             name,
-            vec![SequenceChild {
-                name: child.into(),
-                inputs: vec![],
-                lifetime: None,
-                loop_guard: None,
-                next: Next::To(Target::Node("cleanup".into())),
-            }],
+            vec![
+                SequenceChild {
+                    approval: false,
+                    isolated: false,
+                    name: child.into(),
+                    inputs: vec![],
+                    lifetime: None,
+                    loop_guard: None,
+                    next: Next::To(Target::Node("cleanup".into())),
+                },
+                SequenceChild {
+                    name: "cleanup".into(),
+                    approval: false,
+                    isolated: false,
+                    inputs: vec![],
+                    lifetime: None,
+                    loop_guard: None,
+                    next: Next::To(Target::Exit),
+                },
+            ],
         )
     };
     let mut tree = execution(fixture::workflow(
@@ -5083,12 +5247,16 @@ fn test_並列実行_共有する行き先を各子の実行の中で一度ず�
 #[test]
 fn test_空の並列実行_承認を待つ完了は上限に達していても数えない() {
     // Given
-    let mut fan = each_fanout(&["work"]);
-    fan.approval = true;
+    let fan = each_fanout(&["work"]);
+    let mut main = fixture::seeded_sequence("review_files");
+    let NodeKind::Sequence(seq) = &mut main.kind else {
+        unreachable!()
+    };
+    seq.children[1].approval = true;
     let mut tree = execution(fixture::workflow(
         "approval",
         vec![
-            fixture::seeded_sequence("review_files"),
+            main,
             fixture::command("seed", "true"),
             fan,
             fixture::command("work", "true"),
@@ -5141,12 +5309,12 @@ fn test_空の並列実行_承認を待つ完了は上限に達していても�
 fn test_空の並列実行_隔離準備の途中で別の子が始まってもその後の完了を数える() {
     use crate::domain::workflow::{FanoutChild, ValueRef};
     // Given
-    let mut fan = each_fanout(&["work"]);
-    fan.isolated = true;
+    let fan = each_fanout(&["work"]);
     let mut parallel = fixture::fanout(
         "parallel",
         vec![
             FanoutChild {
+                isolated: true,
                 inputs: vec![("list".into(), ValueRef::new("list"))],
                 ..FanoutChild::reference("review_files")
             },
@@ -5205,4 +5373,324 @@ fn test_空の並列実行_隔離準備の途中で別の子が始まっても�
         );
         assert_eq!(tree.consecutive_empty_fanouts, 1);
     }
+}
+
+#[test]
+fn test_会話の引き継ぎ_別の親のsingletonだけを引き継ぐ() {
+    use crate::domain::workflow::{Next, SequenceChild, SessionLifetime::*, Target};
+    for (previous, current, inherit) in [
+        (Singleton, Singleton, true),
+        (Transient, Singleton, false),
+        (Scoped, Singleton, false),
+        (Scoped, Scoped, false),
+        (Singleton, Scoped, false),
+    ] {
+        // Given
+        let child = |name: &str, lifetime, next| SequenceChild {
+            name: name.into(),
+            lifetime,
+            next: Next::To(next),
+            approval: false,
+            isolated: false,
+            inputs: vec![],
+            loop_guard: None,
+        };
+        let mut tree = execution(fixture::workflow(
+            "shared",
+            vec![
+                fixture::sequence(
+                    "main",
+                    vec![
+                        child("first", None, Target::Node("second".into())),
+                        child("second", None, Target::Exit),
+                    ],
+                ),
+                fixture::sequence("first", vec![child("agent", Some(previous), Target::Exit)]),
+                fixture::sequence("second", vec![child("agent", Some(current), Target::Exit)]),
+                fixture::codex_session("agent"),
+            ],
+        ));
+        let mut ids = id_source();
+        let first = next_leaf(
+            tree.start_root(&mut ids, &mut new_definition_id, 1.)
+                .unwrap()
+                .decision,
+        );
+        tree.attach_node_session(first.node_execution_id(), "shared".into(), 2.)
+            .unwrap();
+        tree.record_node_completion_signal(
+            first.node_execution_id(),
+            NodeCompletionSignal::Submit,
+            3.,
+        );
+        // When
+        let next = next_leaf(
+            tree.record_provider_stop(
+                first.node_execution_id(),
+                conversation_after_stop("shared"),
+                &mut ids,
+                &mut new_definition_id,
+                4.,
+            )
+            .unwrap()
+            .advance
+            .unwrap(),
+        );
+        // Then
+        assert_eq!(
+            tree.inheritance_source(next.node_execution_id())
+                .map(|node| &node.id),
+            inherit.then_some(first.node_execution_id()),
+            "{previous:?} {current:?}"
+        );
+    }
+}
+
+fn sequence_entry(
+    name: &str,
+    next: crate::domain::workflow::Target,
+) -> crate::domain::workflow::SequenceChild {
+    crate::domain::workflow::SequenceChild {
+        name: name.into(),
+        next: crate::domain::workflow::Next::To(next),
+        inputs: vec![],
+        approval: false,
+        isolated: false,
+        lifetime: None,
+        loop_guard: None,
+    }
+}
+
+#[test]
+fn test_共有するcommand_親ごとに隔離と承認を決める() {
+    use crate::domain::workflow::Target;
+    // Given
+    let mut isolated = sequence_entry("job", Target::Exit);
+    isolated.isolated = true;
+    let mut approved = sequence_entry("job", Target::Exit);
+    approved.approval = true;
+    let mut tree = execution(fixture::workflow(
+        "shared",
+        vec![
+            fixture::sequence(
+                "main",
+                vec![
+                    sequence_entry("first", Target::Node("second".into())),
+                    sequence_entry("second", Target::Exit),
+                ],
+            ),
+            fixture::sequence("first", vec![isolated]),
+            fixture::sequence("second", vec![approved]),
+            fixture::command("job", "echo"),
+        ],
+    ));
+    tree.runtime.repository_root = Some("/repo".into());
+    tree.runtime.worktree_path = "/repo".into();
+    let mut ids = id_source();
+    // When
+    let first = next_leaf(
+        tree.start_root(&mut ids, &mut new_definition_id, 1.)
+            .unwrap()
+            .decision,
+    );
+    let mut finish = |leaf: &LeafStart, timestamp| {
+        tree.apply_command_output(
+            leaf.node_execution_id(),
+            "done".into(),
+            WorkflowValue::Object(Default::default()),
+            None,
+            &mut ids,
+            &mut new_definition_id,
+            timestamp,
+        )
+        .unwrap()
+        .advance
+    };
+    let second = next_leaf(finish(&first, 2.).unwrap());
+    let advance = finish(&second, 3.);
+    // Then
+    assert!(advance.is_none());
+    let a = tree.node_execution(first.node_execution_id()).unwrap();
+    let b = tree.node_execution(second.node_execution_id()).unwrap();
+    assert_eq!(a.definition_id, b.definition_id);
+    assert!(a.inheritance.own_worktree().is_some());
+    assert!(b.inheritance.own_worktree().is_none());
+    assert_eq!(a.status, RuntimeNodeExecutionStatus::Completed);
+    assert_eq!(b.status, RuntimeNodeExecutionStatus::WaitingApproval);
+}
+
+#[test]
+fn test_開始と再生_親の子にない定義を拒否する() {
+    // Given
+    let mut tree = execution(fixture::placed(
+        fixture::workflow(
+            "test",
+            vec![
+                fixture::codex_session("main"),
+                fixture::codex_session("outside"),
+            ],
+        ),
+        false,
+        false,
+    ));
+    let mut ids = id_source();
+    tree.start_root(&mut ids, &mut new_definition_id, 1.)
+        .unwrap();
+    let parent = Some(ExecutionParentRef::sequence_child(execution_id_of(
+        &tree, "outer",
+    )));
+    let wf = tree.workflow_definition().unwrap();
+    let node = wf
+        .node(&wf.ids_by_display_name("outside")[0])
+        .unwrap()
+        .clone();
+    let mut facts = Vec::new();
+    // When
+    let start = tree.push_started_node(
+        &node,
+        1,
+        parent.clone(),
+        ids(),
+        ConversationInheritanceRequest::Inherit,
+        2.,
+        &mut facts,
+    );
+    let replay = tree.replay_node_started(
+        &ids(),
+        &node.id,
+        &node.name,
+        node.kind_name(),
+        1,
+        parent,
+        Default::default(),
+        None,
+        2.,
+    );
+    // Then
+    assert_eq!(
+        start.unwrap_err(),
+        WorkflowError::invalid_state(format!(
+            "definition {} is not a child of its parent",
+            node.id
+        ))
+    );
+    assert!(facts.is_empty());
+    assert_eq!(
+        replay.unwrap_err(),
+        "node_started was rejected: DefinitionMismatch"
+    );
+}
+
+#[test]
+fn test_共有する空のfanout_承認を待たない呼び出しだけ数える() {
+    use crate::domain::workflow::Target;
+    // Given
+    let branch = |name: &str, approval| {
+        let mut branch = fixture::seeded_sequence("review_files");
+        branch.name = name.into();
+        let NodeKind::Sequence(seq) = &mut branch.kind else {
+            unreachable!()
+        };
+        seq.children[1].approval = approval;
+        branch
+    };
+    let mut tree = execution(fixture::workflow(
+        "empty",
+        vec![
+            fixture::sequence(
+                "main",
+                vec![
+                    sequence_entry("first", Target::Node("second".into())),
+                    sequence_entry("second", Target::Exit),
+                ],
+            ),
+            branch("first", true),
+            branch("second", false),
+            fixture::command("seed", "echo"),
+            each_fanout(&["work"]),
+            fixture::command("work", "echo"),
+        ],
+    ));
+    let mut ids = id_source();
+    let first = next_leaf(
+        tree.start_root(&mut ids, &mut new_definition_id, 1.)
+            .unwrap()
+            .decision,
+    );
+    // When
+    finish_leaf(&mut tree, &first, Some(fixture::values(0)), &mut ids);
+    let waiting = tree.consecutive_empty_fanouts;
+    let id = execution_id_of(&tree, "review_files");
+    let advance = tree
+        .apply_approval(&id, None, &mut ids, &mut new_definition_id, 4.)
+        .unwrap();
+    let second = next_leaf(advance.decision);
+    finish_leaf(&mut tree, &second, Some(fixture::values(0)), &mut ids);
+    // Then
+    assert_eq!(waiting, 0);
+    assert_eq!(tree.consecutive_empty_fanouts, 1);
+}
+
+#[test]
+fn test_会話の引き継ぎ_間のtransientを飛ばしsingletonを引き継ぐ() {
+    use crate::domain::workflow::{SessionLifetime::*, Target};
+    // Given
+    let branch = |name, lifetime| {
+        let mut child = sequence_entry("agent", Target::Exit);
+        child.lifetime = Some(lifetime);
+        fixture::sequence(name, vec![child])
+    };
+    let mut tree = execution(fixture::workflow(
+        "shared",
+        vec![
+            fixture::sequence(
+                "main",
+                vec![
+                    sequence_entry("first", Target::Node("middle".into())),
+                    sequence_entry("middle", Target::Node("last".into())),
+                    sequence_entry("last", Target::Exit),
+                ],
+            ),
+            branch("first", Singleton),
+            branch("middle", Transient),
+            branch("last", Singleton),
+            fixture::codex_session("agent"),
+        ],
+    ));
+    let mut ids = id_source();
+    let mut leaf = next_leaf(
+        tree.start_root(&mut ids, &mut new_definition_id, 1.)
+            .unwrap()
+            .decision,
+    );
+    let first = leaf.node_execution_id().clone();
+    // When
+    for (session, time) in [("shared", 2.), ("other", 5.)] {
+        tree.attach_node_session(leaf.node_execution_id(), session.into(), time)
+            .unwrap();
+        tree.record_node_completion_signal(
+            leaf.node_execution_id(),
+            NodeCompletionSignal::Submit,
+            time + 1.,
+        );
+        leaf = next_leaf(
+            tree.record_provider_stop(
+                leaf.node_execution_id(),
+                conversation_after_stop(session),
+                &mut ids,
+                &mut new_definition_id,
+                time + 2.,
+            )
+            .unwrap()
+            .advance
+            .unwrap(),
+        );
+    }
+    // Then
+    assert_eq!(
+        tree.inheritance_source(leaf.node_execution_id())
+            .unwrap()
+            .id,
+        first
+    );
 }

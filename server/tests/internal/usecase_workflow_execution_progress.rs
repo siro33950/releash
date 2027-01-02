@@ -2419,7 +2419,7 @@ pub async fn test_記録からの承認_外部writerの完了信号で承認待�
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
         .persist_started(
-            "  main:\n    session: {provider: codex}\n    approval: true\n",
+            "  main: {sequence: {children: [{review: {approval: true, next: exit}}]}}\n  review: {session: {provider: codex}}\n",
             "/repo",
         )
         .await;
@@ -2429,7 +2429,7 @@ pub async fn test_記録からの承認_外部writerの完了信号で承認待�
         .test_load_execution(&snapshot.id)
         .await
         .unwrap();
-    let node = &before.node_executions[0];
+    let node = &before.node_executions[1];
     let meta = stored_meta(&fixture.store, &before.id, node.id.as_str()).await;
     for (meta, fact) in [
         (
@@ -4021,17 +4021,18 @@ pub(crate) mod workflow_host_tests {
     #[tokio::test]
     pub async fn test_command完了_承認要求ありなら承認後に完了し省略時は自動完了する() {
         // Given
-        for parent in [
-            "",
-            "  main:\n    sequence: {children: [{run: {next: exit}}]}\n",
+        for (parent, require_approval) in [
+            ("", false),
+            (
+                "  main:\n    sequence: {children: [{run: {next: exit}}]}\n",
+                false,
+            ),
+            (
+                "  main:\n    sequence: {children: [{run: {approval: true, next: exit}}]}\n",
+                true,
+            ),
         ] {
-            for (completion, exit_code) in [
-                ("", 0),
-                ("", 7),
-                ("    approval: true\n", 0),
-                ("    approval: true\n", 7),
-            ] {
-                let require_approval = !completion.is_empty();
+            for exit_code in [0, 7] {
                 let directory = tempfile::tempdir().unwrap();
                 let store = LocalEventStore::open(LocalEventStoreConfig::production(
                     directory.path().to_path_buf(),
@@ -4049,7 +4050,7 @@ pub(crate) mod workflow_host_tests {
             ));
                 let node_name = if parent.is_empty() { "main" } else { "run" };
                 let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(&format!(
-                    "name: command-completion\ndescription: test\nnodes:\n{parent}  {node_name}:\n    command: {{run: 'true'}}\n{completion}"
+                    "name: command-completion\ndescription: test\nnodes:\n{parent}  {node_name}:\n    command: {{run: 'true'}}\n"
                 ))
                 .unwrap();
                 let worktree_path = directory.path().to_string_lossy().into_owned();
@@ -4331,12 +4332,12 @@ pub(crate) mod workflow_host_tests {
             let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
             let started = fixture
                 .persist_started(
-                    "  main:\n    session: {provider: claude}\n    approval: true\n",
+                    "  main: {sequence: {children: [{review: {approval: true, next: exit}}]}}\n  review: {session: {provider: claude}}\n",
                     "/repo",
                 )
                 .await;
             let execution_id = &started.id;
-            let node = &started.node_executions[0];
+            let node = &started.node_executions[1];
             use crate::usecase_workflow_execution_progress::{facts, stopped, stored_meta};
             let meta = stored_meta(&fixture.store, execution_id, node.id.as_str()).await;
             for (meta, fact) in [
@@ -4369,7 +4370,7 @@ pub(crate) mod workflow_host_tests {
                 .unwrap();
             assert_eq!(*before.state(), RuntimeExecutionState::Running);
             assert_eq!(
-                before.node_executions[0].status,
+                before.node_executions[1].status,
                 NodeExecutionStatus::WaitingApproval
             );
             let host = &fixture.host;
@@ -4441,7 +4442,7 @@ pub(crate) mod workflow_host_tests {
                 .unwrap();
             assert_eq!(*current.state(), expected_state);
             assert_eq!(
-                current.node_executions[0].status,
+                current.node_executions[1].status,
                 if durable {
                     NodeExecutionStatus::Completed
                 } else {
@@ -5031,15 +5032,32 @@ nodes:
                     artifact: None,
                 },
                 input: Vec::new(),
-                approval: completion,
-                isolated: false,
             }];
+            use releashd::test_support::integration::workflow as wf;
+            let mut nodes = nodes;
+            if completion {
+                nodes.push(NodeDefinition {
+                    name: "main".into(),
+                    kind: NodeKind::Sequence(wf::SequenceSpec {
+                        children: vec![wf::SequenceChild {
+                            name: EFFECT_NODE_NAME.into(),
+                            approval: true,
+                            isolated: false,
+                            lifetime: None,
+                            inputs: vec![],
+                            loop_guard: None,
+                            next: wf::Next::To(wf::Target::Exit),
+                        }],
+                    }),
+                    ..Default::default()
+                });
+            }
             let workflow = WorkflowDefinitionContent {
                 name: "runtime-effect-test".to_string(),
                 description: String::new(),
                 schemas: Default::default(),
                 nodes,
-                entry: EFFECT_NODE_NAME.to_string(),
+                entry: if completion { "main" } else { EFFECT_NODE_NAME }.into(),
             };
             let execution_id = host
                 .start(workflow, EFFECT_WORKTREE_PATH, None)
@@ -5122,19 +5140,19 @@ nodes:
                     artifact: None,
                 },
                 input: Vec::new(),
-                approval: false,
-                isolated: false,
             };
-            let workflow = WorkflowDefinitionContent {
-                name: "runtime-effect-order-test".to_string(),
-                description: String::new(),
-                schemas: Default::default(),
-                nodes: vec![
-                    NodeDefinition {
-                        name: "main".to_string(),
-                        kind: NodeKind::Sequence(SequenceSpec {
-                            children: vec![
+            let workflow =
+                WorkflowDefinitionContent {
+                    name: "runtime-effect-order-test".to_string(),
+                    description: String::new(),
+                    schemas: Default::default(),
+                    nodes: vec![
+                        NodeDefinition {
+                            name: "main".to_string(),
+                            kind: NodeKind::Sequence(SequenceSpec {
+                                children: vec![
                                 releashd::test_support::integration::workflow::SequenceChild {
+                                    approval:false, isolated:false,
                                     name: "agent-one".into(),
                                     inputs: vec![],
                                     lifetime: None,
@@ -5146,6 +5164,7 @@ nodes:
                                     ),
                                 },
                                 releashd::test_support::integration::workflow::SequenceChild {
+                                    approval:false, isolated:false,
                                     name: "agent-two".into(),
                                     inputs: vec![],
                                     lifetime: None,
@@ -5155,16 +5174,14 @@ nodes:
                                     ),
                                 },
                             ],
-                        }),
-                        input: Vec::new(),
-                        approval: false,
-                        isolated: false,
-                    },
-                    session_node("agent-one"),
-                    session_node("agent-two"),
-                ],
-                entry: "main".to_string(),
-            };
+                            }),
+                            input: Vec::new(),
+                        },
+                        session_node("agent-one"),
+                        session_node("agent-two"),
+                    ],
+                    entry: "main".to_string(),
+                };
             let execution_id = host
                 .start(workflow, EFFECT_WORKTREE_PATH, None)
                 .await
@@ -5609,8 +5626,6 @@ nodes:
                         artifact: None,
                     },
                     input: Vec::new(),
-                    approval: false,
-                    isolated: false,
                 }],
                 entry: "main".to_string(),
             };
@@ -5846,8 +5861,6 @@ nodes:
                         artifact: None,
                     },
                     input: Vec::new(),
-                    approval: false,
-                    isolated: false,
                 }],
                 entry: "main".to_string(),
             };
@@ -6404,6 +6417,8 @@ nodes:
                         kind: NodeKind::Sequence(SequenceSpec {
                             children: vec![
                                 releashd::test_support::integration::workflow::SequenceChild {
+                                    approval: false,
+                                    isolated: false,
                                     name: "impl".into(),
                                     inputs: vec![],
                                     lifetime: None,
@@ -6415,8 +6430,6 @@ nodes:
                             ],
                         }),
                         input: Vec::new(),
-                        approval: false,
-                        isolated: false,
                     },
                     NodeDefinition {
                         name: "impl".to_string(),
@@ -6430,8 +6443,6 @@ nodes:
                             artifact: None,
                         },
                         input: Vec::new(),
-                        approval: false,
-                        isolated: false,
                     },
                 ],
                 entry: "main".to_string(),

@@ -101,6 +101,7 @@ nodes:
             fail: choose-verify
             pass: plan
       - plan:
+          approval: true
           inputs:
             design: design.summary
             evidence: investigate.summary
@@ -142,10 +143,12 @@ nodes:
             default: unresolved
             match: correctness.result
       - accept:
+          approval: true
           inputs:
             summary: correctness.summary
           next: exit
       - unresolved:
+          approval: true
           next: exit
       - choose-verify:
           inputs:
@@ -227,7 +230,6 @@ nodes:
     input:
     - selected
   plan:
-    approval: true
     artifact: work
     input:
     - goal
@@ -276,7 +278,6 @@ nodes:
         - facets/instructions/builtin-correctness.md
       provider: claude
   accept:
-    approval: true
     command:
       env:
         SUMMARY: summary
@@ -284,7 +285,6 @@ nodes:
     input:
     - summary
   unresolved:
-    approval: true
     command:
       run: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"
   choose-verify:

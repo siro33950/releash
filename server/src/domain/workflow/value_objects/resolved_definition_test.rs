@@ -161,7 +161,7 @@ fn test_分岐_欠損と型違いと一致しない値は失敗側か既定の�
     assert_eq!(choice.decide(Some(&data(V::String("ok".into())))), &next);
 }
 #[test]
-fn test_定義の読み込み_子ではない行き先の定義idに解決する() {
+fn test_定義の読み込み_子ではない行き先を拒否する() {
     use crate::domain::workflow::{Next, SequenceChild, SequenceSpec, Target};
     // Given
     let wf = WorkflowDefinitionContent {
@@ -171,6 +171,8 @@ fn test_定義の読み込み_子ではない行き先の定義idに解決する
                 name: "main".into(),
                 kind: NodeKind::Sequence(SequenceSpec {
                     children: vec![SequenceChild {
+                        approval: false,
+                        isolated: false,
                         name: "step".into(),
                         inputs: vec![],
                         lifetime: None,
@@ -198,15 +200,13 @@ fn test_定義の読み込み_子ではない行き先の定義idに解決する
         id(n)
     });
     // Then
-    let loaded = result.unwrap();
-    let seq = loaded.entry_node().unwrap().sequence().unwrap();
     assert_eq!(
-        seq.route(&id(2), None, &Default::default()).unwrap(),
-        RouteDecision::TransitionTo(id(3))
-    );
-    assert_eq!(
-        seq.route(&id(3), None, &Default::default()).unwrap(),
-        RouteDecision::Completed
+        result.unwrap_err(),
+        WorkflowError::validation(format!(
+            "target {} is not a child of sequence {}",
+            id(3),
+            id(1)
+        ))
     );
 }
 
@@ -217,13 +217,26 @@ fn test_並列実行_共有する行き先を子と要素ごとに複製して�
     let seq = |name: &str, step: &str| NodeDefinition {
         name: name.into(),
         kind: NodeKind::Sequence(SequenceSpec {
-            children: vec![SequenceChild {
-                name: step.into(),
-                inputs: vec![],
-                lifetime: None,
-                loop_guard: None,
-                next: Next::To(Target::Node("cleanup".into())),
-            }],
+            children: vec![
+                SequenceChild {
+                    approval: false,
+                    isolated: false,
+                    name: step.into(),
+                    inputs: vec![],
+                    lifetime: None,
+                    loop_guard: None,
+                    next: Next::To(Target::Node("cleanup".into())),
+                },
+                SequenceChild {
+                    name: "cleanup".into(),
+                    inputs: vec![],
+                    approval: false,
+                    isolated: false,
+                    lifetime: None,
+                    loop_guard: None,
+                    next: Next::To(Target::Exit),
+                },
+            ],
         }),
         ..Default::default()
     };
@@ -298,46 +311,98 @@ fn test_並列実行_共有する行き先を子と要素ごとに複製して�
 }
 
 #[test]
-fn test_定義の復元_sequenceの子ではないsessionの会話引き継ぎを拒否する() {
-    use crate::domain::workflow::SessionLifetime;
-    // Given
-    let workflow = ResolvedWorkflowDefinition::single_session(id(1), ProviderKind::Codex);
-    let mut node = workflow.entry_node().unwrap().clone();
-    let ResolvedNodeKind::Session {
-        conversation_lifetime,
-        ..
-    } = &mut node.kind
-    else {
-        unreachable!()
+fn test_定義の復元_子ではない行き先とcommandの会話引き継ぎを拒否する() {
+    use crate::domain::workflow::{
+        entities::workflow_execution::test_helpers::definition_fixture as fixture, SessionLifetime,
     };
-    *conversation_lifetime = SessionLifetime::Scoped;
-    // When
-    let result = ResolvedWorkflowDefinition::restore(
-        "session".into(),
-        String::new(),
-        BTreeMap::new(),
-        vec![node],
-        id(1),
-        true,
+    // Given
+    let source = fixture::placed(
+        fixture::workflow(
+            "test",
+            vec![
+                fixture::command("main", "true"),
+                fixture::codex_session("outside"),
+            ],
+        ),
+        false,
+        false,
     );
+    let mut ids = (1..).map(id);
+    let loaded = source.load(&mut || ids.next().unwrap()).unwrap();
+    let seq = loaded.entry_node().unwrap().sequence().unwrap();
+    // When
+    let invalid = seq.route(&id(3), None, &Default::default());
     // Then
     assert_eq!(
-        result.unwrap_err(),
-        WorkflowError::validation(format!(
-            "conversation lifetime on a session outside a sequence: {}",
-            id(1)
+        invalid.unwrap_err(),
+        WorkflowError::invalid_state(format!(
+            "definition {} is not a child of the sequence",
+            id(3)
         ))
     );
+    for invalid in 0..4 {
+        // Given
+        let mut nodes: Vec<_> = loaded.nodes().into_iter().cloned().collect();
+        let ResolvedNodeKind::Sequence(seq) = &mut nodes[0].kind else {
+            unreachable!()
+        };
+        let child = &mut seq.children[0];
+        let target = ResolvedTarget::Node(id(3));
+        match invalid {
+            0 => {
+                child.next = ResolvedNext::Check {
+                    field: FieldPath::new(["ok"]),
+                    pass: ResolvedTarget::Exit,
+                    fail: target,
+                }
+            }
+            1 => {
+                child.next = ResolvedNext::Match {
+                    field: FieldPath::new(["state"]),
+                    cases: [("done".into(), target)].into(),
+                    default: ResolvedTarget::Exit,
+                }
+            }
+            2 => {
+                child.loop_guard = Some(ResolvedLoopGuard {
+                    max_iterations: 1.try_into().unwrap(),
+                    on_exhausted: target,
+                })
+            }
+            _ => child.placement.lifetime = SessionLifetime::Scoped,
+        }
+        // When
+        let result = ResolvedWorkflowDefinition::restore(
+            "test".into(),
+            String::new(),
+            BTreeMap::new(),
+            nodes,
+            id(1),
+            true,
+        );
+        // Then
+        let reason = if invalid == 3 {
+            format!(
+                "conversation lifetime on a child that is not a session: {}",
+                id(2)
+            )
+        } else {
+            format!("target {} is not a child of sequence {}", id(3), id(1))
+        };
+        assert_eq!(result.unwrap_err(), WorkflowError::validation(reason));
+    }
 }
 
 #[test]
-fn test_会話の範囲_複数の要素が同じ名前を指すときは省略も含めて最初の値を使う() {
+fn test_会話の範囲_同じsessionを呼ぶ要素ごとに範囲を保つ() {
     use crate::domain::workflow::{
         entities::workflow_execution::test_helpers::definition_fixture as fixture, Next,
         SequenceChild, SessionLifetime, Target,
     };
     // Given
     let child = |name: &str, lifetime| SequenceChild {
+        approval: false,
+        isolated: false,
         name: name.into(),
         inputs: vec![],
         next: Next::To(Target::Exit),
@@ -351,7 +416,6 @@ fn test_会話の範囲_複数の要素が同じ名前を指すときは省略�
                 "main",
                 vec![
                     child("plan", None),
-                    child("plan", Some(SessionLifetime::Scoped)),
                     child("implement", Some(SessionLifetime::Scoped)),
                 ],
             ),
@@ -369,20 +433,24 @@ fn test_会話の範囲_複数の要素が同じ名前を指すときは省略�
         ],
     );
     // When
-    let lifetimes = workflow.call_lifetimes();
+    let mut ids = (1..).map(id);
+    let loaded = workflow.load(&mut || ids.next().unwrap()).unwrap();
     // Then
-    assert_eq!(
-        lifetimes,
-        BTreeMap::from([
-            ("plan", SessionLifetime::Transient),
-            ("implement", SessionLifetime::Scoped),
-            ("review", SessionLifetime::Singleton),
-        ])
-    );
+    let placement = |parent, child| {
+        loaded
+            .node(&id(parent))
+            .unwrap()
+            .child_placement(loaded.node(&id(child)).unwrap(), None)
+            .unwrap()
+            .lifetime
+    };
+    assert_eq!(placement(1, 3), SessionLifetime::Transient);
+    assert_eq!(placement(1, 4), SessionLifetime::Scoped);
+    assert_eq!(placement(2, 4), SessionLifetime::Singleton);
 }
 
 #[test]
-fn test_展開した定義の復元_scopedのsessionだけが残り親のsequenceが欠けた記録を拒否する() {
+fn test_展開した定義の復元_要素を持つsequenceの会話の範囲を復元する() {
     use crate::domain::workflow::{
         entities::workflow_execution::test_helpers::definition_fixture as fixture, Next,
         SequenceChild, SessionLifetime, Target,
@@ -402,6 +470,8 @@ fn test_展開した定義の復元_scopedのsessionだけが残り親のsequenc
             fixture::sequence(
                 "branch",
                 vec![SequenceChild {
+                    approval: false,
+                    isolated: false,
                     name: "agent".into(),
                     lifetime: Some(SessionLifetime::Scoped),
                     inputs: vec![],
@@ -424,13 +494,85 @@ fn test_展開した定義の復元_scopedのsessionだけが残り親のsequenc
         .find(|record| record.source == agent_id)
         .unwrap();
     // When
-    let result = loaded.with_restored_item_definitions(std::slice::from_ref(agent));
+    let replay = loaded.with_restored_item_definitions(&records).unwrap();
     // Then
+    let parent = replay
+        .node(&replay.ids_by_display_name("branch#0")[0])
+        .unwrap();
     assert_eq!(
-        result.unwrap_err(),
-        WorkflowError::validation(format!(
-            "conversation lifetime on a session outside a sequence: {}",
-            agent.id
-        ))
+        parent
+            .child_placement(replay.node(&agent.id).unwrap(), None)
+            .unwrap()
+            .lifetime,
+        SessionLifetime::Scoped
     );
+}
+
+#[test]
+fn test_遷移先_上限に達した子だけを辿り循環を拒む() {
+    // Given
+    let child = |number, other| ResolvedSequenceChild {
+        node: id(number),
+        name: format!("step{number}"),
+        inputs: vec![],
+        placement: Default::default(),
+        next: ResolvedNext::To(ResolvedTarget::Node(id(number))),
+        loop_guard: Some(ResolvedLoopGuard {
+            max_iterations: 1.try_into().unwrap(),
+            on_exhausted: ResolvedTarget::Node(id(other)),
+        }),
+    };
+    let seq = ResolvedSequenceSpec {
+        children: vec![child(1, 2), child(2, 1)],
+    };
+    // When
+    let next = seq.route(&id(1), None, &[(id(1), 1)].into());
+    let cycle = seq.route(&id(1), None, &[(id(1), 1), (id(2), 1)].into());
+    // Then
+    assert_eq!(next.unwrap(), RouteDecision::TransitionTo(id(2)));
+    assert_eq!(
+        cycle.unwrap_err(),
+        WorkflowError::validation("loop_guard on_exhausted chain depth exceeded")
+    );
+}
+
+#[test]
+fn test_並列の子の指定_位置と定義が一致する場合だけ返す() {
+    use crate::domain::workflow::{
+        entities::workflow_execution::test_helpers::definition_fixture as fixture, FanoutSlot,
+    };
+    // Given
+    let source = fixture::workflow(
+        "parallel",
+        vec![
+            fixture::fanout(
+                "main",
+                vec![
+                    FanoutChild {
+                        approval: true,
+                        ..FanoutChild::reference("first")
+                    },
+                    FanoutChild::reference("second"),
+                ],
+            ),
+            fixture::codex_session("first"),
+            fixture::codex_session("second"),
+        ],
+    );
+    let mut ids = (1..).map(id);
+    let workflow = source.load(&mut || ids.next().unwrap()).unwrap();
+    let parent = workflow.entry_node().unwrap();
+    let first = workflow.node(&id(2)).unwrap();
+    let slot = |child_index| {
+        Some(FanoutSlot {
+            item_index: None,
+            child_index,
+        })
+    };
+    // When
+    let valid = parent.child_placement(first, slot(0));
+    let invalid = [None, slot(1), slot(2)].map(|pos| parent.child_placement(first, pos));
+    // Then
+    assert!(valid.unwrap().options.approval);
+    assert_eq!(invalid, [None; 3]);
 }

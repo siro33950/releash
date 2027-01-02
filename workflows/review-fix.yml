@@ -38,6 +38,7 @@ nodes:
     sequence:
       children:
       - decide:
+          approval: true
           inputs:
             goal: request
           lifetime: scoped
@@ -66,15 +67,16 @@ nodes:
             default: unresolved
             match: verify.result
       - accept:
+          approval: true
           inputs:
             summary: verify.summary
           next: exit
       - unresolved:
+          approval: true
           next: exit
       - finish:
           next: exit
   decide:
-    approval: true
     artifact: decision
     input:
     - goal
@@ -108,7 +110,6 @@ nodes:
         - facets/instructions/builtin-review-verify.md
       provider: claude
   accept:
-    approval: true
     command:
       env:
         SUMMARY: summary
@@ -116,7 +117,6 @@ nodes:
     input:
     - summary
   unresolved:
-    approval: true
     command:
       run: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"
   finish:

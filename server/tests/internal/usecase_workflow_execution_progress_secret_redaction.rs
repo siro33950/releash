@@ -76,9 +76,9 @@ pub async fn test_workflowの秘匿_設定取得失敗でも表示とartifactと
         // Given
         let execution_id = fixture
             .start(
-                "  main:
+                "  main: {sequence: {children: [{review: {approval: true, next: exit}}]}}
+  review:
     session: {provider: codex, prompts: {user: [facets/instructions/policy-confirmation.md]}}
-    approval: true
     artifact: result
 schemas:
   result:
@@ -97,7 +97,7 @@ schemas:
         let node = snapshot
             .node_executions
             .iter()
-            .find(|node| node.node_name == "main")
+            .find(|node| node.node_name == "review")
             .unwrap();
         let control = &fixture.host.runtime;
 

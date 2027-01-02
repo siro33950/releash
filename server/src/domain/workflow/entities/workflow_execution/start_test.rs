@@ -114,6 +114,8 @@ fn test_本文の割当_親とfanoutの各子に三種類を割り当てknowledg
                 kind: NodeKind::Sequence(SequenceSpec {
                     children: vec![
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "lead".into(),
                             inputs: vec![],
                             lifetime: None,
@@ -123,6 +125,8 @@ fn test_本文の割当_親とfanoutの各子に三種類を割り当てknowledg
                             ),
                         },
                         crate::domain::workflow::SequenceChild {
+                            approval: false,
+                            isolated: false,
                             name: "par".into(),
                             inputs: vec![],
                             lifetime: None,

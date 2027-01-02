@@ -47,10 +47,12 @@ nodes:
             default: unresolved
             match: verify.result
       - accept:
+          approval: true
           inputs:
             summary: verify.summary
           next: exit
       - unresolved:
+          approval: true
           next: exit
   implement:
     artifact: report
@@ -76,7 +78,6 @@ nodes:
         - facets/instructions/builtin-verify.md
       provider: claude
   accept:
-    approval: true
     command:
       env:
         SUMMARY: summary
@@ -84,6 +85,5 @@ nodes:
     input:
     - summary
   unresolved:
-    approval: true
     command:
       run: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"

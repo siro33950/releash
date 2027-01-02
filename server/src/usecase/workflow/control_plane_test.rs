@@ -7,12 +7,16 @@ use crate::usecase::workflow::test_helpers::startup::{progress, FailedStartup};
 #[test]
 fn test_自動承認_承認待ちになった実行だけを対象にする() {
     // Given
-    let mut main = definition_fixture::codex_session("main");
-    main.approval = true;
-    let mut tree = execution_from_definition(definition_fixture::workflow("wf", vec![main]));
+    let main = definition_fixture::codex_session("main");
+
+    let mut tree = execution_from_definition(definition_fixture::placed(
+        definition_fixture::workflow("wf", vec![main]),
+        true,
+        false,
+    ));
     tree.start_root(&mut id_source(), &mut definition_id_source(), 1.0)
         .unwrap();
-    let node = tree.node_executions()[0].id.clone();
+    let node = tree.node_executions()[1].id.clone();
     assert!(auto_approval_request(&tree).is_none());
     // When
     tree.mark_node_waiting_approval(&node, 2.0);
@@ -67,9 +71,11 @@ async fn test_セッションの再開と再試行_親の隔離作業場所を�
     use wf::entities::workflow_execution::{test_helpers::prepared_for_node, ExecutionTreeRestore};
     for retry in [false, true] {
         // Given
-        let mut main = definition_fixture::sequence(
+        let main = definition_fixture::sequence(
             "main",
             vec![wf::SequenceChild {
+                approval: false,
+                isolated: false,
                 name: "work".into(),
                 inputs: vec![],
                 lifetime: None,
@@ -77,15 +83,19 @@ async fn test_セッションの再開と再試行_親の隔離作業場所を�
                 next: crate::domain::workflow::Next::To(crate::domain::workflow::Target::Exit),
             }],
         );
-        main.isolated = true;
+
         let mut agent = definition_fixture::codex_session("work");
         let wf::NodeKind::Session { spec, .. } = &mut agent.kind else {
             unreachable!()
         };
         spec.prompts.user = vec!["implement".into()];
-        let workflow = definition_fixture::workflow("wf", vec![main, agent])
-            .load(&mut definition_id_source())
-            .unwrap();
+        let workflow = definition_fixture::placed(
+            definition_fixture::workflow("wf", vec![main, agent]),
+            false,
+            true,
+        )
+        .load(&mut definition_id_source())
+        .unwrap();
         let mut restore = ExecutionTreeRestore::started(TREE.into(), workflow);
         restore.worktree_path = "/repo".into();
         restore.repository_root = Some("/repo".into());
@@ -93,7 +103,7 @@ async fn test_セッションの再開と再試行_親の隔離作業場所を�
         let mut ids = id_source();
         tree.start_root(&mut ids, &mut definition_id_source(), 1.)
             .unwrap();
-        let root = tree.node_executions[0].id.clone();
+        let root = tree.node_executions[1].id.clone();
         let applied = tree
             .start_prepared_composite_if_preparable(
                 &root,
@@ -107,7 +117,7 @@ async fn test_セッションの再開と再試行_親の隔離作業場所を�
             unreachable!()
         };
         let node = tree.node_executions.last().unwrap().id.clone();
-        let parent = tree.node_executions[0]
+        let parent = tree.node_executions[1]
             .inheritance
             .own_worktree()
             .unwrap()

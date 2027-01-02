@@ -54,9 +54,10 @@ pub use value_objects::{
     WorktreeInheritance, WorktreeInventoryEntry, NODE_STATUS_COMPLETED,
 };
 pub use value_objects::{
-    DefinitionErrorKind, DiagnosticKind, FanoutChild, FanoutExpansion, ItemDefinitionRecord,
-    LoopGuard, NameSite, NameViolation, Next, ResolvedFanoutChild, ResolvedLoopGuard, ResolvedNext,
-    ResolvedSequenceChild, ResolvedTarget, RouteDecision, SequenceChild, Target, ValueRef,
+    CallPlacement, DefinitionErrorKind, DiagnosticKind, FanoutChild, FanoutExpansion,
+    ItemDefinitionRecord, LoopGuard, NameSite, NameViolation, Next, PlacementOptions,
+    ResolvedFanoutChild, ResolvedLoopGuard, ResolvedNext, ResolvedSequenceChild, ResolvedTarget,
+    RouteDecision, SequenceChild, Target, ValueRef,
 };
 
 pub use value_objects::{

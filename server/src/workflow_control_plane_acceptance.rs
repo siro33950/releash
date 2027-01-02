@@ -166,8 +166,31 @@ enum NodeExecutionStatusResponse {
 }
 
 struct AcceptanceWorkflowDefinitionResolver;
+fn acceptance_nodes(agent: NodeDefinition, approval: bool) -> Vec<NodeDefinition> {
+    if !approval {
+        return vec![agent];
+    }
+    vec![
+        NodeDefinition {
+            name: "main".into(),
+            kind: NodeKind::Sequence(SequenceSpec {
+                children: vec![SequenceChild {
+                    name: agent.name.clone(),
+                    approval,
+                    isolated: false,
+                    inputs: vec![],
+                    lifetime: None,
+                    loop_guard: None,
+                    next: Next::To(Target::Exit),
+                }],
+            }),
+            ..Default::default()
+        },
+        agent,
+    ]
+}
 
-fn acceptance_session_node(name: &str, provider: ProviderKind, completion: bool) -> NodeDefinition {
+fn acceptance_session_node(name: &str, provider: ProviderKind) -> NodeDefinition {
     NodeDefinition {
         name: name.to_string(),
         kind: NodeKind::Session {
@@ -183,8 +206,6 @@ fn acceptance_session_node(name: &str, provider: ProviderKind, completion: bool)
             artifact: None,
         },
         input: Vec::new(),
-        approval: completion,
-        isolated: false,
     }
 }
 
@@ -249,15 +270,15 @@ impl AcceptanceWorkflowDefinitionResolver {
                 value_objects::{SessionLifetime, ValueRef},
                 InputParam, SequenceSpec,
             };
-            let mut agent = acceptance_session_node("agent", ProviderKind::Claude, false);
-            if workflow_name == "isolated-retry-agent" {
-                agent.isolated = true;
-            }
+            let mut agent = acceptance_session_node("agent", ProviderKind::Claude);
+
             agent.input.push(InputParam {
                 name: "context".into(),
                 contract: None,
             });
             let mut child = SequenceChild {
+                approval: false,
+                isolated: workflow_name == "isolated-retry-agent",
                 name: "agent".into(),
                 inputs: vec![],
                 lifetime: None,
@@ -293,16 +314,20 @@ impl AcceptanceWorkflowDefinitionResolver {
             let mut nodes = vec![NodeDefinition {
                 name: "fanout".to_string(),
                 kind: NodeKind::Fanout(FanoutSpec {
-                    children: child_names.iter().map(FanoutChild::reference).collect(),
+                    children: child_names
+                        .iter()
+                        .map(|name| FanoutChild {
+                            approval: true,
+                            ..FanoutChild::reference(name)
+                        })
+                        .collect(),
                 }),
                 input: Vec::new(),
-                approval: false,
-                isolated: false,
             }];
             nodes.extend(
                 child_names
                     .iter()
-                    .map(|name| acceptance_session_node(name, ProviderKind::Claude, true)),
+                    .map(|name| acceptance_session_node(name, ProviderKind::Claude)),
             );
             return Ok(WorkflowDefinitionContent {
                 name: workflow_name.to_string(),
@@ -327,16 +352,20 @@ impl AcceptanceWorkflowDefinitionResolver {
                         name: "fanout".to_string(),
                         kind: NodeKind::Fanout(FanoutSpec {
                             children: vec![
-                                FanoutChild::reference("review-a"),
-                                FanoutChild::reference("review-b"),
+                                FanoutChild {
+                                    approval: true,
+                                    ..FanoutChild::reference("review-a")
+                                },
+                                FanoutChild {
+                                    approval: true,
+                                    ..FanoutChild::reference("review-b")
+                                },
                             ],
                         }),
                         input: Vec::new(),
-                        approval: false,
-                        isolated: false,
                     },
-                    acceptance_session_node("review-a", provider, true),
-                    acceptance_session_node("review-b", provider, true),
+                    acceptance_session_node("review-a", provider),
+                    acceptance_session_node("review-b", provider),
                 ],
                 entry: "fanout".to_string(),
             });
@@ -353,7 +382,7 @@ impl AcceptanceWorkflowDefinitionResolver {
                 workflow_name,
                 APPROVAL_ARTIFACT_CLAUDE_WORKFLOW | APPROVAL_ARTIFACT_CODEX_WORKFLOW
             );
-            let mut node = acceptance_session_node("agent", provider, completion);
+            let mut node = acceptance_session_node("agent", provider);
             let NodeKind::Session { artifact, .. } = &mut node.kind else {
                 unreachable!()
             };
@@ -372,8 +401,8 @@ impl AcceptanceWorkflowDefinitionResolver {
                 )]
                 .into_iter()
                 .collect(),
-                nodes: vec![node],
-                entry: "agent".to_string(),
+                nodes: acceptance_nodes(node, completion),
+                entry: if completion { "main" } else { "agent" }.into(),
             });
         }
         let (provider, completion, chained) = match workflow_name {
@@ -397,6 +426,8 @@ impl AcceptanceWorkflowDefinitionResolver {
                     kind: NodeKind::Sequence(SequenceSpec {
                         children: vec![
                             SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "agent-first".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -404,6 +435,8 @@ impl AcceptanceWorkflowDefinitionResolver {
                                 next: Next::To(Target::Node("agent-second".into())),
                             },
                             SequenceChild {
+                                approval: false,
+                                isolated: false,
                                 name: "agent-second".into(),
                                 inputs: vec![],
                                 lifetime: None,
@@ -413,14 +446,12 @@ impl AcceptanceWorkflowDefinitionResolver {
                         ],
                     }),
                     input: Vec::new(),
-                    approval: false,
-                    isolated: false,
                 },
-                acceptance_session_node("agent-first", provider, completion),
-                acceptance_session_node("agent-second", provider, completion),
+                acceptance_session_node("agent-first", provider),
+                acceptance_session_node("agent-second", provider),
             ]
         } else {
-            vec![acceptance_session_node("agent", provider, completion)]
+            acceptance_nodes(acceptance_session_node("agent", provider), completion)
         };
         let entry = nodes[0].name.clone();
         Ok(WorkflowDefinitionContent {

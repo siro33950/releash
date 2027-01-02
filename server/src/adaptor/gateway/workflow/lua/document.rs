@@ -40,6 +40,7 @@ pub(super) struct WorkflowGraphBuilder {
     host: WorkflowLuaHost,
     names: HashMap<usize, String>,
     order: Vec<usize>,
+    target_names: HashMap<usize, String>,
     children_by_label: HashMap<usize, HashMap<String, (usize, bool)>>,
     schemas: Vec<(String, Value)>,
     schema_positions: HashMap<usize, usize>,
@@ -114,6 +115,7 @@ impl WorkflowGraphBuilder {
             host,
             names: HashMap::new(),
             order: Vec::new(),
+            target_names: HashMap::new(),
             children_by_label: HashMap::new(),
             schemas: Vec::new(),
             schema_positions: HashMap::new(),
@@ -198,8 +200,8 @@ impl WorkflowGraphBuilder {
         let mut namespace = crate::domain::workflow::value_objects::NodeNamespace::default();
         self.names.insert(main, namespace.register_distinct("main"));
         self.order.push(main);
-        let mut inputs = HashSet::new();
-        let mut indexed_children = HashSet::new();
+        let mut parents = HashMap::<usize, HashSet<usize>>::new();
+        let mut inputs = HashMap::new();
         let mut depths = vec![0usize];
         let mut cursor = 0;
         let mut count = 0;
@@ -207,13 +209,11 @@ impl WorkflowGraphBuilder {
             let id = self.order[cursor];
             let depth = depths[cursor];
             cursor += 1;
-            let input_names = Self::input_names(&self.host, id);
-            inputs.extend(input_names.iter().copied());
+            inputs.insert(id, Self::input_names(&self.host, id));
             let Some(children) = optional_table(&self.host.nodes[id].fields, "children") else {
                 continue;
             };
-            let mut nodes = Vec::new();
-            let mut destinations = Vec::new();
+
             for value in children.entries.values() {
                 let Ok(index) = expect_handle(value, HANDLE_CHILD) else {
                     continue;
@@ -231,46 +231,21 @@ impl WorkflowGraphBuilder {
                         Some(child.location.clone()),
                     ));
                 }
-                if let Some(target) = child.fields.get_string("node") {
-                    nodes.push(target);
-                    if let Ok(node) = expect_handle(target, HANDLE_NODE) {
-                        if indexed_children.insert(node) {
-                            let label = self.host.nodes[node].name.as_deref().unwrap_or("node");
-                            self.children_by_label
-                                .entry(id)
-                                .or_default()
-                                .entry(label.to_owned())
-                                .or_insert((node, child.fields.get_string("each").is_some()));
-                        }
-                    }
-                }
-                let refs = [
-                    child.fields.get_string("next"),
-                    next.and_then(|t| t.get_string("pass")),
-                    next.and_then(|t| t.get_string("fail")),
-                    next.and_then(|t| t.get_string("default")),
-                    optional_table(&child.fields, "loop_guard")
-                        .and_then(|t| t.get_string("on_exhausted")),
-                ];
-                destinations.extend(
-                    refs.into_iter()
-                        .flatten()
-                        .chain(cases.into_iter().flat_map(|t| t.entries.values())),
-                );
-            }
-            for target in nodes.into_iter().chain(destinations) {
+                let Some(target) = child.fields.get_string("node") else {
+                    continue;
+                };
                 let Ok(node) = expect_handle(target, HANDLE_NODE) else {
                     continue;
                 };
-                if let std::collections::hash_map::Entry::Vacant(entry) = self.names.entry(node) {
-                    let label = self.host.nodes[node].name.as_deref().unwrap_or("node");
-                    let mut name = namespace.register_distinct(label);
-                    while input_names.contains(name.as_str())
-                        && crate::domain::workflow::NameSite::Node.check(&name).is_ok()
-                    {
-                        name = namespace.register_distinct(label);
-                    }
-                    entry.insert(name);
+                let label = self.host.nodes[node].name.as_deref().unwrap_or("node");
+                self.children_by_label
+                    .entry(id)
+                    .or_default()
+                    .entry(label.to_owned())
+                    .or_insert((node, child.fields.get_string("each").is_some()));
+
+                let owners = parents.entry(node).or_default();
+                if owners.insert(id) && node != main && owners.len() == 1 {
                     if depth >= crate::infrastructure::lua::evaluator::MAX_TABLE_DEPTH {
                         return Err(build_error(
                             DiagnosticKind::LuaEvaluation.code(),
@@ -283,6 +258,19 @@ impl WorkflowGraphBuilder {
                 }
             }
         }
+        for &node in &self.order[1..] {
+            let label = self.host.nodes[node].name.as_deref().unwrap_or("node");
+            let mut name = namespace.register_distinct(label);
+            while parents[&node]
+                .iter()
+                .any(|id| inputs[id].contains(name.as_str()))
+                && crate::domain::workflow::NameSite::Node.check(&name).is_ok()
+            {
+                name = namespace.register_distinct(label);
+            }
+            self.names.insert(node, name);
+        }
+        let inputs: HashSet<_> = inputs.into_values().flatten().collect();
         for (id, draft) in self.host.nodes.iter().enumerate() {
             self.names.entry(id).or_insert_with(|| {
                 let label = draft
@@ -294,6 +282,9 @@ impl WorkflowGraphBuilder {
                     })
                     .unwrap_or("node");
                 let mut name = namespace.register_distinct(label);
+                if inputs.contains(name.as_str()) {
+                    self.target_names.insert(id, name.clone());
+                }
                 while inputs.contains(name.as_str()) {
                     name = namespace.register_distinct(label);
                 }
@@ -381,11 +372,20 @@ impl WorkflowGraphBuilder {
             LuaData::String(s) => json!(s),
             LuaData::Handle(h) => match h.kind.as_str() {
                 kind if !context.accepts(kind) => Value::Null,
-                HANDLE_NODE => Value::String(self.format_reference(
-                    self.names[&h.index].clone(),
-                    None,
-                    None,
-                )?),
+                HANDLE_NODE => Value::String(
+                    self.format_reference(
+                        match context {
+                            ValueContext::Target | ValueContext::Next => self
+                                .target_names
+                                .get(&h.index)
+                                .unwrap_or(&self.names[&h.index]),
+                            _ => &self.names[&h.index],
+                        }
+                        .clone(),
+                        None,
+                        None,
+                    )?,
+                ),
                 HANDLE_SCHEMA => json!(self.schema_name(h.index, 0)?),
                 HANDLE_SOURCE => json!(self.source(h.index)?),
                 HANDLE_INPUT => {

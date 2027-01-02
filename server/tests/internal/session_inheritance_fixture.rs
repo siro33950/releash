@@ -36,7 +36,7 @@ pub async fn connected_session(
         .unwrap()
         .load(&mut new_definition_id)
         .unwrap();
-    let root = NodeFactMeta {
+    let mut root = NodeFactMeta {
         tree_id: TREE.into(),
         node_execution_id: NodeExecutionId::new(TREE.into()).unwrap(),
         parent_id: None,
@@ -52,10 +52,17 @@ pub async fn connected_session(
         kind: NodeKindName::Session,
         attempt: 1,
     };
+    let parent = if isolated.is_some() { "stage" } else { "main" };
+    let parent_id = definition.ids_by_display_name(parent)[0].clone();
     let isolated_session = definition
-        .node(&definition.ids_by_display_name("impl")[0])
+        .node(&parent_id)
         .unwrap()
-        .is_isolated();
+        .sequence()
+        .unwrap()
+        .children[0]
+        .placement
+        .options
+        .isolated;
     let dedicated = |meta: &NodeFactMeta| {
         isolated_session.then(|| {
             IsolatedWorktree::for_attempt(repository_root, &meta.node_execution_id, meta.attempt)
@@ -71,10 +78,10 @@ pub async fn connected_session(
         },
         root: None,
     };
-    let start = NodeFact::Started(StartedFact {
+    let mut start = NodeFact::Started(StartedFact {
         definition_id: definition.entry().clone(),
         parent: None,
-        inheritance: ConversationInheritance::Never { worktree: isolated },
+        inheritance: Default::default(),
         root: Some(Box::new(TreeRootFact {
             repository_root: Some(repository_root.into()),
             workspace_identity: worktree_path.into(),
@@ -91,6 +98,23 @@ pub async fn connected_session(
         transcript_ref: None,
         initial_instruction_admitted: true,
     });
+    if let Some(worktree) = isolated {
+        let outer = NodeFactMeta {
+            node_execution_id: NodeExecutionId::new("outer".into()).unwrap(),
+            ..root.clone()
+        };
+        append_single_fact(&store, &outer, &start, 1).await.unwrap();
+        root.node_name = parent.into();
+        root.parent_id = Some(outer.node_execution_id.clone());
+        start = NodeFact::Started(StartedFact {
+            definition_id: parent_id,
+            root: None,
+            parent: Some(ExecutionParentRef::sequence_child(outer.node_execution_id)),
+            inheritance: ConversationInheritance::Never {
+                worktree: Some(worktree),
+            },
+        });
+    }
     append_single_fact(&store, &root, &start, 1).await.unwrap();
     append_single_fact(&store, &first, &NodeFact::Started(child.clone()), 2)
         .await

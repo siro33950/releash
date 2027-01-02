@@ -261,6 +261,7 @@ nodes:
             behavior: authoring_behavior.write_behavior
           next: spec_confirmation
       - spec_confirmation:
+          approval: true
           inputs:
             spec: spec
           next: resolve_open_threads
@@ -451,7 +452,6 @@ nodes:
         - facets/instructions/spec_confirmation.md
     input:
     - spec
-    approval: true
   resolve_open_threads:
     command:
       run: set -o pipefail; releash review list --session-id "$RELEASH_SESSION_ID" --state open --json | jq -r '.[].id' | while IFS= read -r thread_id; do releash review resolve "$thread_id" --session-id "$RELEASH_SESSION_ID" --outcome resolved --summary "実装開始前のThread整理" --json >/dev/null || exit $?; done
@@ -519,6 +519,7 @@ nodes:
     fanout:
       children:
       - implement_and_verify:
+          isolated: true
           inputs:
             task: item
             spec: spec
@@ -552,7 +553,6 @@ nodes:
     input:
     - task: implement-task
     - spec
-    isolated: true
   implement_task:
     artifact: implement-task-result
     session:
@@ -665,6 +665,7 @@ nodes:
             max_iterations: 2
             on_exhausted: implementation_confirmation
       - implementation_confirmation:
+          approval: true
           inputs:
             spec: spec
           next: exit
@@ -1067,6 +1068,7 @@ nodes:
     fanout:
       children:
       - fix_and_verify:
+          isolated: true
           inputs:
             task: item
             spec: spec
@@ -1092,7 +1094,6 @@ nodes:
     input:
     - task: fix-plan-task
     - spec
-    isolated: true
   fix_task:
     session:
       provider: codex
@@ -1148,7 +1149,6 @@ nodes:
         - facets/instructions/implementation_confirmation.md
     input:
     - spec
-    approval: true
   delete_behavior:
     command:
       run: rm -f -- "$SPEC/behavior.md"

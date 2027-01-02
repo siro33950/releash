@@ -59,8 +59,8 @@ pub use node_launch::{
 };
 pub use prompt::{InvalidPromptPath, PromptContents, PromptKind, PromptPath};
 pub use resolved_definition::{
-    ItemDefinitionRecord, ResolvedFanoutChild, ResolvedFanoutSpec, ResolvedInputSource,
-    ResolvedLoopGuard, ResolvedNext, ResolvedNodeDefinition, ResolvedNodeKind,
+    CallPlacement, ItemDefinitionRecord, PlacementOptions, ResolvedFanoutChild, ResolvedFanoutSpec,
+    ResolvedInputSource, ResolvedLoopGuard, ResolvedNext, ResolvedNodeDefinition, ResolvedNodeKind,
     ResolvedSequenceChild, ResolvedSequenceSpec, ResolvedTarget, ResolvedWorkflowDefinition,
     RouteDecision,
 };

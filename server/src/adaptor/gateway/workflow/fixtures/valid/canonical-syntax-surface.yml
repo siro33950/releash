@@ -63,6 +63,7 @@ nodes:
       - approved:
           next: exit
       - review:
+          approval: true
           next: judge
           loop_guard:
             max_iterations: 2
@@ -117,7 +118,6 @@ nodes:
       prompts:
         user:
         - review
-    approval: true
   done:
     command:
       run: printf '%s' '{{ outcome.verdict }}'

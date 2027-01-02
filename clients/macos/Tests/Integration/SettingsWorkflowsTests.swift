@@ -277,7 +277,7 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
       return [
         "test-model", "codex", "read-only", "system: coding", "user: guide",
         "user: implement",
-        "report", "source", "ReviewInput", "approval", "isolated",
+        "report", "source", "ReviewInput",
       ].allSatisfy { texts.contains($0) }
     }
     for (name, text) in [("check", "echo checked"), ("parallel", "worker"), ("serial", "first")] {
@@ -286,6 +286,13 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
         host.texts().contains(text)
       }
     }
+    let childLabels = host.texts().filter { !$0.isEmpty }
+    for label in ["first.approval", "worker.isolated"] {
+      let index = try XCTUnwrap(childLabels.firstIndex(of: label))
+      XCTAssertEqual(childLabels.dropFirst(index + 1).first, "true", label)
+    }
+    XCTAssertFalse(childLabels.contains("worker.approval"))
+    XCTAssertFalse(childLabels.contains("first.isolated"))
     // When
     http.state.withLock { $0.failedMethod = "OpenWorkflowInEditor" }
     try await host.press("settings-open-workflow-in-editor")

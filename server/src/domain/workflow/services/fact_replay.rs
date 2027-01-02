@@ -511,8 +511,7 @@ fn apply_except_connection(
                     }
                     if aggregate
                         .node_execution(id)
-                        .and_then(|n| aggregate.node_definition(&n.definition_id))
-                        .map(transition::decide_completion_disposition)
+                        .map(|n| transition::decide_completion_disposition(n.placement))
                         == Some(transition::CompletionDisposition::RequestApproval)
                     {
                         let _ = aggregate.mark_node_waiting_approval(id, timestamp);
@@ -634,11 +633,14 @@ pub(super) fn restore_artifact_scope(
 ///
 /// 定義は、最初の started が持つ定義の ID で `workflow` から引く。
 /// `workflow` は、実行木の item ごとの定義を加えた後の定義である。
+/// `placement` は、その葉の呼び出しの置き場所が決める扱いである。葉の親は再生しないので、呼ぶ側が、
+/// 実行木の事実から決めて渡す。葉が承認を待つかは、この値で決まる。
 pub(super) fn fold_leaf_artifact(
     root: &TreeRootFact,
     workflow: &ResolvedWorkflowDefinition,
     records: &[&NodeFactRecord],
     submitted_artifact_sequences: &std::collections::HashSet<i64>,
+    placement: crate::domain::workflow::CallPlacement,
 ) -> Result<Option<(RuntimeNodeExecution, i64)>, String> {
     let Some(first) = records.first() else {
         return Ok(None);
@@ -662,6 +664,7 @@ pub(super) fn fold_leaf_artifact(
                 record.meta.attempt,
                 None,
                 start.inheritance.clone(),
+                Some(placement),
                 timestamp_of(record),
             )?;
         } else {
